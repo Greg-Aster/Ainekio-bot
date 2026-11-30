@@ -1022,6 +1022,28 @@ const neuralMotionButtons = $derived(
 					{/if}
 				</button>
 
+				<a
+					class="github-star-btn"
+					href="https://github.com/Greg-Aster/Ainekio-bot"
+					target="_blank"
+					rel="noopener noreferrer"
+					data-testid="github-star-link"
+					title="View source &amp; star Greg-Aster/Ainekio-bot on GitHub"
+				>
+					<span class="gh-star" aria-hidden="true">★</span>
+					<span>Star on GitHub</span>
+				</a>
+
+				<a
+					class="docs-site-btn"
+					href="https://ainek.io/"
+					target="_blank"
+					rel="noopener noreferrer"
+					title="Open Ainekio technical docs &amp; build journal (ainek.io)"
+				>
+					<span>Docs</span>
+				</a>
+
 				<button type="button" class="ghost-btn" onclick={toggleHud}>
 					{ui.hudVisible ? "Hide HUD" : "Show Cockpit"}
 				</button>
@@ -2627,6 +2649,43 @@ const neuralMotionButtons = $derived(
 	.brand-sub {
 		font-size: 10px;
 		color: #94a3b8;
+	}
+	.github-star-btn,
+	.docs-site-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		height: 30px;
+		padding: 0 10px;
+		border-radius: 8px;
+		font-size: 11px;
+		font-weight: 700;
+		text-decoration: none;
+		transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+	}
+	.github-star-btn {
+		border: 1px solid rgba(250, 204, 21, 0.42);
+		background: rgba(250, 204, 21, 0.12);
+		color: #fef08a;
+	}
+	.github-star-btn:hover {
+		background: rgba(250, 204, 21, 0.22);
+		border-color: rgba(250, 204, 21, 0.72);
+		color: #fef9c3;
+	}
+	.github-star-btn .gh-star {
+		color: #facc15;
+		font-size: 12px;
+		line-height: 1;
+	}
+	.docs-site-btn {
+		border: 1px solid rgba(56, 189, 248, 0.3);
+		background: rgba(15, 23, 42, 0.78);
+		color: #bae6fd;
+	}
+	.docs-site-btn:hover {
+		background: rgba(56, 189, 248, 0.16);
+		border-color: rgba(56, 189, 248, 0.55);
 	}
 	.top-controls {
 		display: flex;

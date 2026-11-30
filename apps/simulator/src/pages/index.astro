@@ -13,10 +13,29 @@ import AinekioCockpit from "../ui/AinekioCockpit.svelte";
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="icon" href="/favicon.ico" sizes="32x32" />
 		<title>Ainekio Simulator — V1 / V2 / V3 MuJoCo WASM</title>
+		<link rel="canonical" href="https://simulator.ainek.io/" />
 		<meta
 			name="description"
-			content="Standalone static-web MuJoCo WASM quadruped simulator running compiled Ainekio V2 ESP32-P4 C firmware with built-in Body Control cockpit and direct WebSocket Body Control linking."
+			content="Zero-install browser 500 Hz MuJoCo WASM quadruped simulator running compiled Ainekio ESP32-P4 C firmware, MicroDuck neural walking, NeuralPose emotes, and PeerJS multiplayer across V1, V2 Kanzagroth, and V3."
 		/>
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Ainekio Simulator" />
+		<meta property="og:url" content="https://simulator.ainek.io/" />
+		<meta property="og:title" content="Ainekio 3D Robot Simulator — Drive V1, V2 & V3 in 500 Hz MuJoCo WASM" />
+		<meta
+			property="og:description"
+			content="Drive 3D-printed Ainekio V1 (~$85), V2 Kanzagroth (650 g ESP32-P4), and armored V3 quadrupeds live in your browser with compiled C firmware, neural gaits, and multiplayer."
+		/>
+		<meta property="og:image" content="https://simulator.ainek.io/og-simulator.jpg" />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content="Ainekio 3D Robot Simulator — V1 / V2 / V3 MuJoCo WASM" />
+		<meta
+			name="twitter:description"
+			content="Zero-install 500 Hz MuJoCo WASM + compiled ESP32-P4 firmware quadruped simulator with neural walking and PeerJS multiplayer."
+		/>
+		<meta name="twitter:image" content="https://simulator.ainek.io/og-simulator.jpg" />
 	</head>
 	<body>
 		<AinekioCockpit client:only="svelte" />

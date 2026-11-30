@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: "Ainekio: 3D-Printed Quadruped Robot Companions, On-Chip ESP32-P4 Neural Locomotion & Browser MuJoCo Digital Twin"
+message: "If you use or reference Ainekio hardware designs, firmware, policies, or simulation tools in academic or technical work, please cite this repository."
+type: software
+authors:
+  - family-names: Aster
+    given-names: Greg
+    email: greg@ainek.io
+version: 0.1.0
+date-released: "2026-11-29"
+url: "https://ainek.io"
+repository-code: "https://github.com/Greg-Aster/Ainekio-bot"
+keywords:
+  - quadruped-robot
+  - robotics
+  - esp32-p4
+  - mujoco
+  - reinforcement-learning
+  - 3d-printing
+  - servo-control
+  - digital-twin
+  - webassembly
+  - embodied-ai
+license: PolyForm-Noncommercial-1.0.0
