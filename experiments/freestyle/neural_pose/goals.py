@@ -11,7 +11,10 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
-import torch
+try:
+    import torch
+except ModuleNotFoundError:
+    torch = None  # type: ignore[assignment]
 
 from .contract import JOINTS, LEGS, POSE_FOOT_SCALE_MM
 

@@ -13,7 +13,10 @@ import math
 import os
 from pathlib import Path
 from uuid import uuid4
-import torch
+try:
+    import torch
+except ModuleNotFoundError:
+    torch = None  # type: ignore[assignment]
 
 from .actor import NeuralPoseActor
 from .contract import JOINTS, PoseObservationHistory, assemble_pose_features
@@ -42,6 +45,8 @@ class NeuralPoseRuntime:
         self._manifold: PoseManifold | None = None
 
     def load(self) -> tuple[NeuralPoseActor, PoseManifold] | None:
+        if torch is None:
+            return None
         policy_path = resolve_active_policy_path()
         if policy_path is None:
             return None

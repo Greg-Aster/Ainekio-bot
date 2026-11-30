@@ -23,7 +23,10 @@ import math
 from typing import Any, Callable
 from uuid import uuid4
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError:
+    torch = None  # type: ignore[assignment]
 
 from .contract import JOINTS, PoseObservationHistory, assemble_pose_features
 from .executor import NeuralPoseRuntime
