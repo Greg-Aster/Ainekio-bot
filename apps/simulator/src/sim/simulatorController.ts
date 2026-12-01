@@ -761,6 +761,10 @@ export class AinekioSimulatorController {
 		this.#viewport.focusRobot();
 	}
 
+	rotateCameraFromGamepad(rightX: number, rightY: number, dtSec: number): void {
+		this.#viewport.rotateCameraByAxes(rightX, rightY, dtSec);
+	}
+
 	unlockAudio(): void {
 		this.#worldAudio.unlock();
 	}
