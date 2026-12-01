@@ -317,13 +317,23 @@ class DetectorBackend:
         self._open_vocab_processor = None
         self._open_vocab_detector = None
         self._open_vocab_model_id: str | None = None
+        self._open_vocab_resident_device: str = "cpu"
         if open_vocab_model:
             ov_path = Path(open_vocab_model).expanduser().resolve(strict=True)
             if not ov_path.is_dir() or not (ov_path / "config.json").is_file():
                 raise ValueError("Open-vocabulary vision requires an existing local OWLv2 model directory")
+            import torch
             from transformers import Owlv2ForObjectDetection, Owlv2Processor
+            ov_dtype = torch.float16 if str(self.open_vocab_device).startswith("cuda") else torch.float32
             self._open_vocab_processor = Owlv2Processor.from_pretrained(str(ov_path), local_files_only=True)
-            self._open_vocab_detector = Owlv2ForObjectDetection.from_pretrained(str(ov_path), local_files_only=True).to(self.open_vocab_device).eval()
+            # Keep open-vocabulary weights on CPU while in 'release' mode so idle
+            # gateway streaming consumes 0 MiB of GPU VRAM alongside local LLMs.
+            self._open_vocab_detector = Owlv2ForObjectDetection.from_pretrained(
+                str(ov_path),
+                local_files_only=True,
+                dtype=ov_dtype,
+            ).to("cpu").eval()
+            self._open_vocab_resident_device = "cpu"
             self._open_vocab_model_id = f"{ov_path.name}@{_hash_path(ov_path)}"
 
         self._mode = "release"
@@ -347,6 +357,72 @@ class DetectorBackend:
 
     def vision_target(self):
         return self._vision_target
+
+    def _open_vocab_target_device(self) -> str:
+        return str(getattr(self, "open_vocab_device", None) or getattr(self, "device", "cpu"))
+
+    def _open_vocab_dtype(self):
+        detector = getattr(self, "_open_vocab_detector", None)
+        params = getattr(detector, "parameters", None)
+        if callable(params):
+            first = next(params(), None)
+            if first is not None and hasattr(first, "dtype"):
+                return first.dtype
+        return None
+
+    def _ensure_open_vocab_on_target_device(self) -> str:
+        target = self._open_vocab_target_device()
+        detector = getattr(self, "_open_vocab_detector", None)
+        if detector is not None and hasattr(detector, "to"):
+            resident = getattr(self, "_open_vocab_resident_device", None)
+            if resident != target:
+                moved = detector.to(target)
+                if moved is not None:
+                    self._open_vocab_detector = moved
+                self._open_vocab_resident_device = target
+        return target
+
+    def _offload_open_vocab_to_cpu(self) -> None:
+        detector = getattr(self, "_open_vocab_detector", None)
+        resident = str(getattr(self, "_open_vocab_resident_device", "cpu"))
+        if detector is not None and hasattr(detector, "to") and resident != "cpu":
+            moved = detector.to("cpu")
+            if moved is not None:
+                self._open_vocab_detector = moved
+            self._open_vocab_resident_device = "cpu"
+            if resident.startswith("cuda"):
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+
+    def _move_open_vocab_inputs(self, inputs: dict[str, object], device: str) -> dict[str, object]:
+        dtype = self._open_vocab_dtype()
+        moved: dict[str, object] = {}
+        for k, v in inputs.items():
+            if hasattr(v, "to"):
+                if dtype is not None and getattr(getattr(v, "dtype", None), "is_floating_point", False):
+                    moved[k] = v.to(device=device, dtype=dtype)
+                else:
+                    moved[k] = v.to(device)
+            else:
+                moved[k] = v
+        return moved
+
+    @staticmethod
+    def _outputs_to_cpu_fp32(outputs):
+        converted = {}
+        for k, v in outputs.items():
+            if hasattr(v, "cpu"):
+                if getattr(getattr(v, "dtype", None), "is_floating_point", False) and hasattr(v, "float"):
+                    converted[k] = v.float().cpu()
+                else:
+                    converted[k] = v.cpu()
+            else:
+                converted[k] = v
+        return type(outputs)(**converted)
 
     @staticmethod
     def _validate_open_vocab_label(label: str) -> str:
@@ -417,11 +493,17 @@ class DetectorBackend:
             ref_pil = Image.fromarray(reference_rgb)
 
             # Verify one-shot visual query execution before committing state.
-            ov_device = getattr(self, "open_vocab_device", None) or self.device
-            inputs = self._open_vocab_processor(images=ref_pil, query_images=crop_rgb, return_tensors="pt")
-            inputs = {k: v.to(ov_device) if hasattr(v, "to") else v for k, v in inputs.items()}
-            with torch.no_grad():
-                self._open_vocab_detector.image_guided_detection(**inputs)
+            was_released = getattr(self, "_mode", "release") == "release"
+            ov_device = self._ensure_open_vocab_on_target_device()
+            try:
+                inputs = self._open_vocab_processor(images=ref_pil, query_images=crop_rgb, return_tensors="pt")
+                inputs = self._move_open_vocab_inputs(inputs, ov_device)
+                with torch.no_grad():
+                    self._open_vocab_detector.image_guided_detection(**inputs)
+            except Exception:
+                if was_released:
+                    self._offload_open_vocab_to_cpu()
+                raise
 
             description = self._validate_open_vocab_label(str(request["description"]))
             next_mode = "select"
@@ -433,6 +515,9 @@ class DetectorBackend:
         else:
             raise ValueError(f"Unsupported vision operation: {operation}")
 
+        if next_mode == "search":
+            self._ensure_open_vocab_on_target_device()
+
         self._mode = next_mode
         self.classes = next_classes
         self._query_id = next_query_id
@@ -442,6 +527,8 @@ class DetectorBackend:
         self._track_source = None
         if self._tracker is not None:
             self._tracker.reset()
+        if next_mode == "release":
+            self._offload_open_vocab_to_cpu()
 
         receipt: dict[str, object] = {
             "operation": operation,
@@ -579,14 +666,14 @@ class DetectorBackend:
         pil = Image.fromarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
         target_sizes = torch.tensor([[height, width]])
 
-        ov_device = getattr(self, "open_vocab_device", None) or self.device
+        ov_device = self._ensure_open_vocab_on_target_device()
         if self._mode == "search":
             assert self._search_labels is not None
             inputs = self._open_vocab_processor(text=[self._search_labels], images=pil, return_tensors="pt")
-            inputs = {k: v.to(ov_device) if hasattr(v, "to") else v for k, v in inputs.items()}
+            inputs = self._move_open_vocab_inputs(inputs, ov_device)
             with torch.no_grad():
                 outputs = self._open_vocab_detector(**inputs)
-            outputs_cpu = type(outputs)(**{k: v.cpu() if hasattr(v, "cpu") else v for k, v in outputs.items()})
+            outputs_cpu = self._outputs_to_cpu_fp32(outputs)
             processed = self._open_vocab_processor.post_process_grounded_object_detection(
                 outputs_cpu,
                 threshold=self.search_confidence,
@@ -618,10 +705,10 @@ class DetectorBackend:
 
         assert self._mode == "select" and self._visual_query_crop is not None
         inputs = self._open_vocab_processor(images=pil, query_images=self._visual_query_crop, return_tensors="pt")
-        inputs = {k: v.to(ov_device) if hasattr(v, "to") else v for k, v in inputs.items()}
+        inputs = self._move_open_vocab_inputs(inputs, ov_device)
         with torch.no_grad():
             outputs = self._open_vocab_detector.image_guided_detection(**inputs)
-        outputs_cpu = type(outputs)(**{k: v.cpu() if hasattr(v, "cpu") else v for k, v in outputs.items()})
+        outputs_cpu = self._outputs_to_cpu_fp32(outputs)
         processed = self._open_vocab_processor.post_process_image_guided_detection(
             outputs_cpu,
             threshold=self.select_confidence,

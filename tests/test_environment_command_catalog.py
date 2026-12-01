@@ -76,6 +76,8 @@ class EnvironmentCommandCatalogTests(unittest.TestCase):
         self.assertNotIn("robotCommandDescriptions", capabilities)  # type: ignore[arg-type]
         self.assertNotIn("robotCommand", capabilities["actions"])  # type: ignore[index]
         self.assertNotIn("robotMotionPlan", capabilities["actions"])  # type: ignore[index]
+        self.assertNotIn("inspect", capabilities["actions"])  # type: ignore[index]
+        self.assertNotIn("visualApproach", capabilities["actions"])  # type: ignore[index]
         self.assertIn("requestMotion", capabilities["actions"])  # type: ignore[index]
         self.assertIn("captureImage", capabilities["actions"])  # type: ignore[index]
         self.assertEqual(locomotion_commands(["stand", "walk", "run", "crawl", "crab", "stop"], "v2-12servo"),
@@ -84,6 +86,20 @@ class EnvironmentCommandCatalogTests(unittest.TestCase):
         for legacy_action in (
             {"id": "legacy-cmd", "type": "robotCommand", "command": "wave"},
             {"id": "legacy-plan", "type": "robotMotionPlan", "frames": [], "endPose": "hold"},
+            {
+                "id": "legacy-inspect",
+                "type": "inspect",
+                "inspectionTarget": {"targetId": "t-1", "frameId": "f-1", "query": "keys"},
+            },
+            {
+                "id": "legacy-visual-approach",
+                "type": "visualApproach",
+                "visualTarget": {
+                    "targetId": "t-1",
+                    "frameId": "f-1",
+                    "box": {"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
+                },
+            },
         ):
             self.assertIsNone(translate_environment_action(legacy_action))
             result = asyncio.run(adapter.handle_action(legacy_action))

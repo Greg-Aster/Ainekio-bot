@@ -885,6 +885,83 @@ class DepthIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, [(1, 1), (1, 2), (2, 1)])
         await self.camera.depth_demand("robot", "navigation", False)
 
+    async def test_virtual_capture_without_demand_stays_idle_and_virtual_ground_range_bridges_retained_analysis(self):
+        import cv2
+        from gateway.perception import RecognitionResult
+        from protocol.binary_helpers import CAMERA_JPEG_FRAME_TYPE
+
+        self.gateway.status = lambda: {
+            "robots": {
+                "ainekio-v2-sim": {
+                    "epoch": 2,
+                    "connection_state": "online",
+                    "virtual": True,
+                    "model": "v2-12servo",
+                }
+            }
+        }
+        self.camera.consume = lambda _jpeg: RecognitionResult("owlv2", "fixture", "1 detection", (), (), "q-duck")
+        self.camera.enabled = True
+
+        # Create a textured 960P frame (frame 10) and a slightly shifted VGA preview frame (frame 12)
+        base_vga = np.zeros((480, 640, 3), dtype=np.uint8)
+        cv2.rectangle(base_vga, (280, 220), (340, 280), (255, 255, 255), -1)
+        still_960p = cv2.resize(base_vga, (1280, 960), interpolation=cv2.INTER_LINEAR)
+        shifted_vga = cv2.warpAffine(base_vga, np.array([[1.0, 0.0, 6.0], [0.0, 1.0, 4.0]]), (640, 480))
+        jpeg_960p = cv2.imencode(".jpg", still_960p, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+        jpeg_vga = cv2.imencode(".jpg", shifted_vga, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
+
+        # 1. capture() with empty _depth_settings and NO depth_demand must NOT run _process_metric
+        metric_calls = []
+        self.camera._process_metric = Mock(side_effect=lambda f, ts: metric_calls.append(f.counter))
+        fut = self.camera.capture({
+            "frame_type": CAMERA_JPEG_FRAME_TYPE,
+            "robot_id": "ainekio-v2-sim",
+            "epoch": 2,
+            "counter": 10,
+            "received_at": 10.0,
+            "payload": jpeg_960p,
+        })
+        analysis_10 = await asyncio.wait_for(fut, 2.0)
+        self.assertIsNone(analysis_10.error)
+        self.assertEqual(metric_calls, [], "capture() without depth_demand must not spawn MoGe-2")
+        frame_10_id = "ainekio-camera-test-ainekio-v2-sim-2-10"
+        self.assertIsNotNone(self.camera.analysis_by_frame_id(frame_10_id))
+
+        # 2. Virtual V2 groundRange with empty _depth_settings routes to DepthMotion (not empty GroundPlane)
+        #    and tracks the retained 960P frame 10 point onto the active VGA MoGe-2 frame 12.
+        estimator = object.__new__(Estimator)
+        estimator.states, estimator.optics, estimator.model_id = {}, {}, "test-moge"
+        k_vga = np.array([[420.0, 0.0, 320.0], [0.0, 420.0, 240.0], [0.0, 0.0, 1.0]])
+        estimator.depth = Mock(return_value=(np.full((480, 640), 1.25, dtype=np.float32), k_vga))
+        cfg = self.camera._effective_depth_config("ainekio-v2-sim")
+        with patch.object(FeatureMap, "process", return_value=(np.eye(4), {})):
+            m12 = estimator.process({
+                "robot": "ainekio-v2-sim",
+                "instance": "test",
+                "epoch": 2,
+                "counter": 12,
+                "received": 10.2,
+                "timestamp": "2026-11-30T17:00:00+00:00",
+                "jpeg": base64.b64encode(jpeg_vga).decode("ascii"),
+                "config": cfg,
+            })
+        self.camera._metric_latest["ainekio-v2-sim"] = {
+            **m12,
+            "expiresAt": "2026-11-30T17:00:02+00:00",
+        }
+        depth_client = Mock()
+        depth_client.range.side_effect = lambda fid, pt, sf=None: estimator.range({
+            "frameId": fid, "point": pt, "sourceFrame": sf, "instance": "test",
+        })
+        self.camera._depth_motion = depth_client
+
+        ranged = await self.camera.selected_ground_range(frame_10_id, {"x": 280 / 640, "y": 220 / 480})
+        self.assertTrue(ranged["available"], f"Expected virtual V2 groundRange to succeed, got: {ranged}")
+        self.assertEqual(ranged["referenceFrameId"], frame_10_id)
+        self.assertEqual(ranged["frameId"], "ainekio-camera-test-ainekio-v2-sim-2-12")
+        self.assertGreater(ranged["rangeMetres"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

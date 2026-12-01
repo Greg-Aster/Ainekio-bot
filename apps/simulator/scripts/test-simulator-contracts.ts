@@ -103,7 +103,7 @@ function testCameraResolutions(): void {
 }
 
 function testDetachedLevelsAndAssets(): void {
-	assert.equal(SIMULATOR_LEVELS.length, 6);
+	assert.equal(SIMULATOR_LEVELS.length, 9);
 	const expectedIds = [
 		"v2_lab",
 		"observatory",
@@ -111,6 +111,9 @@ function testDetachedLevelsAndAssets(): void {
 		"miranda",
 		"solitude",
 		"sci-fi-room",
+		"canyon_sunset",
+		"ruined_city",
+		"graveyard",
 	];
 	assert.deepEqual(
 		SIMULATOR_LEVELS.map((l) => l.id),
@@ -123,7 +126,7 @@ function testDetachedLevelsAndAssets(): void {
 	assert.equal(serialized.includes("story_note"), false);
 	assert.equal(serialized.includes("/posts/"), false);
 
-	// Verify lazy bundles for all 6 simulator worlds + legacy simple-polygon constraints
+	// Verify lazy bundles for all 9 simulator worlds + simple-polygon & heightfield constraints
 	for (const id of [
 		"v2_lab",
 		"observatory",
@@ -131,6 +134,9 @@ function testDetachedLevelsAndAssets(): void {
 		"miranda",
 		"solitude",
 		"sci-fi-room",
+		"canyon_sunset",
+		"ruined_city",
+		"graveyard",
 	] as const) {
 		const lvl = getSimulatorLevel(id);
 		assert.ok(lvl.lazyBundleUrl, `Expected lazyBundleUrl on ${id}`);
@@ -140,32 +146,51 @@ function testDetachedLevelsAndAssets(): void {
 		assert.equal(raw.toLowerCase().includes("megameal"), false);
 		assert.equal(raw.toLowerCase().includes("story-marker"), false);
 		const parsed = JSON.parse(raw) as {
-			readonly primitives: unknown[];
+			readonly primitives: Array<{ readonly id: string }>;
 			readonly glbInstances: unknown[];
 			readonly colliders: unknown[];
 			readonly hfield?: { readonly url: string };
+			readonly skyPalette?: string;
 		};
-		if (id === "yggdrasil" || id === "solitude") {
-			// Legacy simple-polygon worlds must use primitives only (zero heavy GLBs)
+		if (
+			id === "yggdrasil" ||
+			id === "solitude" ||
+			id === "canyon_sunset" ||
+			id === "ruined_city" ||
+			id === "graveyard"
+		) {
+			// Procedural simple-polygon worlds must use primitives only (zero heavy GLBs)
 			assert.equal(
 				parsed.glbInstances.length,
 				0,
-				`${id} Legacy must use simple polygons instead of complex GLBs`,
+				`${id} must use simple polygons instead of complex GLBs`,
 			);
 			assert.ok(
-				parsed.primitives.length >= 12,
-				`${id} Legacy missing simple-polygon primitives`,
+				parsed.primitives.length >= 120,
+				`${id} missing rich simple-polygon primitives`,
 			);
 			assert.ok(
-				parsed.colliders.length >= 10,
-				`${id} Legacy missing MuJoCo colliders`,
+				parsed.colliders.length >= 30,
+				`${id} missing MuJoCo colliders`,
 			);
 		}
-		if (id === "solitude") {
-			assert.ok(
-				parsed.hfield?.url,
-				"Solitude missing rolling terrain MuJoCo heightfield",
+		if (id === "solitude" || id === "canyon_sunset" || id === "graveyard") {
+			assert.ok(parsed.hfield?.url, `${id} missing MuJoCo terrain heightfield`);
+		}
+		if (id === "graveyard") {
+			const epitaphFronts = parsed.primitives.filter(
+				(p) => p.id.startsWith("grave_epitaph_") && !p.id.endsWith("_back"),
 			);
+			assert.equal(
+				epitaphFronts.length,
+				16,
+				"Graveyard must include all 16 front readable epitaph plaques",
+			);
+		}
+		if (id === "canyon_sunset" || id === "ruined_city" || id === "graveyard") {
+			assert.ok(parsed.skyPalette, `${id} missing procedural skyPalette`);
+			const parsedLaunch = parseSimulatorLaunchParams("", `#level=${id}`);
+			assert.equal(parsedLaunch.level, id);
 		}
 		if (id === "observatory") {
 			assert.ok(parsed.hfield?.url, "Observatory missing MuJoCo heightfield");
@@ -212,6 +237,11 @@ function testDetachedLevelsAndAssets(): void {
 		"public/sim/levels/solitude.level.json",
 		"public/sim/levels/solitude.hfield.bin",
 		"public/sim/levels/sci-fi-room.level.json",
+		"public/sim/levels/canyon-sunset.level.json",
+		"public/sim/levels/canyon-sunset.hfield.bin",
+		"public/sim/levels/ruined-city.level.json",
+		"public/sim/levels/graveyard.level.json",
+		"public/sim/levels/graveyard.hfield.bin",
 		"public/assets/robots/ainekio-v2.glb",
 		"public/assets/robots/ainekio-v1.glb",
 		"public/assets/robots/ainekio-v3.glb",

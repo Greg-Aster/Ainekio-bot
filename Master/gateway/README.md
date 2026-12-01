@@ -54,6 +54,20 @@ Configure an untracked `.env` in the repository root (`AINEKIO_ROBOT_ID`, `AINEK
 - **Single connected robot selection**: The Environment Bridge automatically routes to whichever single robot (V2 12-servo or V1 8-servo) is connected; `AINEKIO_ROBOT_ID` seeds pairing identity rather than pinning the bridge.
 - **Robot hotspot mode (`hotspot.py`)**: On Linux hosts with `Master/install-robot-hotspot.py` installed (`ainekio-hotspot.target` managing `hostapd` + `dnsmasq`), **Settings → Robot connection mode** switches live between upstream LAN Wi-Fi and the dedicated robot hotspot without restarting Body Control. If hotspot activation fails at startup, the launcher logs a warning and falls back to normal LAN gateway startup so the dashboard remains reachable.
 
+## Simulator command line
+
+Run these commands on the Body Control host while Body Control and the MetaHuman Environment Bridge are running.
+
+```sh
+./Master/simctl start
+./Master/simctl status
+./Master/simctl stop
+```
+
+`start` reuses the configured virtual robot if it is already connected. Otherwise, it starts the background simulator with the cockpit's saved settings and waits for Body Control to report that the connected MetaHuman bridge selected it. `status` reports the virtual robot, bridge selection, and background process. `stop` stops the Body Control-managed background process. Close a browser-hosted simulator from its tab.
+
+The CLI uses the dashboard login and prompts for its password. For automated runs, supply the existing password through `AINEKIO_DASHBOARD_PASSWORD` in the process environment. `--port` selects a different local dashboard port, and `--wait` adjusts how long `start` waits for readiness.
+
 ## Using more than one computer
 
 Robot pairing identity belongs to the robot. To move Body Control between a desktop workstation and a robot-local SBC (such as a Radxa Dragon Q6A), export and import the encrypted/hashed credential store rather than copying machine-specific `.env` paths:

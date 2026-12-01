@@ -305,6 +305,7 @@ async def _run_production(args: argparse.Namespace) -> None:
         if adapter is not None:
             adapter.recognition_status = camera.metrics if backend is not None else None
             adapter.camera_analysis = camera.latest_analysis
+            adapter.camera_analysis_by_frame_id = camera.analysis_by_frame_id
             adapter.camera_capture = camera.capture
             adapter.vision_operation = camera.configure_vision if backend is not None else None
         dashboard.camera_recognition = camera

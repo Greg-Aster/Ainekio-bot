@@ -37,8 +37,11 @@ SIM_ROOT = Path("/home/greggles/Ainekio/apps/simulator")
 OUT_LEVELS_DIR = SIM_ROOT / "public/sim/levels"
 OUT_ASSETS_DIR = SIM_ROOT / "public/assets/levels"
 
+from build_canyon_sunset_level import build_canyon_sunset_level
+from build_graveyard_level import build_graveyard_level
 from build_miranda_level import build_miranda_level
 from build_robotics_lab_level import build_robotics_lab_level
+from build_ruined_city_level import build_ruined_city_level
 from build_scifi_room_level import build_scifi_room_level
 from build_solitude_level import build_solitude_level
 from build_yggdrasil_level import build_yggdrasil_level
@@ -901,7 +904,30 @@ def main() -> int:
     )
     verify_level_spawn_in_mujoco(sfr_payload)
 
-    print("All 5 original levels exported & verified in MuJoCo!")
+    # 6. Sunset Canyon — Surreal Red-Rock Mesa, Switchbacks, Sky-Arch & Chasm (121x121 hfield)
+    canyon_payload, canyon_hf_bytes = build_canyon_sunset_level()
+    (OUT_LEVELS_DIR / "canyon-sunset.hfield.bin").write_bytes(canyon_hf_bytes)
+    (OUT_LEVELS_DIR / "canyon-sunset.level.json").write_text(
+        json.dumps(canyon_payload, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
+    verify_level_spawn_in_mujoco(canyon_payload, canyon_hf_bytes)
+
+    # 7. Burning Ruined City — USAR Disaster Proving Ground, Collapsed Overpass & Helipad
+    ruins_payload = build_ruined_city_level()
+    (OUT_LEVELS_DIR / "ruined-city.level.json").write_text(
+        json.dumps(ruins_payload, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
+    verify_level_spawn_in_mujoco(ruins_payload)
+
+    # 8. Humanity's Graveyard — Post-Human Cemetery, 16 Epitaphs, Mausoleum Hill & Crypt Bridge
+    grave_payload, grave_hf_bytes = build_graveyard_level()
+    (OUT_LEVELS_DIR / "graveyard.hfield.bin").write_bytes(grave_hf_bytes)
+    (OUT_LEVELS_DIR / "graveyard.level.json").write_text(
+        json.dumps(grave_payload, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
+    verify_level_spawn_in_mujoco(grave_payload, grave_hf_bytes)
+
+    print("All 9 simulator levels exported & verified in MuJoCo!")
     return 0
 
 

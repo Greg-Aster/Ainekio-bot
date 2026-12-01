@@ -293,7 +293,7 @@ export class ThreeVirtualRobotV2Rig {
 		this.#faceTexture.flipY = false;
 
 		// OV5647 chin camera (~50 deg VFOV / ~65 deg HFOV at 4:3) looking along +Z
-		this.#chinCamera = new THREE.PerspectiveCamera(50, 4 / 3, 0.02, 80);
+		this.#chinCamera = new THREE.PerspectiveCamera(50, 4 / 3, 0.02, 220);
 		this.#chinCamera.position.set(0, 0.055, 0.115);
 		this.#chinCamera.rotation.set(-0.08, Math.PI, 0, "YXZ");
 	}

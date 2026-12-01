@@ -84,7 +84,7 @@ export class SimulatorViewport {
 			aspect < 0.78 ? 56 : 48,
 			aspect,
 			0.015,
-			180,
+			260,
 		);
 
 		this.#levelBuilder = new LevelSceneBuilder(this.#scene);

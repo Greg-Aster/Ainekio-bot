@@ -47,9 +47,15 @@ From the `Ainekio-bot` repository root on the Body Control host:
 
 - On interactive startup, select **This computer**, **LAN / Wi-Fi**, or **Cloudflare** within 10 seconds, or press Enter to reuse the saved choice in `build/gateway/physical/dashboard-connection.json`.
 - Open the operator dashboard (`http://127.0.0.1:8791/` by default). Dashboard authentication uses the saved password verifier unless `AINEKIO_DASHBOARD_NO_LOGIN=1` is explicitly set for a trusted local/hotspot display.
-- Power on the paired robot. Confirm the robot appears **Online** in the header selector and the bridge banner reports **Ainekio OS bridge connected** (`MetaHuman control` enabled when embodied cognitive commands should execute).
+- For a physical test, power on the paired robot. Confirm the robot appears **Online** in the header selector and the bridge banner reports **Ainekio OS bridge connected** (`MetaHuman control` enabled when embodied cognitive commands should execute).
 
-## 5. Stop Services
+## 5. Start and verify a simulated robot
+
+Run `./Master/simctl start` from the `Ainekio-bot` repository on the Body Control host after starting Ainekio OS and Body Control. Enter the dashboard password when prompted. The command reuses the configured virtual robot if it is already connected. For a cold start, Body Control uses Chrome or Chromium and the built bundle in `apps/simulator/dist`. If the bundle is missing or stale, run `pnpm build` from `apps/simulator`.
+
+Use `./Master/simctl status` to confirm that the virtual robot is connected and MetaHuman has selected that same ID. If a different body is selected, choose the simulator in Ainekio OS **Body connection** before sending test commands. The cockpit's **Open remote simulator** control starts an interactive browser session. `./Master/simctl stop` stops a simulator started in the background by Body Control. [Simulator command reference](../Master/gateway/README.md#simulator-command-line).
+
+## 6. Stop Services
 
 - Stop physical Body Control with `./Master/stop-physical-gateway.sh` or **Ctrl+C** in its foreground terminal.
 - Stop Ainekio OS and its managed services with `./stop.sh` or **Ctrl+C** in its launcher terminal.

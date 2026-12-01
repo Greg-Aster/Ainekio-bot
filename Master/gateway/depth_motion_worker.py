@@ -7,6 +7,7 @@ explicit measured camera-to-body transform is supplied.
 from __future__ import annotations
 
 import base64
+from collections import deque
 from contextlib import redirect_stdout
 import hashlib
 import json
@@ -202,6 +203,7 @@ class Estimator:
         self.states = {}
         self.optics = {}
         self.frames = {}
+        self.frame_history = {}
         self.contacts = {}
 
     def depth(self, rgb, level, intrinsics):
@@ -318,6 +320,7 @@ class Estimator:
             state["path_m"], state["heading_rad"] = 0., 0.
         frame_id = f"ainekio-camera-{request['instance']}-{robot}-{request['epoch']}-{request['counter']}"
         frames = self.__dict__.setdefault("frames", {})
+        frame_history = self.__dict__.setdefault("frame_history", {})
         contacts = self.__dict__.setdefault("contacts", {})
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         identity = dict(
@@ -327,15 +330,30 @@ class Estimator:
             receivedAtMonotonic=request["received"], clock="gateway-receipt",
             referenceId=state["reference"], calibrationId="estimated-"+state["calibration_id"])
         previous_frame = frames.get(robot)
+        if previous_frame is not None and previous_frame[4].get("epoch") != request["epoch"]:
+            frame_history.pop(robot, None)
         if previous_frame is not None:
             old_gray, _, _, _, old_identity = previous_frame
             for contact in contacts.values():
                 if contact["robotId"] != robot or not contact.get("available"):
                     continue
-                if contact["currentFrameId"] != old_identity["frameId"] or old_identity["epoch"] != request["epoch"] or old_gray.shape != gray.shape:
+                if contact["currentFrameId"] != old_identity["frameId"] or old_identity["epoch"] != request["epoch"]:
                     contact.update(available=False, reason="Ground contact frame continuity lost")
                     continue
+                old_track_gray = old_gray
                 cx, cy = float(contact["pixel"][0]), float(contact["pixel"][1])
+                if old_gray.shape != gray.shape:
+                    if (
+                        old_gray.shape[0] <= 0
+                        or old_gray.shape[1] <= 0
+                        or abs((old_gray.shape[1] / old_gray.shape[0]) - (gray.shape[1] / gray.shape[0])) > 0.03
+                    ):
+                        contact.update(available=False, reason="Ground contact frame continuity lost")
+                        continue
+                    interp = cv2.INTER_AREA if old_gray.shape[1] > gray.shape[1] else cv2.INTER_LINEAR
+                    old_track_gray = cv2.resize(old_gray, (gray.shape[1], gray.shape[0]), interpolation=interp)
+                    cx = cx * (gray.shape[1] / old_gray.shape[1])
+                    cy = cy * (gray.shape[0] / old_gray.shape[0])
                 h_img, w_img = gray.shape[:2]
                 patch = np.array(
                     [
@@ -345,9 +363,9 @@ class Estimator:
                     ],
                     dtype=np.float32,
                 ).reshape(-1, 1, 2)
-                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_gray, gray, patch, None)
+                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_track_gray, gray, patch, None)
                 back, back_valid, _ = (
-                    cv2.calcOpticalFlowPyrLK(gray, old_gray, tracked, None)
+                    cv2.calcOpticalFlowPyrLK(gray, old_track_gray, tracked, None)
                     if tracked is not None and valid is not None
                     else (None, None, None)
                 )
@@ -371,7 +389,13 @@ class Estimator:
                         float(np.clip(cy + float(np.median(shifts[:, 1])), 0.0, max(0.0, h_img - 1.0))),
                     ]
                     contact.update(pixel=next_pixel, currentFrameId=frame_id)
-        frames[robot] = (gray, depth, state["intrinsics"].copy(), config.get("cameraToBody"), identity)
+        entry = (gray, depth, state["intrinsics"].copy(), config.get("cameraToBody"), identity)
+        frames[robot] = entry
+        history = frame_history.get(robot)
+        if history is None:
+            history = deque(maxlen=16)
+            frame_history[robot] = history
+        history.append((gray, identity))
         good = depth[depth > 0]
         lo, hi = np.quantile(good, [.02, .98])
         normalized = np.clip((depth-lo)/max(float(hi-lo), np.finfo(float).eps), 0, 1)
@@ -445,9 +469,24 @@ class Estimator:
             }
         return {"available": False, "reason": "Selected contact source frame is no longer retained"}
 
+    @staticmethod
+    def _align_source_gray(old_gray, target_gray):
+        import cv2
+        if old_gray is None or old_gray.shape[0] <= 0 or old_gray.shape[1] <= 0:
+            return None
+        if old_gray.shape == target_gray.shape:
+            return old_gray
+        old_aspect = old_gray.shape[1] / old_gray.shape[0]
+        target_aspect = target_gray.shape[1] / target_gray.shape[0]
+        if abs(old_aspect - target_aspect) > 0.03:
+            return None
+        interp = cv2.INTER_AREA if old_gray.shape[1] > target_gray.shape[1] else cv2.INTER_LINEAR
+        return cv2.resize(old_gray, (target_gray.shape[1], target_gray.shape[0]), interpolation=interp)
+
     def range(self, request):
         import cv2
         frames = self.__dict__.setdefault("frames", {})
+        frame_history = self.__dict__.setdefault("frame_history", {})
         contacts = self.__dict__.setdefault("contacts", {})
         frame_id = request.get("frameId")
         point = request.get("point") or {}
@@ -473,6 +512,36 @@ class Estimator:
                         "pixel": (xy * [gray.shape[1], gray.shape[0]]).tolist(),
                     }
                     break
+        if key not in contacts:
+            for robot, history in frame_history.items():
+                current = frames.get(robot)
+                if current is None:
+                    continue
+                gray, _, _, _, identity = current
+                matched = next((entry for entry in reversed(history) if entry[1]["frameId"] == frame_id), None)
+                if matched is None:
+                    continue
+                hist_gray, hist_id = matched
+                if hist_id["epoch"] != identity["epoch"]:
+                    return {"available": False, "reason": "Selected source belongs to a different body epoch"}
+                if source_frame is not None and (
+                        source_frame.get("robotId") != robot or
+                        source_frame.get("epoch") != identity["epoch"] or
+                        (gateway_instance is not None and source_frame.get("gatewayInstance") != gateway_instance)):
+                    return {"available": False, "reason": "Retained source identity differs from current body camera"}
+                aligned = self._align_source_gray(hist_gray, gray)
+                if aligned is None:
+                    return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
+                source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
+                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(aligned, gray, source_pixel, None)
+                if tracked is None or valid is None or not valid[0, 0]:
+                    return {"available": False, "reason": "Selected source-to-current optical correspondence lost"}
+                contacts[key] = {
+                    "robotId": robot, "available": True,
+                    "currentFrameId": identity["frameId"], "pixel": tracked.reshape(2).tolist(),
+                    "referenceFrameTimestamp": source_frame.get("frameTimestamp") if source_frame else hist_id.get("frameTimestamp"),
+                }
+                break
         if key not in contacts and source_frame is not None:
             robot = source_frame.get("robotId")
             current = frames.get(robot)
@@ -482,8 +551,8 @@ class Estimator:
                         gateway_instance is not None and source_frame.get("gatewayInstance") != gateway_instance):
                     return {"available": False, "reason": "Selected source belongs to a different body epoch"}
                 jpeg = base64.b64decode(source_frame["jpeg"], validate=True)
-                old_gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
-                if old_gray is None or old_gray.shape != gray.shape:
+                old_gray = self._align_source_gray(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE), gray)
+                if old_gray is None:
                     return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
                 source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
                 tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_gray, gray, source_pixel, None)
@@ -524,6 +593,8 @@ def main():
                         robot = request["reset"]
                         estimator.states.pop(robot, None)
                         estimator.frames.pop(robot, None)
+                        if hasattr(estimator, "frame_history"):
+                            estimator.frame_history.pop(robot, None)
                         estimator.contacts = {k: v for k, v in estimator.contacts.items() if v.get("robotId") != robot}
                     result = {"reset": True}
                 elif "range" in request:

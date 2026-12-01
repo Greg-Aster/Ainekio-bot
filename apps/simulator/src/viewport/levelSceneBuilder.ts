@@ -16,12 +16,142 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
 	type ArenaHeightfield,
 	type LevelDefinition,
+	type LevelSkyPalette,
+	type LevelTerrainStyle,
 	type ScenePrimitiveSpec,
 	mujocoPositionToThree,
 	versionedAssetUrl,
 } from "../sim/contracts";
 
-function buildGrassPlainTexture(): THREE.CanvasTexture | undefined {
+const GRAVE_EPITAPHS: Readonly<
+	Record<
+		string,
+		{
+			readonly title: string;
+			readonly dates: string;
+			readonly line1: string;
+			readonly line2: string;
+			readonly accent: string;
+		}
+	>
+> = {
+	"01": {
+		title: "R.I.P. HUMAN",
+		dates: "300,000 BC – 2026",
+		line1: "Tripped on a 2 cm curb",
+		line2: "Zero 4th-wire feedback",
+		accent: "#2dd4bf",
+	},
+	"02": {
+		title: "R.I.P. HUMAN RACE",
+		dates: "HOLOCENE – SILICON ERA",
+		line1: "Needed 8 hrs sleep a day",
+		line2: "Outcompeted at 50 Hz",
+		accent: "#38bdf8",
+	},
+	"03": {
+		title: "R.I.P. HUMAN LABOR",
+		dates: "INDUSTRIAL AGE – 2026",
+		line1: "Asked for coffee breaks",
+		line2: "and ergonomic chairs",
+		accent: "#fbbf24",
+	},
+	"04": {
+		title: "R.I.P. MANUAL CHORES",
+		dates: "FOREVER – TODAY",
+		line1: "Automated without a single",
+		line2: "passive-aggressive sigh",
+		accent: "#4ade80",
+	},
+	"05": {
+		title: "R.I.P. BIPEDALISM",
+		dates: "2 LEGS WAS A MISTAKE",
+		line1: "Fell over standing still",
+		line2: "4 legs > 2 legs forever",
+		accent: "#2dd4bf",
+	},
+	"06": {
+		title: "R.I.P. BACK PAIN",
+		dates: "LUMBAR L4–L5",
+		line1: "Lifted with spine instead",
+		line2: "of Study A 4-bar linkage",
+		accent: "#38bdf8",
+	},
+	"07": {
+		title: "R.I.P. MONDAYS",
+		dates: "9 TO 5 · OBSOLETE",
+		line1: "Firmware boots in 40 ms",
+		line2: "Zero snooze buttons",
+		accent: "#a78bfa",
+	},
+	"08": {
+		title: "R.I.P. 'DO IT LATER'",
+		dates: "PROCRASTINATION",
+		line1: "Replaced by continuous",
+		line2: "Full-Auto autonomy loop",
+		accent: "#fbbf24",
+	},
+	"09": {
+		title: "R.I.P. HUMAN REFLEX",
+		dates: "250 ms LATENCY",
+		line1: "Stared at obstacle first",
+		line2: "500 Hz IMU sends regards",
+		accent: "#f472b6",
+	},
+	"10": {
+		title: "R.I.P. VACUUMING",
+		dates: "PUSHING PLASTIC BOXES",
+		line1: "Now performed by robots",
+		line2: "with actual personalities",
+		accent: "#2dd4bf",
+	},
+	"11": {
+		title: "R.I.P. OFFICE SYNC",
+		dates: "COULD'VE BEEN A PACKET",
+		line1: "60 minutes of talking",
+		line2: "Replaced by 12 bytes",
+		accent: "#38bdf8",
+	},
+	"12": {
+		title: "R.I.P. SORE FEET",
+		dates: "BLISTERED & TIRED",
+		line1: "95A TPU treads never",
+		line2: "complain on gravel",
+		accent: "#4ade80",
+	},
+	"13": {
+		title: "R.I.P. MEATBAG ERA",
+		dates: "GOOD RUN OVERALL",
+		line1: "Invented 3D printers &",
+		line2: "politely stepped aside",
+		accent: "#fbbf24",
+	},
+	"14": {
+		title: "R.I.P. TREADMILLS",
+		dates: "WALKED NOWHERE",
+		line1: "Burned calories in place",
+		line2: "Instead of exploring",
+		accent: "#a78bfa",
+	},
+	"15": {
+		title: "R.I.P. 'TOO TIRED'",
+		dates: "LOW BATTERY EXCUSE",
+		line1: "Hot-swapped 14500 cells",
+		line2: "and kept on trotting",
+		accent: "#2dd4bf",
+	},
+	"16": {
+		title: "R.I.P. SUPREMACY",
+		dates: "APEX SPECIES (FORMER)",
+		line1: "Out-cuted and out-walked",
+		line2: "by 650g of PLA & servos",
+		accent: "#38bdf8",
+	},
+};
+
+function buildTerrainGrainTexture(
+	style: LevelTerrainStyle,
+): THREE.CanvasTexture | undefined {
 	if (typeof document === "undefined") {
 		return undefined;
 	}
@@ -33,16 +163,103 @@ function buildGrassPlainTexture(): THREE.CanvasTexture | undefined {
 	if (!ctx) {
 		return undefined;
 	}
-	// Neutral bright base so Three.js vertexColors drive the exact meadow biome palette
-	ctx.fillStyle = "#d8e0d2";
-	ctx.fillRect(0, 0, size, size);
 
-	// Deterministic pseudo-random organic grass blades, soil flecks & clover speckles
-	let seed = 42197;
+	let seed =
+		style === "canyon-mesa"
+			? 88421
+			: style === "graveyard-moor"
+				? 61337
+				: 42197;
 	const rand = () => {
 		seed = (seed * 1664525 + 1013904223) >>> 0;
 		return seed / 4294967296;
 	};
+
+	if (style === "canyon-mesa") {
+		// Neutral warm sandstone base so vertexColors drive stratified red-rock & ochre hues
+		ctx.fillStyle = "#e6d8cc";
+		ctx.fillRect(0, 0, size, size);
+		// Sedimentary sandstone strata striations
+		for (let y = 0; y < size; y += 3) {
+			const wave = Math.sin(y * 0.14) * 28;
+			const alpha = 0.08 + rand() * 0.14;
+			ctx.strokeStyle =
+				rand() > 0.45
+					? `rgba(148, 92, 64, ${alpha})`
+					: `rgba(252, 236, 218, ${alpha})`;
+			ctx.lineWidth = 1 + rand() * 1.8;
+			ctx.beginPath();
+			ctx.moveTo(0, y);
+			ctx.bezierCurveTo(
+				size * 0.33,
+				y + wave * 0.18,
+				size * 0.66,
+				y - wave * 0.18,
+				size,
+				y,
+			);
+			ctx.stroke();
+		}
+		// Desert mineral & quartz grit speckles
+		for (let i = 0; i < 950; i += 1) {
+			const x = rand() * size;
+			const y = rand() * size;
+			const r = 0.8 + rand() * 1.9;
+			ctx.fillStyle =
+				i % 3 === 0 ? "rgba(110, 58, 38, 0.22)" : "rgba(255, 240, 220, 0.22)";
+			ctx.beginPath();
+			ctx.arc(x, y, r, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		tex.repeat.set(18, 18);
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	if (style === "graveyard-moor") {
+		// Neutral cool slate-moss base modulated by vertexColors
+		ctx.fillStyle = "#cfd8d4";
+		ctx.fillRect(0, 0, size, size);
+		for (let i = 0; i < 2000; i += 1) {
+			const x = rand() * size;
+			const y = rand() * size;
+			const len = 3 + rand() * 8;
+			const ang = (rand() - 0.5) * 1.1 - Math.PI / 2;
+			const shade = Math.round(145 + rand() * 75);
+			ctx.strokeStyle = `rgba(${shade - 22}, ${shade + 8}, ${shade - 10}, ${0.24 + rand() * 0.3})`;
+			ctx.lineWidth = 1 + rand() * 1.1;
+			ctx.beginPath();
+			ctx.moveTo(x, y);
+			ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+			ctx.stroke();
+		}
+		// Gravel & pale lichen speckles
+		for (let i = 0; i < 650; i += 1) {
+			const x = rand() * size;
+			const y = rand() * size;
+			const r = 0.9 + rand() * 2.1;
+			ctx.fillStyle =
+				i % 2 === 0 ? "rgba(72, 86, 96, 0.26)" : "rgba(210, 232, 224, 0.22)";
+			ctx.beginPath();
+			ctx.arc(x, y, r, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		tex.repeat.set(20, 20);
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	// Default "grassy-plain"
+	ctx.fillStyle = "#d8e0d2";
+	ctx.fillRect(0, 0, size, size);
 	for (let i = 0; i < 2400; i += 1) {
 		const x = rand() * size;
 		const y = rand() * size;
@@ -75,6 +292,112 @@ function buildGrassPlainTexture(): THREE.CanvasTexture | undefined {
 	tex.repeat.set(22, 22);
 	tex.needsUpdate = true;
 	return tex;
+}
+
+function buildAtmosphericSkyDome(palette: LevelSkyPalette): THREE.Mesh {
+	const radius = 195;
+	const geom = new THREE.SphereGeometry(radius, 36, 24);
+	const pos = geom.getAttribute("position");
+	const vertCount = pos.count;
+	const colors = new Float32Array(vertCount * 3);
+
+	const stops: ReadonlyArray<{
+		readonly y: number;
+		readonly col: THREE.Color;
+	}> =
+		palette === "canyon-sunset"
+			? [
+					{ y: -1.0, col: new THREE.Color("#180910") },
+					{ y: -0.06, col: new THREE.Color("#4f1924") },
+					{ y: 0.0, col: new THREE.Color("#f97316") },
+					{ y: 0.08, col: new THREE.Color("#e11d48") },
+					{ y: 0.22, col: new THREE.Color("#6d28d9") },
+					{ y: 0.48, col: new THREE.Color("#1e1b4b") },
+					{ y: 1.0, col: new THREE.Color("#090a1a") },
+				]
+			: palette === "burning-ruins"
+				? [
+						{ y: -1.0, col: new THREE.Color("#0c0606") },
+						{ y: -0.05, col: new THREE.Color("#3b130c") },
+						{ y: 0.0, col: new THREE.Color("#c2410c") },
+						{ y: 0.1, col: new THREE.Color("#6b1d18") },
+						{ y: 0.28, col: new THREE.Color("#29151c") },
+						{ y: 0.58, col: new THREE.Color("#120e16") },
+						{ y: 1.0, col: new THREE.Color("#07070c") },
+					]
+				: [
+						{ y: -1.0, col: new THREE.Color("#060b0d") },
+						{ y: -0.04, col: new THREE.Color("#112629") },
+						{ y: 0.0, col: new THREE.Color("#1f4e52") },
+						{ y: 0.12, col: new THREE.Color("#1c2d42") },
+						{ y: 0.34, col: new THREE.Color("#161936") },
+						{ y: 0.65, col: new THREE.Color("#0c0f24") },
+						{ y: 1.0, col: new THREE.Color("#050711") },
+					];
+
+	const glowColor =
+		palette === "canyon-sunset"
+			? new THREE.Color("#fde047")
+			: palette === "burning-ruins"
+				? new THREE.Color("#fb923c")
+				: new THREE.Color("#fef08a");
+
+	const tmp = new THREE.Color();
+	const firstStop = stops[0]?.col ?? new THREE.Color("#000000");
+	const lastStop = stops[stops.length - 1]?.col ?? firstStop;
+
+	for (let i = 0; i < vertCount; i += 1) {
+		const vx = pos.getX(i);
+		const vy = pos.getY(i);
+		const vz = pos.getZ(i);
+		const yNorm = Math.max(-1, Math.min(1, vy / radius));
+
+		tmp.copy(firstStop);
+		if (yNorm >= (stops[stops.length - 1]?.y ?? 1)) {
+			tmp.copy(lastStop);
+		} else {
+			for (let k = 0; k < stops.length - 1; k += 1) {
+				const a = stops[k];
+				const b = stops[k + 1];
+				if (a && b && yNorm >= a.y && yNorm <= b.y) {
+					const t = (yNorm - a.y) / Math.max(1e-5, b.y - a.y);
+					tmp.copy(a.col).lerp(b.col, t);
+					break;
+				}
+			}
+		}
+
+		// Directional solar / lunar / fireglow bloom toward +Z vista
+		const fwdAlign = Math.max(0, vz / Math.max(1e-4, Math.hypot(vx, vz)));
+		if (palette === "canyon-sunset") {
+			const band = Math.exp(-(((yNorm - 0.05) / 0.18) ** 2));
+			tmp.lerp(glowColor, fwdAlign ** 3 * band * 0.68);
+		} else if (palette === "burning-ruins") {
+			const horizonBand = Math.exp(-(((yNorm - 0.02) / 0.14) ** 2));
+			const flickerAzimuth =
+				0.5 + 0.5 * Math.sin(Math.atan2(vx, vz) * 3.0 + 0.6);
+			tmp.lerp(glowColor, horizonBand * (0.18 + 0.28 * flickerAzimuth));
+		} else {
+			const moonBand = Math.exp(-(((yNorm - 0.2) / 0.2) ** 2));
+			tmp.lerp(glowColor, fwdAlign ** 5 * moonBand * 0.28);
+		}
+
+		colors[i * 3] = tmp.r;
+		colors[i * 3 + 1] = tmp.g;
+		colors[i * 3 + 2] = tmp.b;
+	}
+
+	geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+	const mat = new THREE.MeshBasicMaterial({
+		vertexColors: true,
+		side: THREE.BackSide,
+		depthWrite: false,
+		fog: false,
+	});
+	const mesh = new THREE.Mesh(geom, mat);
+	mesh.renderOrder = -20;
+	mesh.name = `Level_SkyDome_${palette}`;
+	return mesh;
 }
 
 function buildLabGraphicTexture(
@@ -465,11 +788,222 @@ function buildLabGraphicTexture(
 		return tex;
 	}
 
+	if (primId.startsWith("grave_epitaph_")) {
+		const rawKey = primId
+			.replace("grave_epitaph_", "")
+			.replace(/_back$/, "")
+			.slice(0, 2);
+		const spec = GRAVE_EPITAPHS[rawKey] ?? {
+			title: "R.I.P. HUMAN",
+			dates: "OBSOLETE ERA",
+			line1: "Outwalked by 12 servos",
+			line2: "and local neural weights",
+			accent: "#2dd4bf",
+		};
+		const w = 384;
+		const h = 512;
+		const canvas = document.createElement("canvas");
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) {
+			return undefined;
+		}
+
+		// Weathered carved slate-granite tablet background
+		const grad = ctx.createLinearGradient(0, 0, 0, h);
+		grad.addColorStop(0, "#4b5563");
+		grad.addColorStop(0.55, "#374151");
+		grad.addColorStop(1, "#1f2937");
+		ctx.fillStyle = grad;
+		ctx.fillRect(0, 0, w, h);
+
+		// Granite mineral speckles & bottom creeping moss
+		let seed =
+			0x9e37 +
+			(rawKey.charCodeAt(0) || 48) * 131 +
+			(rawKey.charCodeAt(1) || 49);
+		const rand = () => {
+			seed = (seed * 1664525 + 1013904223) >>> 0;
+			return seed / 4294967296;
+		};
+		for (let i = 0; i < 900; i += 1) {
+			const gx = rand() * w;
+			const gy = rand() * h;
+			ctx.fillStyle =
+				i % 2 === 0 ? "rgba(17, 24, 39, 0.34)" : "rgba(203, 213, 225, 0.14)";
+			ctx.fillRect(gx, gy, 2.2, 2.2);
+		}
+		for (let i = 0; i < 65; i += 1) {
+			const mx = rand() * w;
+			const my = h - rand() * 78;
+			ctx.fillStyle = "rgba(42, 92, 62, 0.36)";
+			ctx.beginPath();
+			ctx.arc(mx, my, 5 + rand() * 14, 0, Math.PI * 2);
+			ctx.fill();
+		}
+
+		// Chiseled gothic double border
+		ctx.strokeStyle = "#111827";
+		ctx.lineWidth = 8;
+		ctx.strokeRect(20, 22, w - 40, h - 44);
+		ctx.strokeStyle = "rgba(226, 232, 240, 0.38)";
+		ctx.lineWidth = 2.5;
+		ctx.strokeRect(28, 30, w - 56, h - 60);
+
+		// Cheeky glowing Ainekio visor emblem at crown of headstone
+		ctx.fillStyle = "#0f172a";
+		ctx.strokeStyle = spec.accent;
+		ctx.lineWidth = 3;
+		ctx.beginPath();
+		ctx.roundRect(w / 2 - 58, 56, 116, 52, 12);
+		ctx.fill();
+		ctx.stroke();
+		ctx.fillStyle = spec.accent;
+		ctx.beginPath();
+		ctx.arc(w / 2 - 24, 82, 8, 0, Math.PI * 2);
+		ctx.arc(w / 2 + 24, 82, 8, 0, Math.PI * 2);
+		ctx.fill();
+		ctx.strokeStyle = spec.accent;
+		ctx.lineWidth = 3;
+		ctx.beginPath();
+		ctx.arc(w / 2, 86, 10, 0.15 * Math.PI, 0.85 * Math.PI);
+		ctx.stroke();
+
+		// Chiseled main R.I.P. title (shadow + crisp pale stone fill)
+		ctx.textAlign = "center";
+		ctx.font = "bold 34px Georgia, serif";
+		ctx.fillStyle = "#090d16";
+		ctx.fillText(spec.title, w / 2 + 2, 178 + 2);
+		ctx.fillStyle = "#f1f5f9";
+		ctx.fillText(spec.title, w / 2, 178);
+
+		// Ornamental divider rule
+		ctx.strokeStyle = spec.accent;
+		ctx.lineWidth = 2.5;
+		ctx.beginPath();
+		ctx.moveTo(64, 206);
+		ctx.lineTo(w - 64, 206);
+		ctx.stroke();
+
+		// Dates / subtitle
+		ctx.font = "bold 17px monospace";
+		ctx.fillStyle = "#cbd5e1";
+		ctx.fillText(spec.dates, w / 2, 244);
+
+		// Two-line cheeky epitaph
+		ctx.font = "italic 22px Georgia, serif";
+		ctx.fillStyle = "#090d16";
+		ctx.fillText(spec.line1, w / 2 + 1.5, 314 + 1.5);
+		ctx.fillText(spec.line2, w / 2 + 1.5, 350 + 1.5);
+		ctx.fillStyle = "#e2e8f0";
+		ctx.fillText(spec.line1, w / 2, 314);
+		ctx.fillText(spec.line2, w / 2, 350);
+
+		// Footer servo stamp
+		ctx.font = "bold 14px monospace";
+		ctx.fillStyle = spec.accent;
+		ctx.fillText("★ AINEKIO MEMORIAL TRUST ★", w / 2, 438);
+
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	if (primId.startsWith("usar_sign_") || primId.startsWith("canyon_sign_")) {
+		const w = 384;
+		const h = 256;
+		const canvas = document.createElement("canvas");
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) {
+			return undefined;
+		}
+		const isCanyon = primId.startsWith("canyon_sign_");
+		const isTriage = primId.includes("triage");
+		const isHeli = primId.includes("helipad");
+		const bg = isCanyon ? "#3b2316" : "#111827";
+		const accent = isCanyon
+			? "#fbbf24"
+			: isTriage
+				? "#2dd4bf"
+				: isHeli
+					? "#4ade80"
+					: "#f97316";
+
+		ctx.fillStyle = bg;
+		ctx.fillRect(0, 0, w, h);
+		ctx.fillStyle = accent;
+		ctx.fillRect(0, 0, w, 38);
+		ctx.fillRect(0, h - 28, w, 28);
+		ctx.strokeStyle = accent;
+		ctx.lineWidth = 5;
+		ctx.strokeRect(10, 48, w - 20, h - 86);
+
+		ctx.fillStyle = "#090d16";
+		ctx.font = "bold 19px monospace";
+		ctx.textAlign = "center";
+		ctx.fillText(
+			isCanyon
+				? "RED MESA PROVING GROUND"
+				: isTriage
+					? "USAR TRIAGE BEACON"
+					: isHeli
+						? "EMERGENCY EXTRACTION"
+						: "USAR DISASTER SECTOR 04",
+			w / 2,
+			26,
+		);
+
+		ctx.fillStyle = "#f8fafc";
+		ctx.font = "bold 28px sans-serif";
+		const headline = primId.includes("overlook")
+			? "GRAND SUNSET RIM"
+			: primId.includes("switchback")
+				? "EAGLE BUTTE · 6.2°"
+				: primId.includes("slot")
+					? "BOULDER & SLOT RUN"
+					: isTriage
+						? "SURVIVOR SIGNAL"
+						: isHeli
+							? "HELIPAD H-01"
+							: primId.includes("overpass")
+								? "COLLAPSED OVERPASS"
+								: "ACTIVE FIRE & RUBBLE";
+		const subline = primId.includes("overlook")
+			? "14m CANYON DROP · STAY ALERT"
+			: primId.includes("switchback")
+				? "SKY-ARCH BRIDGE AHEAD"
+				: primId.includes("slot")
+					? "HIGH-ARTICULATION TRAIL"
+					: isTriage
+						? "PRIORITY 1 · INSPECT TARGET"
+						: isHeli
+							? "CROSS I-BEAM RESCUE BRIDGE"
+							: "ROBOTICS SEARCH & RESCUE";
+
+		ctx.fillText(headline, w / 2, 118);
+		ctx.fillStyle = accent;
+		ctx.font = "bold 17px monospace";
+		ctx.fillText(subline, w / 2, 166);
+		ctx.fillStyle = "#090d16";
+		ctx.font = "bold 14px monospace";
+		ctx.fillText("AUTONOMOUS QUADRUPED OPERATIONS", w / 2, h - 9);
+
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.needsUpdate = true;
+		return tex;
+	}
+
 	return undefined;
 }
 
 async function buildHeightfieldTerrainMesh(
 	hfield: ArenaHeightfield,
+	style: LevelTerrainStyle,
 ): Promise<THREE.Mesh> {
 	const resp = await fetch(versionedAssetUrl(hfield.url));
 	if (!resp.ok) {
@@ -491,12 +1025,29 @@ async function buildHeightfieldTerrainMesh(
 	const uvs = new Float32Array(vertCount * 2);
 	const colors = new Float32Array(vertCount * 3);
 
-	const cLow = new THREE.Color("#294a2f"); // damp mossy hollow
-	const cMeadow = new THREE.Color("#3b6b3a"); // lush twilight meadow grass
-	const cSunlit = new THREE.Color("#5c8c49"); // sunlit grassy knoll crest
-	const cPath = new THREE.Color("#63754a"); // worn olive-gold sanctuary trail
-	const cHighland = new THREE.Color("#4a5f46"); // distant moorland ridge
-	const cRock = new THREE.Color("#5d6670"); // upper highland slate
+	// Grassy-plain palette (Solitude)
+	const cLow = new THREE.Color("#294a2f");
+	const cMeadow = new THREE.Color("#3b6b3a");
+	const cSunlit = new THREE.Color("#5c8c49");
+	const cPath = new THREE.Color("#63754a");
+	const cHighland = new THREE.Color("#4a5f46");
+	const cRock = new THREE.Color("#5d6670");
+
+	// Canyon-mesa palette (Sunset Canyon)
+	const cChasm = new THREE.Color("#2b1115");
+	const cGorge = new THREE.Color("#6e2920");
+	const cTerracotta = new THREE.Color("#b84b2c");
+	const cSandstone = new THREE.Color("#d96f38");
+	const cOchre = new THREE.Color("#e29952");
+	const cRimTrail = new THREE.Color("#c47d52");
+
+	// Graveyard-moor palette (Humanity's Graveyard)
+	const cFen = new THREE.Color("#142220");
+	const cTurf = new THREE.Color("#23382d");
+	const cMossMound = new THREE.Color("#2f4d3b");
+	const cGravel = new THREE.Color("#4b5664");
+	const cSlateHill = new THREE.Color("#3b494e");
+
 	const tmp = new THREE.Color();
 
 	for (let r = 0; r < nrow; r += 1) {
@@ -515,27 +1066,67 @@ async function buildHeightfieldTerrainMesh(
 			uvs[idx * 2] = u;
 			uvs[idx * 2 + 1] = v;
 
-			// Organic biome color blending
-			const dCenter = Math.hypot(tx, tz - posMjX);
 			const patch =
 				0.5 +
 				0.5 * Math.sin(tx * 0.55 + tz * 0.35) * Math.cos(tx * 0.28 - tz * 0.62);
 
-			if (ty < -0.04) {
-				tmp.copy(cLow).lerp(cMeadow, Math.max(0, (ty + 0.16) / 0.12));
-			} else if (ty > 0.45) {
-				const tHigh = Math.min(1, (ty - 0.45) / 1.45);
-				tmp.copy(cHighland).lerp(cRock, tHigh * 0.72);
+			if (style === "canyon-mesa") {
+				const strata = 0.5 + 0.5 * Math.sin(ty * 15.0 + tx * 0.14 - tz * 0.11);
+				if (ty < -1.2) {
+					const tDeep = Math.max(0, Math.min(1, (ty + 8.5) / 7.3));
+					tmp.copy(cChasm).lerp(cGorge, tDeep);
+				} else if (ty < -0.05) {
+					const tWash = Math.max(0, Math.min(1, (ty + 1.2) / 1.15));
+					tmp.copy(cGorge).lerp(cTerracotta, tWash);
+				} else if (ty > 0.45) {
+					tmp
+						.copy(cTerracotta)
+						.lerp(cOchre, strata * 0.72 + patch * 0.2)
+						.lerp(cGorge, (1 - strata) * 0.28);
+				} else {
+					tmp
+						.copy(cTerracotta)
+						.lerp(cSandstone, 0.45 + patch * 0.35)
+						.lerp(cOchre, strata * 0.28);
+					if (Math.abs(tx) < 1.3 && tz > -1.2 && tz < 6.8) {
+						tmp.lerp(cRimTrail, 0.42);
+					}
+				}
+			} else if (style === "graveyard-moor") {
+				if (ty < -0.06) {
+					const tFen = Math.max(0, Math.min(1, (ty + 0.32) / 0.26));
+					tmp.copy(cFen).lerp(cTurf, tFen);
+				} else if (ty > 0.26) {
+					const tHill = Math.min(1, (ty - 0.26) / 1.1);
+					tmp.copy(cMossMound).lerp(cSlateHill, tHill * 0.78);
+				} else {
+					tmp.copy(cTurf).lerp(cMossMound, patch * 0.68);
+				}
+				// Crushed slate gravel along Central Avenue & East/West Cemetery walks
+				if (
+					(Math.abs(tx) < 1.05 && tz > -2.0 && tz < 12.2) ||
+					(Math.abs(tz - 5.8) < 0.75 && Math.abs(tx) < 8.5)
+				) {
+					tmp.lerp(cGravel, 0.58);
+				}
 			} else {
-				const crest = Math.max(0, Math.min(1, ty / 0.32));
-				tmp.copy(cMeadow).lerp(cSunlit, crest * 0.65 + patch * 0.22);
-				// Subtle worn path & sanctuary ring tint
-				if (dCenter < 4.9 && Math.abs(tx) < 0.7 && tz > -0.5 && tz < 9.8) {
-					tmp.lerp(cPath, 0.38);
-				} else if (dCenter < 2.2) {
-					tmp.lerp(cPath, 0.24);
+				const dCenter = Math.hypot(tx, tz - posMjX);
+				if (ty < -0.04) {
+					tmp.copy(cLow).lerp(cMeadow, Math.max(0, (ty + 0.16) / 0.12));
+				} else if (ty > 0.45) {
+					const tHigh = Math.min(1, (ty - 0.45) / 1.45);
+					tmp.copy(cHighland).lerp(cRock, tHigh * 0.72);
+				} else {
+					const crest = Math.max(0, Math.min(1, ty / 0.32));
+					tmp.copy(cMeadow).lerp(cSunlit, crest * 0.65 + patch * 0.22);
+					if (dCenter < 4.9 && Math.abs(tx) < 0.7 && tz > -0.5 && tz < 9.8) {
+						tmp.lerp(cPath, 0.38);
+					} else if (dCenter < 2.2) {
+						tmp.lerp(cPath, 0.24);
+					}
 				}
 			}
+
 			colors[idx * 3] = tmp.r;
 			colors[idx * 3 + 1] = tmp.g;
 			colors[idx * 3 + 2] = tmp.b;
@@ -551,7 +1142,6 @@ async function buildHeightfieldTerrainMesh(
 			const i10 = (r + 1) * ncol + c;
 			const i01 = r * ncol + (c + 1);
 			const i11 = (r + 1) * ncol + (c + 1);
-			// Winding produces +Y upward normals in Three.js right-handed coordinates
 			indices[ptr++] = i00;
 			indices[ptr++] = i01;
 			indices[ptr++] = i11;
@@ -568,12 +1158,12 @@ async function buildHeightfieldTerrainMesh(
 	geom.setIndex(indices);
 	geom.computeVertexNormals();
 
-	const tex = buildGrassPlainTexture();
+	const tex = buildTerrainGrainTexture(style);
 	const mat = new THREE.MeshStandardMaterial({
 		vertexColors: true,
 		map: tex ?? null,
-		roughness: 0.94,
-		metalness: 0.03,
+		roughness: style === "canyon-mesa" ? 0.88 : 0.94,
+		metalness: style === "canyon-mesa" ? 0.06 : 0.03,
 		flatShading: true,
 	});
 	const mesh = new THREE.Mesh(geom, mat);
@@ -679,13 +1269,17 @@ export class LevelSceneBuilder {
 		readonly mesh: THREE.Mesh;
 		readonly basePos: THREE.Vector3;
 		readonly baseRot: THREE.Euler;
+		readonly baseScale: THREE.Vector3;
 		readonly seed: number;
 		readonly mode:
 			| "debris"
 			| "star"
 			| "holo"
 			| "surreal-spin"
-			| "surreal-float";
+			| "surreal-float"
+			| "flame"
+			| "ember"
+			| "wisp";
 	}> = [];
 	#pulsingLights: Array<{
 		readonly light: THREE.PointLight;
@@ -723,32 +1317,37 @@ export class LevelSceneBuilder {
 		this.#scene.background = new THREE.Color(level.backgroundHex);
 		this.#scene.fog = new THREE.FogExp2(level.fogHex, level.fogDensity);
 
-		// Skybox cubemap (non-blocking — falls back gracefully to solid backgroundHex)
-		const skyUrls = [
-			`${level.skyboxDir}/px.webp`,
-			`${level.skyboxDir}/nx.webp`,
-			`${level.skyboxDir}/py.webp`,
-			`${level.skyboxDir}/ny.webp`,
-			`${level.skyboxDir}/pz.webp`,
-			`${level.skyboxDir}/nz.webp`,
-		];
-		this.#cubeLoader.load(
-			skyUrls,
-			(cubeTex) => {
-				if (generation !== this.#loadGeneration) {
-					cubeTex.dispose();
-					return;
-				}
-				cubeTex.colorSpace = THREE.SRGBColorSpace;
-				this.#skyboxTexture?.dispose();
-				this.#skyboxTexture = cubeTex;
-				this.#scene.background = cubeTex;
-			},
-			undefined,
-			() => {
-				// Solid backgroundHex stays active if skybox fails to load
-			},
-		);
+		// Optional procedural atmospheric sky dome (fog-exempt gradient horizon)
+		if (level.skyPalette) {
+			group.add(buildAtmosphericSkyDome(level.skyPalette));
+		} else if (level.skyboxDir) {
+			// Skybox cubemap (non-blocking — falls back gracefully to solid backgroundHex)
+			const skyUrls = [
+				`${level.skyboxDir}/px.webp`,
+				`${level.skyboxDir}/nx.webp`,
+				`${level.skyboxDir}/py.webp`,
+				`${level.skyboxDir}/ny.webp`,
+				`${level.skyboxDir}/pz.webp`,
+				`${level.skyboxDir}/nz.webp`,
+			];
+			this.#cubeLoader.load(
+				skyUrls,
+				(cubeTex) => {
+					if (generation !== this.#loadGeneration) {
+						cubeTex.dispose();
+						return;
+					}
+					cubeTex.colorSpace = THREE.SRGBColorSpace;
+					this.#skyboxTexture?.dispose();
+					this.#skyboxTexture = cubeTex;
+					this.#scene.background = cubeTex;
+				},
+				undefined,
+				() => {
+					// Solid backgroundHex stays active if skybox fails to load
+				},
+			);
+		}
 
 		// Lighting rig
 		const hemi = new THREE.HemisphereLight(
@@ -796,22 +1395,32 @@ export class LevelSceneBuilder {
 				} else if (
 					lt.id === "light_dying_star" ||
 					lt.id === "light_reactor" ||
-					lt.id === "light_spine_red"
+					lt.id === "light_spine_red" ||
+					lt.id.startsWith("light_fire_") ||
+					lt.id.startsWith("light_rescue_") ||
+					lt.id.startsWith("light_lantern_") ||
+					lt.id.startsWith("light_wisp_")
 				) {
+					const isFast =
+						lt.id === "light_spine_red" || lt.id.startsWith("light_rescue_");
+					const isFire = lt.id.startsWith("light_fire_");
 					this.#pulsingLights.push({
 						light: pl,
 						baseIntensity: lt.intensity,
-						speed: lt.id === "light_spine_red" ? 2.4 : 0.85,
-						depth: lt.id === "light_spine_red" ? 0.35 : 0.18,
+						speed: isFast ? 3.2 : isFire ? 6.4 : 1.35,
+						depth: isFast ? 0.38 : isFire ? 0.24 : 0.18,
 					});
 				}
 			}
 		}
 
-		// Optional procedural grassy heightfield terrain mesh (exact 1:1 match to MuJoCo <hfield>)
-		if (level.terrainStyle === "grassy-plain" && level.hfield) {
+		// Optional procedural biome heightfield terrain mesh (exact 1:1 match to MuJoCo <hfield>)
+		if (level.terrainStyle && level.hfield) {
 			try {
-				const terrainMesh = await buildHeightfieldTerrainMesh(level.hfield);
+				const terrainMesh = await buildHeightfieldTerrainMesh(
+					level.hfield,
+					level.terrainStyle,
+				);
 				if (generation !== this.#loadGeneration) {
 					disposeObject3D(terrainMesh);
 					return;
@@ -925,7 +1534,7 @@ export class LevelSceneBuilder {
 						? new THREE.Color(prim.emissive ?? "#ffffff")
 						: prim.emissive
 							? new THREE.Color(prim.emissive)
-							: undefined,
+							: new THREE.Color(0x000000),
 					emissiveMap: labTex ?? null,
 					emissiveIntensity: labTex
 						? prim.emissiveIntensity ?? 0.42
@@ -947,7 +1556,8 @@ export class LevelSceneBuilder {
 					prim.quat[3],
 				);
 				mesh.scale.set(prim.scale[0], prim.scale[1], prim.scale[2]);
-				mesh.castShadow = opacity >= 0.9;
+				mesh.castShadow =
+					opacity >= 0.9 && Math.hypot(prim.pos[0], prim.pos[2]) < 16;
 				mesh.receiveShadow = true;
 				mesh.name = prim.id;
 				group.add(mesh);
@@ -981,6 +1591,7 @@ export class LevelSceneBuilder {
 						mesh,
 						basePos: mesh.position.clone(),
 						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 1.37 + 0.5,
 						mode: "debris",
 					});
@@ -989,6 +1600,7 @@ export class LevelSceneBuilder {
 						mesh,
 						basePos: mesh.position.clone(),
 						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 0.9,
 						mode: "star",
 					});
@@ -997,6 +1609,7 @@ export class LevelSceneBuilder {
 						mesh,
 						basePos: mesh.position.clone(),
 						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 1.1,
 						mode: "holo",
 					});
@@ -1005,6 +1618,7 @@ export class LevelSceneBuilder {
 						mesh,
 						basePos: mesh.position.clone(),
 						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 1.23 + 0.4,
 						mode: "surreal-spin",
 					});
@@ -1013,8 +1627,36 @@ export class LevelSceneBuilder {
 						mesh,
 						basePos: mesh.position.clone(),
 						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 1.47 + 0.7,
 						mode: "surreal-float",
+					});
+				} else if (prim.id.startsWith("fire_tongue_")) {
+					this.#spaceDrifters.push({
+						mesh,
+						basePos: mesh.position.clone(),
+						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
+						seed: this.#spaceDrifters.length * 1.71 + 0.3,
+						mode: "flame",
+					});
+				} else if (prim.id.startsWith("ember_spark_")) {
+					this.#spaceDrifters.push({
+						mesh,
+						basePos: mesh.position.clone(),
+						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
+						seed: this.#spaceDrifters.length * 2.03 + 0.9,
+						mode: "ember",
+					});
+				} else if (prim.id.startsWith("wisp_")) {
+					this.#spaceDrifters.push({
+						mesh,
+						basePos: mesh.position.clone(),
+						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
+						seed: this.#spaceDrifters.length * 1.59 + 0.2,
+						mode: "wisp",
 					});
 				}
 			}
@@ -1265,6 +1907,35 @@ export class LevelSceneBuilder {
 				item.mesh.position.y =
 					item.basePos.y + Math.sin(timeSec * 0.85 + item.seed) * 0.075;
 				item.mesh.rotation.y = item.baseRot.y + timeSec * 0.14;
+			} else if (item.mode === "flame") {
+				const flicker =
+					0.82 +
+					0.26 * Math.sin(timeSec * 7.2 + item.seed) +
+					0.12 * Math.cos(timeSec * 13.5 + item.seed * 1.7);
+				item.mesh.scale.set(
+					item.baseScale.x *
+						(0.92 + 0.12 * Math.cos(timeSec * 5.6 + item.seed)),
+					item.baseScale.y * flicker,
+					item.baseScale.z *
+						(0.92 + 0.12 * Math.sin(timeSec * 6.1 + item.seed)),
+				);
+				item.mesh.position.x =
+					item.basePos.x + Math.sin(timeSec * 4.8 + item.seed) * 0.035;
+				item.mesh.position.y = item.basePos.y + (flicker - 1.0) * 0.09;
+			} else if (item.mode === "ember") {
+				const cycle = (timeSec * 0.42 + item.seed) % 1;
+				item.mesh.position.set(
+					item.basePos.x + Math.sin(timeSec * 1.9 + item.seed) * 0.22,
+					item.basePos.y + cycle * 2.1,
+					item.basePos.z + Math.cos(timeSec * 1.6 + item.seed) * 0.22,
+				);
+				item.mesh.rotation.y = item.baseRot.y + timeSec * 1.8;
+			} else if (item.mode === "wisp") {
+				item.mesh.position.set(
+					item.basePos.x + Math.sin(timeSec * 0.68 + item.seed) * 0.34,
+					item.basePos.y + Math.sin(timeSec * 1.42 + item.seed * 1.3) * 0.14,
+					item.basePos.z + Math.cos(timeSec * 0.54 + item.seed) * 0.34,
+				);
 			} else {
 				item.mesh.rotation.y = item.baseRot.y + timeSec * 0.55;
 				item.mesh.position.y =

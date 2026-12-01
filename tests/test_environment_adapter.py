@@ -811,6 +811,8 @@ class EnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
             {"type": "robotCommand", "command": "sit"},
             {"type": "robotCommand", "command": "R1=180"},
             {"type": "robotMotionPlan", "frames": [{"durationMs": 300, "targets": []}], "endPose": "hold"},
+            {"type": "inspect", "inspectionTarget": {"targetId": "t-1", "frameId": "f-1", "query": "keys"}},
+            {"type": "visualApproach", "visualTarget": {"targetId": "t-1", "frameId": "f-1", "box": {"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2}}},
             {"type": "requestMotion", "description": "   "},
         ):
             with self.subTest(rejected=rejected):
@@ -2375,3 +2377,273 @@ class VoiceConnectionStatusTests(unittest.IsolatedAsyncioTestCase):
 
         adapter.clear_text_stream()
         self.assertEqual(adapter.connection_status()["messages"], [])
+
+
+class OrphanContinuousLocomotionLeaseTests(unittest.IsolatedAsyncioTestCase):
+    def _make_gateway(self):
+        class ContinuousWalkGateway(FakeGateway):
+            def __init__(self) -> None:
+                super().__init__()
+                self.walk_started = asyncio.Event()
+                self.walk_stopped = asyncio.Event()
+                self.freestyle_started = asyncio.Event()
+                self.freestyle_release = asyncio.Event()
+                self.freestyle_cancelled = False
+                self.active_sequence: int | None = None
+
+            def status(self) -> dict[str, object]:
+                return {
+                    "profile": "home",
+                    "robots": {
+                        "test-body": {
+                            "connected": True,
+                            "connection_state": "online",
+                            "model": "v2-12servo",
+                            "epoch": 1,
+                            "body_command_sequence": self.active_sequence,
+                            "features": ["body_commands_v1", "locomotion_v1", "motion_targets_v1"],
+                            "capabilities": {
+                                "commands": ["stand", "walk", "stop", "face"],
+                                "motion": True,
+                            },
+                            "status": {"camera_ready": True},
+                        }
+                    },
+                }
+
+            async def queue_intent(self, name: str, params: dict[str, object], **kwargs: object) -> int:
+                self.calls.append(("intent", (name, params, kwargs)))
+                seq = 7
+                on_sequence = kwargs.get("on_sequence")
+                if on_sequence is not None:
+                    guard = on_sequence(seq)
+                    if guard is not None:
+                        async with guard:
+                            self.active_sequence = seq
+                else:
+                    self.active_sequence = seq
+                self.walk_started.set()
+                return seq
+
+            async def estop(self, **kwargs: object) -> int:
+                self.calls.append(("stop", kwargs))
+                seq = 8
+                on_sequence = kwargs.get("on_sequence")
+                if on_sequence is not None:
+                    guard = on_sequence(seq)
+                    if guard is not None:
+                        async with guard:
+                            self.walk_stopped.set()
+                else:
+                    self.walk_stopped.set()
+                return seq
+
+            async def wait_terminal(self, sequence: int, **kwargs: object) -> dict[str, object]:
+                self.calls.append(("wait", (sequence, kwargs)))
+                if sequence == 7:
+                    timeout = kwargs.get("timeout")
+                    if timeout == 0:
+                        if not self.walk_stopped.is_set():
+                            raise TimeoutError
+                        return {"t": "cancelled", "seq": sequence, "code": "stop"}
+                    await self.walk_stopped.wait()
+                    return {"t": "cancelled", "seq": sequence, "code": "stop"}
+                return {"t": "done", "seq": sequence}
+
+            async def request_motion(self, name, *, robot_id=None, job_id=None, on_job=None, **kwargs):
+                self.calls.append(("request_motion", (name, robot_id)))
+                self.motion_robot_id = robot_id
+                resolved_job = job_id or "fixture-motion"
+                if on_job is not None:
+                    guard = on_job(resolved_job)
+                    if guard is not None:
+                        async with guard:
+                            pass
+                self.freestyle_started.set()
+                return {"system": "freestyle", "jobId": resolved_job}
+
+            async def freestyle_result(self, job_id):
+                await self.freestyle_release.wait()
+                return {
+                    "id": job_id,
+                    "state": "completed",
+                    "robot_id": self.motion_robot_id,
+                    "epoch": 1,
+                    "receipts": [],
+                }
+
+            async def freestyle_cancel(self, job_id):
+                self.freestyle_cancelled = True
+                self.calls.append(("freestyle_cancel", job_id))
+                return {
+                    "id": job_id,
+                    "state": "superseded",
+                    "robot_id": self.motion_robot_id,
+                    "epoch": 1,
+                    "receipts": [],
+                }
+
+        return ContinuousWalkGateway()
+
+    async def _connect_and_start_action(self, uri: str, action: dict[str, object]):
+        ws = await connect(uri, ping_interval=None)
+        await ws.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "adapter-secret"}))
+        ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+        self.assertEqual(ready["type"], "bridge.ready")
+        await ws.send(json.dumps({"type": "environment.action", "version": 1, "action": action}))
+        accepted = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+        self.assertEqual(accepted["type"], "environment.feedback")
+        self.assertEqual(accepted["feedback"]["type"], "accepted")
+        await ws.send(json.dumps({
+            "type": "environment.feedback.ack",
+            "version": 1,
+            "feedbackId": accepted["feedback"]["id"],
+            "actionId": action["id"],
+            "admitted": True,
+        }))
+        return ws
+
+    async def test_transient_reconnect_within_orphan_grace_preserves_continuous_walk(self) -> None:
+        gateway = self._make_gateway()
+        adapter = EnvironmentAdapter(
+            gateway,  # type: ignore[arg-type]
+            EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret"),
+            continuous_locomotion_orphan_timeout_s=0.25,
+        )
+        self.addCleanup(adapter.receipts.close)
+        action = {
+            "id": "walk-reconnect-1",
+            "type": "move",
+            "direction": "forward",
+            "continuous": True,
+            "durationMs": 0,
+            "sessionId": "ainekio-01",
+            "bodyLease": {"bodyId": "ainekio-01", "executionId": "exec-1", "generation": 1},
+            "locomotionGoal": {"kind": "distance", "direction": "forward", "metres": 2.0, "tolerance": 0.1},
+        }
+        async with serve(
+            lambda websocket, _path=None: adapter.handler(websocket),
+            "127.0.0.1",
+            0,
+            ping_interval=None,
+        ) as server:
+            uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/environment"
+            ws1 = await self._connect_and_start_action(uri, action)
+            try:
+                await asyncio.wait_for(gateway.walk_started.wait(), timeout=2.0)
+            finally:
+                # Transient drop followed by rapid reconnect well inside the 0.25s orphan grace window.
+                await ws1.close()
+            await asyncio.sleep(0.03)
+            ws2 = await connect(uri, ping_interval=None)
+            try:
+                await ws2.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "adapter-secret"}))
+                ready2 = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
+                self.assertEqual(ready2["type"], "bridge.ready")
+                # Wait beyond the original orphan timeout: walk must stay alive with zero estop calls.
+                await asyncio.sleep(0.35)
+                self.assertFalse(gateway.walk_stopped.is_set(), "Transient reconnect must preserve active continuous walk")
+                self.assertEqual([call for call in gateway.calls if call[0] == "stop"], [])
+            finally:
+                gateway.walk_stopped.set()
+                await ws2.close()
+                adapter._cancel_orphan_walk_timer()
+
+    async def test_orphan_timeout_stops_continuous_walk_and_preserves_finite_request_motion(self) -> None:
+        gateway = self._make_gateway()
+        adapter = EnvironmentAdapter(
+            gateway,  # type: ignore[arg-type]
+            EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret"),
+            continuous_locomotion_orphan_timeout_s=0.1,
+        )
+        self.addCleanup(adapter.receipts.close)
+        walk_action = {
+            "id": "walk-orphan-1",
+            "type": "move",
+            "direction": "forward",
+            "continuous": True,
+            "durationMs": 0,
+            "sessionId": "ainekio-01",
+            "bodyLease": {"bodyId": "ainekio-01", "executionId": "exec-walk", "generation": 1},
+            "locomotionGoal": {"kind": "distance", "direction": "forward", "metres": 5.0, "tolerance": 0.1},
+        }
+        async with serve(
+            lambda websocket, _path=None: adapter.handler(websocket),
+            "127.0.0.1",
+            0,
+            ping_interval=None,
+        ) as server:
+            uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/environment"
+            ws1 = await self._connect_and_start_action(uri, walk_action)
+            try:
+                await asyncio.wait_for(gateway.walk_started.wait(), timeout=2.0)
+            finally:
+                await ws1.close()
+
+            # Stay disconnected beyond 0.1s orphan lease timeout.
+            await asyncio.wait_for(gateway.walk_stopped.wait(), timeout=2.0)
+            deadline = asyncio.get_running_loop().time() + 2.0
+            row = None
+            while asyncio.get_running_loop().time() < deadline:
+                row = adapter.receipts.action("walk-orphan-1")
+                if row is not None and row["state"] == "terminal":
+                    break
+                await asyncio.sleep(0.01)
+            self.assertIsNotNone(row)
+            self.assertEqual(row["state"], "terminal")
+            result = json.loads(row["result"])
+            self.assertEqual(result["type"], "cancelled")
+            self.assertTrue(any(call[0] == "stop" for call in gateway.calls), "Orphaned continuous walk must trigger gateway.estop")
+
+            # Verify replayed terminal cancelled receipt arrives on reconnect.
+            async with connect(uri, ping_interval=None) as ws2:
+                await ws2.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "adapter-secret"}))
+                ready2 = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
+                self.assertEqual(ready2["type"], "bridge.ready")
+                replayed = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
+                self.assertEqual(replayed["type"], "environment.feedback")
+                self.assertEqual(replayed["feedback"]["actionId"], "walk-orphan-1")
+                self.assertEqual(replayed["feedback"]["type"], "cancelled")
+
+    async def test_disconnect_past_orphan_timeout_preserves_finite_request_motion(self) -> None:
+        gateway = self._make_gateway()
+        adapter = EnvironmentAdapter(
+            gateway,  # type: ignore[arg-type]
+            EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret"),
+            continuous_locomotion_orphan_timeout_s=0.1,
+        )
+        self.addCleanup(adapter.receipts.close)
+        motion_action = {
+            "id": "finite-motion-1",
+            "type": "requestMotion",
+            "description": "Perform a friendly stretch.",
+            "sessionId": "ainekio-01",
+            "bodyLease": {"bodyId": "ainekio-01", "executionId": "exec-motion", "generation": 1},
+        }
+        async with serve(
+            lambda websocket, _path=None: adapter.handler(websocket),
+            "127.0.0.1",
+            0,
+            ping_interval=None,
+        ) as server:
+            uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/environment"
+            ws = await self._connect_and_start_action(uri, motion_action)
+            try:
+                await asyncio.wait_for(gateway.freestyle_started.wait(), timeout=2.0)
+            finally:
+                await ws.close()
+
+            await asyncio.sleep(0.25)
+            self.assertFalse(gateway.freestyle_cancelled, "Finite requestMotion must not be cancelled by continuous-walk orphan lease")
+            self.assertEqual([call for call in gateway.calls if call[0] == "stop"], [])
+            gateway.freestyle_release.set()
+            deadline = asyncio.get_running_loop().time() + 2.0
+            motion_row = None
+            while asyncio.get_running_loop().time() < deadline:
+                motion_row = adapter.receipts.action("finite-motion-1")
+                if motion_row is not None and motion_row["state"] == "terminal":
+                    break
+                await asyncio.sleep(0.01)
+            self.assertIsNotNone(motion_row)
+            self.assertEqual(motion_row["state"], "terminal")
+            self.assertEqual(json.loads(motion_row["result"])["type"], "completed")

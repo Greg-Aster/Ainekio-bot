@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import base64
+from collections import deque
 from uuid import uuid4
 
 import cv2
@@ -49,6 +50,7 @@ class GroundPlane:
         self.calibrations = {}
         self.samples = {}
         self.frames = {}
+        self.frame_history = {}
         self.calibration_frames = {}
         self.references = {}
         self.measurements = {}
@@ -187,21 +189,42 @@ class GroundPlane:
             self.measurements[robot] = {**identity, "available": False, "reason": "JPEG decode failed"}
             return self.measurements[robot]
         previous = self.frames.get(robot)
+        if previous is not None and previous[1].get("epoch") != epoch:
+            self.frame_history.pop(robot, None)
         if previous is not None:
             old_gray, old_identity = previous
             for contact in self.contacts.values():
                 if contact["robotId"] != robot or not contact.get("available"):
                     continue
-                if contact["currentFrameId"] != old_identity["frameId"] or old_identity["epoch"] != epoch or old_gray.shape != gray.shape:
+                if contact["currentFrameId"] != old_identity["frameId"] or old_identity["epoch"] != epoch:
                     contact.update(available=False, reason="Ground contact frame continuity lost")
                     continue
-                pixel = np.array(contact["pixel"], np.float32).reshape(1, 1, 2)
-                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_gray, gray, pixel, None)
+                old_track_gray = old_gray
+                px, py = float(contact["pixel"][0]), float(contact["pixel"][1])
+                if old_gray.shape != gray.shape:
+                    if (
+                        old_gray.shape[0] <= 0
+                        or old_gray.shape[1] <= 0
+                        or abs((old_gray.shape[1] / old_gray.shape[0]) - (gray.shape[1] / gray.shape[0])) > 0.03
+                    ):
+                        contact.update(available=False, reason="Ground contact frame continuity lost")
+                        continue
+                    interp = cv2.INTER_AREA if old_gray.shape[1] > gray.shape[1] else cv2.INTER_LINEAR
+                    old_track_gray = cv2.resize(old_gray, (gray.shape[1], gray.shape[0]), interpolation=interp)
+                    px = px * (gray.shape[1] / old_gray.shape[1])
+                    py = py * (gray.shape[0] / old_gray.shape[0])
+                pixel = np.array([px, py], np.float32).reshape(1, 1, 2)
+                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_track_gray, gray, pixel, None)
                 if tracked is None or not valid[0, 0]:
                     contact.update(available=False, reason="Selected ground contact optical tracking lost")
                 else:
                     contact.update(pixel=tracked.reshape(2).tolist(), currentFrameId=identity["frameId"])
         self.frames[robot] = (gray, identity)
+        history = self.frame_history.get(robot)
+        if history is None:
+            history = deque(maxlen=16)
+            self.frame_history[robot] = history
+        history.append((gray, identity))
         c, ref = self.calibrations.get(robot), self.references.get(robot)
         if c is None or ref is None:
             self.measurements[robot] = {**identity, "available": False, "reason": "Measured calibration and floor reference required"}
@@ -253,6 +276,19 @@ class GroundPlane:
                 "rangeMetres": float(np.linalg.norm(body[:2])), "uncertaintyMetres": None}
         return {"available": False, "reason": "Selected contact source frame is no longer retained"}
 
+    @staticmethod
+    def _align_source_gray(old_gray, target_gray):
+        if old_gray is None or old_gray.shape[0] <= 0 or old_gray.shape[1] <= 0:
+            return None
+        if old_gray.shape == target_gray.shape:
+            return old_gray
+        old_aspect = old_gray.shape[1] / old_gray.shape[0]
+        target_aspect = target_gray.shape[1] / target_gray.shape[0]
+        if abs(old_aspect - target_aspect) > 0.03:
+            return None
+        interp = cv2.INTER_AREA if old_gray.shape[1] > target_gray.shape[1] else cv2.INTER_LINEAR
+        return cv2.resize(old_gray, (target_gray.shape[1], target_gray.shape[0]), interpolation=interp)
+
     def range(self, frame_id, point, source_frame=None):
         xy = array([point.get("x"), point.get("y")], (2,), "groundContact")
         if np.any(xy < 0) or np.any(xy > 1):
@@ -269,6 +305,31 @@ class GroundPlane:
                         "referenceFrameTimestamp": source_frame.get("frameTimestamp") if source_frame else identity.get("frameTimestamp"),
                         "pixel": (xy * [gray.shape[1], gray.shape[0]]).tolist()}
                     break
+        if key not in self.contacts:
+            for robot, history in self.frame_history.items():
+                current = self.frames.get(robot)
+                if current is None:
+                    continue
+                gray, identity = current
+                matched = next((entry for entry in reversed(history) if entry[1]["frameId"] == frame_id), None)
+                if matched is None:
+                    continue
+                hist_gray, hist_id = matched
+                if hist_id["epoch"] != identity["epoch"]:
+                    return {"available": False, "reason": "Selected source belongs to a different body epoch"}
+                if source_frame is not None and (source_frame.get("robotId") != robot or source_frame.get("epoch") != identity["epoch"] or source_frame.get("gatewayInstance") != self.gateway_instance):
+                    return {"available": False, "reason": "Retained source identity differs from current body camera"}
+                aligned = self._align_source_gray(hist_gray, gray)
+                if aligned is None:
+                    return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
+                source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
+                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(aligned, gray, source_pixel, None)
+                if tracked is None or valid is None or not valid[0, 0]:
+                    return {"available": False, "reason": "Selected source-to-current optical correspondence lost"}
+                self.contacts[key] = {"robotId": robot, "available": True,
+                    "currentFrameId": identity["frameId"], "pixel": tracked.reshape(2).tolist(),
+                    "referenceFrameTimestamp": source_frame.get("frameTimestamp") if source_frame else hist_id.get("frameTimestamp")}
+                break
         if key not in self.contacts and source_frame is not None:
             robot = source_frame.get("robotId")
             current = self.frames.get(robot)
@@ -277,8 +338,8 @@ class GroundPlane:
                 if source_frame.get("epoch") != identity["epoch"] or source_frame.get("gatewayInstance") != self.gateway_instance:
                     return {"available": False, "reason": "Selected source belongs to a different body epoch"}
                 jpeg = base64.b64decode(source_frame["jpeg"], validate=True)
-                old_gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
-                if old_gray is None or old_gray.shape != gray.shape:
+                old_gray = self._align_source_gray(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE), gray)
+                if old_gray is None:
                     return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
                 source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
                 tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_gray, gray, source_pixel, None)

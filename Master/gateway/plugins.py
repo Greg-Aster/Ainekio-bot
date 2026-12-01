@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import deque
 import inspect
 import io
 import logging
@@ -25,6 +27,7 @@ AUDIO_CHANNELS = 1
 AUDIO_SAMPLE_WIDTH_BYTES = 2
 DEFAULT_MAX_UTTERANCE_MS = 15000
 MAX_BINARY_COUNTER = (1 << 32) - 1
+MAX_RETAINED_CAMERA_ANALYSES = 16
 
 
 def virtual_default_camera_settings() -> dict[str, object]:
@@ -459,6 +462,7 @@ class CameraFramePlugin:
         self.enabled = consume is not None
         self._generation = 0
         self._latest_analysis: CameraAnalysis | None = None
+        self._recent_analyses: deque[CameraAnalysis] = deque(maxlen=MAX_RETAINED_CAMERA_ANALYSES)
         self._inflight: dict[tuple[str, int, int], _CameraInput] = {}
         self._metric_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ainekio-ground-plane")
         self._metric_queue = asyncio.Queue()
@@ -484,6 +488,7 @@ class CameraFramePlugin:
         self._generation += 1
         self._last_received_at = None
         self._latest_analysis = None
+        self._recent_analyses.clear()
         while not self._queue.empty():
             self._resolve(self._queue.get_nowait(), error="Recognition disabled")
             self._queue.task_done()
@@ -515,6 +520,7 @@ class CameraFramePlugin:
         item.requested = True
         if (
             item.metric_result is None
+            and item.robot_id in self._metric_consumers.values()
             and self._effective_depth_config(item.robot_id).get("mode") == "moge-open3d"
         ):
             item.metric_result = asyncio.get_running_loop().create_future()
@@ -644,6 +650,29 @@ class CameraFramePlugin:
             return analysis
         return None
 
+    def analysis_frame_id(self, analysis: CameraAnalysis) -> str:
+        return f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
+
+    def analysis_by_frame_id(self, frame_id: str, robot_id: str | None = None) -> CameraAnalysis | None:
+        if not isinstance(frame_id, str) or not frame_id.strip():
+            return None
+        target_id = frame_id.strip()
+        robots = self.gateway.status().get("robots", {})
+        candidates = list(reversed(self._recent_analyses))
+        if self._latest_analysis is not None and all(item is not self._latest_analysis for item in candidates):
+            candidates.insert(0, self._latest_analysis)
+        for analysis in candidates:
+            if analysis.error is not None or analysis.jpeg is None:
+                continue
+            if robot_id is not None and analysis.robot_id != robot_id:
+                continue
+            if self.analysis_frame_id(analysis) != target_id:
+                continue
+            robot = robots.get(analysis.robot_id, {})
+            if self.enabled and robot.get("epoch") == analysis.epoch and robot.get("connection_state") == "online":
+                return analysis
+        return None
+
     def recognition_status(self) -> dict[str, object]:
         analysis = self.current_analysis()
         return {"configured": self.consume is not None, "maxAgeMs": self.max_frame_age_s * 1000,
@@ -716,6 +745,9 @@ class CameraFramePlugin:
     def _sync_attitude_history(self, robot_id: str | None) -> None:
         if not robot_id:
             return
+        configure_history = getattr(self.gateway, "configure_camera_attitude_history", None)
+        if not callable(configure_history):
+            return
         keep = (
             not self._closed
             and (
@@ -723,7 +755,7 @@ class CameraFramePlugin:
                 or self._effective_depth_config(robot_id).get("mode") == "moge-open3d"
             )
         )
-        self.gateway.configure_camera_attitude_history(robot_id, self.max_frame_age_s if keep else 0.0)
+        configure_history(robot_id, self.max_frame_age_s if keep else 0.0)
 
     def _effective_depth_config(self, robot_id: str | None) -> dict[str, object]:
         if robot_id and robot_id in self._depth_settings:
@@ -871,8 +903,30 @@ class CameraFramePlugin:
                 if measurement.get("frameId") == frame_id:
                     robot = candidate
                     break
-        if (robot is not None and self._depth_settings.get(robot, {}).get("mode") == "moge-open3d") or (
-                robot is None and any(cfg.get("mode") == "moge-open3d" for cfg in self._depth_settings.values())):
+        if source_frame is None and isinstance(frame_id, str):
+            latest_metric_frame_id = (self._metric_latest.get(robot) or {}).get("frameId") if robot is not None else None
+            if latest_metric_frame_id != frame_id:
+                retained = self.analysis_by_frame_id(frame_id, robot)
+                if retained is not None and retained.jpeg is not None:
+                    received_iso = (
+                        datetime.now(timezone.utc) - timedelta(seconds=self.gateway.clock() - retained.received_at)
+                    ).isoformat()
+                    source_frame = {
+                        "frameId": frame_id,
+                        "robotId": retained.robot_id,
+                        "epoch": retained.epoch,
+                        "gatewayInstance": self.gateway.instance_id,
+                        "frameTimestamp": received_iso,
+                        "jpeg": base64.b64encode(retained.jpeg).decode("ascii"),
+                    }
+                    robot = retained.robot_id
+        known_robots = set(self._depth_settings) | set(self._camera_latest) | set(self._metric_latest) | set(self._metric_consumers.values())
+        uses_moge = (
+            self._effective_depth_config(robot).get("mode") == "moge-open3d"
+            if robot is not None
+            else any(self._effective_depth_config(candidate).get("mode") == "moge-open3d" for candidate in known_robots)
+        )
+        if uses_moge:
             if self._depth_motion is None:
                 return {"available": False, "reason": "Depth worker has no retained camera frame"}
             return self._depth_motion.range(frame_id, point, source_frame)
@@ -894,7 +948,7 @@ class CameraFramePlugin:
             frame, received_iso = await self._metric_queue.get()
             generation = self._metric_generation.get(frame.robot_id, 0)
             try:
-                if frame.robot_id not in self._metric_consumers.values() and not frame.requested:
+                if frame.robot_id not in self._metric_consumers.values():
                     continue
                 result = await asyncio.get_running_loop().run_in_executor(
                     self._metric_executor, self._process_metric, frame, received_iso)
@@ -980,6 +1034,7 @@ class CameraFramePlugin:
             raise ValueError("Named-person recognition is not configured")
         await self._call(gallery.forget, person_id)
         self._latest_analysis = None
+        self._recent_analyses.clear()
         return {"ok": True, "people": gallery.list()}
 
     async def _consume_frames(self) -> None:
@@ -1028,6 +1083,8 @@ class CameraFramePlugin:
                     except (asyncio.TimeoutError, asyncio.CancelledError):
                         pass
                 self._latest_analysis = self._resolve(frame, result=result)
+                if self._latest_analysis.error is None and self._latest_analysis.jpeg is not None:
+                    self._recent_analyses.append(self._latest_analysis)
                 if self.observe is not None:
                     await self._call(self.observe, self._latest_analysis)
             except Exception as error:
@@ -1047,8 +1104,10 @@ class CameraFramePlugin:
         await asyncio.shield(self._close_task)
 
     async def _finish_close(self) -> None:
-        for robot in set(self._metric_consumers.values()):
-            self.gateway.configure_camera_attitude_history(robot, 0.)
+        configure_history = getattr(self.gateway, "configure_camera_attitude_history", None)
+        if callable(configure_history):
+            for robot in set(self._metric_consumers.values()):
+                configure_history(robot, 0.)
         self._metric_consumers.clear()
         for ready in self._metric_ready.values():
             if not ready.done():

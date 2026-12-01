@@ -310,6 +310,82 @@ class DetectorBackendTests(unittest.TestCase):
         self.assertEqual(result.backend, "rtdetrv2")
         self.assertIn("rtdetrv2_r18vd_640.onnx@", result.model)
 
+    def test_open_vocab_on_demand_device_lifecycle_moves_between_cpu_and_cuda(self):
+        processor = Mock(return_value={"input_ids": Tensor([[1, 2]])})
+        moves = []
+
+        class FakeOwl:
+            def to(self, target):
+                moves.append(target)
+                return self
+
+        backend = DetectorBackend.__new__(DetectorBackend)
+        backend.device = "cpu"
+        backend.open_vocab_device = "cuda"
+        backend._open_vocab_resident_device = "cpu"
+        backend._base_classes = {0: "person"}
+        backend._base_model_id = "rtdetrv2@abc"
+        backend._open_vocab_processor = processor
+        backend._open_vocab_detector = FakeOwl()
+        backend._open_vocab_model_id = "owlv2@def"
+        backend._tracker = None
+        backend._track_source = None
+        backend.classes = {0: "person"}
+        backend._mode = "release"
+        backend._query_id = None
+        backend._vision_target = None
+        backend.model = "rtdetrv2@abc"
+
+        backend.configure_vision({"operation": "search", "requestId": "duck-q", "labels": ["yellow duck"]})
+        self.assertEqual(backend._open_vocab_resident_device, "cuda")
+        self.assertEqual(moves, ["cuda"])
+
+        backend.configure_vision({"operation": "release"})
+        self.assertEqual(backend._open_vocab_resident_device, "cpu")
+        self.assertEqual(moves, ["cuda", "cpu"])
+
+    def test_local_owlv2_fp16_on_demand_cuda_keeps_idle_vram_zero_when_present(self):
+        base_dir = Path(__file__).resolve().parents[1] / "build/models/vision"
+        real_onnx = base_dir / "rtdetrv2_r18vd_640.onnx"
+        real_owl = base_dir / "owlv2-base-patch16-ensemble"
+        if not (real_onnx.is_file() and real_owl.is_dir()):
+            self.skipTest("Local RT-DETRv2 + OWLv2 artifacts not installed")
+        try:
+            import cv2
+            import torch
+        except ImportError:
+            self.skipTest("cv2 and torch required")
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA device required")
+
+        torch.cuda.empty_cache()
+        before_alloc = torch.cuda.memory_allocated()
+        backend = DetectorBackend(
+            str(real_onnx),
+            device="cpu",
+            open_vocab_device="cuda",
+            image_size=640,
+            open_vocab_model=str(real_owl),
+        )
+        self.assertEqual(backend._open_vocab_resident_device, "cpu")
+        self.assertEqual(torch.cuda.memory_allocated() - before_alloc, 0, "Idle OWLv2 must use 0 bytes of GPU memory")
+
+        backend.configure_vision({"operation": "search", "requestId": "q1", "labels": ["yellow duck"]})
+        search_alloc = torch.cuda.memory_allocated() - before_alloc
+        self.assertGreater(search_alloc, 100 * 1024 * 1024)
+        self.assertLess(search_alloc, 700 * 1024 * 1024, "FP16 OWLv2 weights should stay well under 700 MiB")
+
+        ok, encoded = cv2.imencode(".jpg", np.zeros((480, 640, 3), dtype=np.uint8))
+        self.assertTrue(ok)
+        res = backend(encoded.tobytes())
+        self.assertEqual(res.backend, "owlv2")
+        self.assertEqual(res.query_id, "q1")
+
+        backend.configure_vision({"operation": "release"})
+        after_release = torch.cuda.memory_allocated() - before_alloc
+        self.assertLess(after_release, 32 * 1024 * 1024, "Releasing OWLv2 search must offload model weights back to CPU")
+        self.assertLess(after_release, search_alloc * 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

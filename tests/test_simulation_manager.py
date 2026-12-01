@@ -4,11 +4,16 @@ import asyncio
 import base64
 import http.client
 import json
+import os
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from websockets.legacy.client import connect
 from websockets.legacy.server import serve
@@ -398,25 +403,54 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
             self.skipTest("Built simulator dist or Chrome binary not present")
 
         with tempfile.TemporaryDirectory() as tmp:
-            tok = RobotTokenStore(Path(tmp) / "tokens.json")
+            temp_dir = Path(tmp)
+            tok = RobotTokenStore(temp_dir / "tokens.json")
+            password = DashboardPasswordStore(temp_dir / "auth.json")
+            password.set_password("simctl-test-password")
             gw = GatewayService(GatewayServiceConfig(tokens={}))
+            adapter = EnvironmentAdapter(gw, EnvironmentAdapterConfig(
+                token="simctl-bridge-token",
+                receipt_path=str(temp_dir / "receipts.sqlite"),
+            ))
             frames_seen: list[int] = []
             gw.subscribe_frames(lambda f: frames_seen.append(int(f.get("frame_type", 0))))
 
             ws_srv = await serve(gw.handler, "127.0.0.1", 0, ping_interval=None)
             gw_port = ws_srv.sockets[0].getsockname()[1]
-            mgr = SimulationManager(
-                gateway=gw,
-                event_loop=asyncio.get_running_loop(),
-                token_store=tok,
-                gateway_port=gw_port,
-                simulator_port=0,
-                dist_dir=dist,
-                chrome_bin=chrome,
-            )
+            bridge_srv = await serve(adapter.handler, "127.0.0.1", 0, ping_interval=None)
+            bridge_port = bridge_srv.sockets[0].getsockname()[1]
+            with patch.dict(os.environ, {"AINEKIO_GATEWAY_PORT": str(gw_port), "AINEKIO_SIMULATOR_PORT": "0", "AINEKIO_DASHBOARD_NO_LOGIN": "0"}):
+                dashboard = start_dashboard_server(
+                    "127.0.0.1", 0, gateway=gw, event_loop=asyncio.get_running_loop(),
+                    password_store=password, token_store=tok, environment_adapter=adapter,
+                )
+            mgr = dashboard.simulation
+            dashboard_thread = threading.Thread(target=dashboard.serve_forever, daemon=True)
+            dashboard_thread.start()
+
+            async def simctl(command: str, *, expected: int = 0) -> str:
+                path = Path(__file__).resolve().parents[1] / "Master" / "simctl"
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable, str(path), command, "--port", str(dashboard.server_address[1]),
+                    env={**os.environ, "AINEKIO_DASHBOARD_PASSWORD": "simctl-test-password"},
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await process.communicate()
+                self.assertEqual(process.returncode, expected, (stdout.decode(), stderr.decode()))
+                return stdout.decode()
+
+            bridge = await connect(f"ws://127.0.0.1:{bridge_port}/environment")
             try:
-                started = mgr.start_headless({"model": "v2", "level": "v2_lab", "mp": "solo"})
+                await bridge.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "simctl-bridge-token"}))
+                self.assertEqual(json.loads(await bridge.recv())["type"], "bridge.ready")
+                self.assertIn("offline", await simctl("status", expected=1))
+                # Competing starts share one Body Control-owned simulator.
+                first, second = await asyncio.gather(simctl("start"), simctl("start"))
+                self.assertEqual(first, second)
+                self.assertIn("MetaHuman: selected ainekio-v2-sim", first)
+                started = mgr.status()
                 self.assertTrue(started["headless"]["running"])
+                self.assertEqual(mgr.start_headless({"reuse_running": True})["headless"]["pid"], started["headless"]["pid"])
                 deadline = time.monotonic() + 15.0
                 connected = False
                 has_imu = False
@@ -442,10 +476,130 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 tab_prep = mgr.prepare({"model": "v2", "level": "v2_lab", "mp": "solo"}, for_tab=True)
                 self.assertTrue(tab_prep["launch"]["stopped_solo_headless"])
                 self.assertFalse(tab_prep["headless"]["running"])
+
+                self.assertIn("MetaHuman: selected ainekio-v2-sim", await simctl("start"))
+                self.assertIn("Background simulator stopped.", await simctl("stop"))
+                self.assertIn("No Body Control background simulator is running.", await simctl("stop"))
             finally:
-                mgr.close()
+                await bridge.close()
+                await asyncio.to_thread(dashboard.shutdown)
+                dashboard.server_close()
+                bridge_srv.close()
+                await bridge_srv.wait_closed()
                 ws_srv.close()
                 await ws_srv.wait_closed()
+
+    async def test_headless_browser_reaped_and_profile_cleaned_when_owner_sigkilled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist = tmp_path / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<!doctype html><title>Sim</title>", encoding="utf-8")
+
+            child_pid_file = tmp_path / "gpu_worker.pid"
+            fake_chrome = tmp_path / "fake-chrome.py"
+            fake_chrome.write_text(
+                f"#!{sys.executable}\n"
+                "import os, subprocess, sys, time\n"
+                "gpu = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                f"with open({str(child_pid_file)!r}, 'w', encoding='utf-8') as fh:\n"
+                "    fh.write(str(gpu.pid))\n"
+                "time.sleep(120)\n",
+                encoding="utf-8",
+            )
+            fake_chrome.chmod(0o755)
+
+            owner_script = (
+                "import asyncio, json, sys, threading, time\n"
+                "from pathlib import Path\n"
+                "from gateway.security import RobotTokenStore\n"
+                "from gateway.server.service import GatewayService, GatewayServiceConfig\n"
+                "from gateway.simulation import SimulationManager\n"
+                "tmp = Path(sys.argv[1])\n"
+                "loop = asyncio.new_event_loop()\n"
+                "mgr = SimulationManager(\n"
+                "    gateway=GatewayService(GatewayServiceConfig(tokens={})),\n"
+                "    event_loop=loop,\n"
+                "    token_store=RobotTokenStore(tmp / 'tokens.json'),\n"
+                "    simulator_port=0,\n"
+                "    dist_dir=tmp / 'dist',\n"
+                "    chrome_bin=str(tmp / 'fake-chrome.py'),\n"
+                ")\n"
+                "info = {}\n"
+                "def start_on_short_lived_worker_thread():\n"
+                "    st = mgr.start_headless({'model': 'v2', 'level': 'v2_lab', 'mp': 'solo'})\n"
+                "    info['browser_pid'] = st['headless']['pid']\n"
+                "    info['watchdog_pid'] = mgr._headless_proc.pid\n"
+                "    info['profile_dir'] = str(mgr._headless_profile_dir)\n"
+                "t = threading.Thread(target=start_on_short_lived_worker_thread)\n"
+                "t.start()\n"
+                "t.join()\n"
+                "print(json.dumps(info), flush=True)\n"
+                "time.sleep(120)\n"
+            )
+            owner = subprocess.Popen(
+                [sys.executable, "-c", owner_script, str(tmp_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert owner.stdout is not None
+                line = await asyncio.to_thread(owner.stdout.readline)
+                if not line.strip():
+                    err_out = owner.stderr.read() if owner.stderr else ""
+                    self.fail(f"Owner exited early: {err_out}")
+                info = json.loads(line)
+                browser_pid = int(info["browser_pid"])
+                watchdog_pid = int(info["watchdog_pid"])
+                profile_dir = Path(info["profile_dir"])
+
+                deadline = time.monotonic() + 5.0
+                while not child_pid_file.is_file() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                self.assertTrue(child_pid_file.is_file(), "Fake Chrome did not spawn GPU child")
+                gpu_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+
+                # Short-lived HTTP worker thread already exited; browser & child must still be alive.
+                await asyncio.sleep(0.2)
+                os.kill(browser_pid, 0)
+                os.kill(gpu_pid, 0)
+                self.assertTrue(profile_dir.is_dir())
+
+                # Abrupt SIGKILL of the owner Python process (skips finally / atexit).
+                owner.kill()
+                await asyncio.to_thread(owner.wait, 5.0)
+
+                def _pid_alive(pid: int) -> bool:
+                    try:
+                        os.kill(pid, 0)
+                        return True
+                    except ProcessLookupError:
+                        return False
+
+                reap_deadline = time.monotonic() + 6.0
+                while time.monotonic() < reap_deadline:
+                    if (
+                        not _pid_alive(browser_pid)
+                        and not _pid_alive(gpu_pid)
+                        and not _pid_alive(watchdog_pid)
+                        and not profile_dir.exists()
+                    ):
+                        break
+                    await asyncio.sleep(0.05)
+
+                self.assertFalse(_pid_alive(browser_pid), "Headless browser survived owner SIGKILL")
+                self.assertFalse(_pid_alive(gpu_pid), "Headless GPU subprocess survived owner SIGKILL")
+                self.assertFalse(_pid_alive(watchdog_pid), "Headless watchdog survived owner SIGKILL")
+                self.assertFalse(profile_dir.exists(), "Headless profile dir leaked after owner SIGKILL")
+            finally:
+                if owner.poll() is None:
+                    owner.kill()
+                    owner.wait(timeout=2.0)
+                if owner.stdout is not None:
+                    owner.stdout.close()
+                if owner.stderr is not None:
+                    owner.stderr.close()
 
     def test_virtual_firmware_utterance_snapshot_and_camera_boot_parity(self) -> None:
         import numpy as np

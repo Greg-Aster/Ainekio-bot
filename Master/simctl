@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Control the configured virtual robot through the local Body Control dashboard."""
+
+import argparse
+from getpass import getpass
+from http.client import HTTPConnection, HTTPException
+from http.cookies import SimpleCookie
+import json
+import os
+import sys
+import time
+
+
+class DashboardError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Dashboard:
+    def __init__(self, port):
+        self.connection = HTTPConnection("127.0.0.1", port, timeout=15)
+        self.cookie = None
+        self.csrf = None
+
+    def request(self, method, path, payload=None):
+        headers = {"Accept": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        if self.csrf and method == "POST":
+            headers["X-Ainekio-CSRF"] = self.csrf
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload)
+
+        self.connection.request(method, path, body=body, headers=headers)
+        response = self.connection.getresponse()
+        raw = response.read()
+        if response.getheader("Set-Cookie"):
+            cookie = SimpleCookie(response.getheader("Set-Cookie"))
+            session = cookie.get("ainekio_dashboard_session")
+            if session:
+                self.cookie = session.OutputString(attrs=[])
+        if response.status != 200:
+            try:
+                error = json.loads(raw).get("error")
+            except (ValueError, AttributeError):
+                error = None
+            detail = f"{path}: {error}" if error else path
+            raise DashboardError(response.status, f"Body Control HTTP {response.status} ({detail})")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError(f"Invalid response from {path}")
+        return data
+
+    def login(self):
+        try:
+            session = self.request("GET", "/api/session")
+        except DashboardError as error:
+            if error.status != 401:
+                raise
+            password = os.environ.get("AINEKIO_DASHBOARD_PASSWORD")
+            if not password and sys.stdin.isatty():
+                password = getpass("Body Control dashboard password: ")
+            if not password:
+                raise ValueError("Run in a terminal to enter the dashboard password, or supply AINEKIO_DASHBOARD_PASSWORD in the environment.") from None
+            session = self.request("POST", "/api/login", {"password": password})
+        self.csrf = session["csrf"]
+
+    def status(self):
+        return self.request("GET", "/api/status")
+
+    def simulation(self, op, **options):
+        return self.request("POST", "/api/simulation", {"op": op, **options})
+
+    def close(self):
+        try:
+            if self.csrf:
+                self.request("POST", "/api/logout")
+        except (DashboardError, HTTPException, OSError, ValueError):
+            pass
+        finally:
+            self.connection.close()
+
+
+def simulator_status(snapshot):
+    simulation = snapshot["simulation"]
+    robot_id = simulation["robot"]["robot_id"]
+    robot = snapshot["robots"].get(robot_id, {})
+    metahuman = snapshot["metahuman"]
+    connected = robot.get("connected") is True and robot.get("virtual") is True
+    selected = metahuman.get("connected") is True and metahuman.get("robotId") == robot_id
+    return robot_id, connected, selected, simulation["headless"]
+
+
+def report(snapshot):
+    robot_id, connected, selected, headless = simulator_status(snapshot)
+    print(f"Simulator {robot_id}: {'connected' if connected else 'offline'}")
+    print(f"MetaHuman: {'selected ' + robot_id if selected else 'simulator not selected'}")
+    process = f"running (PID {headless['pid']})" if headless["running"] else "stopped"
+    print(f"Background simulator: {process}")
+    return connected and selected
+
+
+def run(dashboard, command, wait_seconds):
+    snapshot = dashboard.status()
+    robot_id, connected, selected, headless = simulator_status(snapshot)
+    if command == "status":
+        return 0 if report(snapshot) else 1
+    if command == "stop":
+        if headless["running"]:
+            dashboard.simulation("stop_headless")
+            if simulator_status(dashboard.status())[3]["running"]:
+                raise ValueError("Body Control still reports a running background simulator.")
+            print("Background simulator stopped.")
+        else:
+            print("No Body Control background simulator is running.")
+        return 0
+
+    if not connected and not headless["running"]:
+        dashboard.simulation("start_headless", reuse_running=True)
+    elif connected and selected:
+        report(snapshot)
+        return 0
+
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        snapshot = dashboard.status()
+        _, connected, selected, headless = simulator_status(snapshot)
+        if connected and selected:
+            report(snapshot)
+            return 0
+        if headless["error"] and not connected:
+            raise ValueError(headless["error"])
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            report(snapshot)
+            raise ValueError(f"Timed out waiting for {robot_id} to connect and be selected by MetaHuman.")
+        time.sleep(min(0.5, remaining))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("start", "status", "stop"))
+    parser.add_argument("--port", type=int, default=os.environ.get("AINEKIO_DASHBOARD_PORT", "8791"),
+                        help="Local Body Control dashboard port (default: 8791)")
+    parser.add_argument("--wait", type=int, default=30,
+                        help="Seconds for start to wait for MetaHuman readiness (default: 30)")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.wait < 0:
+        parser.error("--wait must be non-negative")
+
+    dashboard = Dashboard(args.port)
+    try:
+        dashboard.login()
+        return run(dashboard, args.command, args.wait)
+    except (DashboardError, HTTPException, OSError, ValueError, KeyError) as error:
+        print(f"simctl: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        dashboard.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

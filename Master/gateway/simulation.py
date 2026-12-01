@@ -16,6 +16,7 @@ Single Body Control owner for:
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import json
 import os
@@ -23,9 +24,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import weakref
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +47,9 @@ VALID_SIM_LEVELS = (
     "miranda",
     "solitude",
     "sci-fi-room",
+    "canyon_sunset",
+    "ruined_city",
+    "graveyard",
 )
 VALID_MP_MODES = ("solo", "host", "join")
 
@@ -188,6 +194,145 @@ class _SimulatorStaticHandler(BaseHTTPRequestHandler):
                 return
 
 
+_HEADLESS_WATCHDOG_SCRIPT = """\
+import os, shutil, signal, subprocess, sys, threading
+
+lifeline_fd = int(sys.argv[1])
+ready_fd = int(sys.argv[2])
+profile_dir = sys.argv[3]
+cmd = sys.argv[4:]
+os.set_inheritable(lifeline_fd, False)
+os.set_inheritable(ready_fd, False)
+
+watchdog_pid = os.getpid()
+cleanup_lock = threading.Lock()
+cleaned = False
+proc = None
+
+
+def _bind_parent_death():
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM, 0, 0, 0)
+            if os.getppid() != watchdog_pid:
+                os._exit(1)
+        except Exception:
+            pass
+
+
+def cleanup():
+    global cleaned
+    with cleanup_lock:
+        if cleaned:
+            return
+        cleaned = True
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except Exception:
+                pass
+        pgid = os.getpgrp()
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        try:
+            for entry in os.listdir("/proc"):
+                if entry.isdigit():
+                    pid = int(entry)
+                    if pid != watchdog_pid:
+                        try:
+                            if os.getpgid(pid) == pgid:
+                                os.kill(pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def _on_signal(_signum, _frame):
+    raise SystemExit(0)
+
+
+for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(_sig, _on_signal)
+
+try:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        preexec_fn=_bind_parent_death,
+    )
+except OSError as exc:
+    try:
+        os.write(ready_fd, f"ERR:{exc}".encode("utf-8", errors="replace"))
+    except OSError:
+        pass
+    os.close(ready_fd)
+    shutil.rmtree(profile_dir, ignore_errors=True)
+    os._exit(127)
+
+try:
+    os.write(ready_fd, f"OK:{proc.pid}".encode("ascii"))
+except OSError:
+    pass
+os.close(ready_fd)
+
+
+def _watch_lifeline():
+    try:
+        while os.read(lifeline_fd, 64):
+            pass
+    except OSError:
+        pass
+    try:
+        os.close(lifeline_fd)
+    except OSError:
+        pass
+    cleanup()
+    os._exit(0)
+
+
+threading.Thread(target=_watch_lifeline, daemon=True).start()
+rc = 0
+try:
+    rc = proc.wait()
+except SystemExit as exc:
+    rc = int(exc.code or 0)
+finally:
+    cleanup()
+os._exit(rc if rc >= 0 else 128 + (-rc))
+"""
+
+
+def _atexit_close_simulation(ref: weakref.ReferenceType[SimulationManager]) -> None:
+    mgr = ref()
+    if mgr is not None:
+        try:
+            mgr.close()
+        except Exception:
+            pass
+
+
 class SimulationManager:
     def __init__(
         self,
@@ -252,10 +397,13 @@ class SimulationManager:
         self._http_error: str | None = None
 
         self._headless_proc: subprocess.Popen[bytes] | None = None
+        self._headless_lifeline_fd: int | None = None
+        self._headless_browser_pid: int | None = None
         self._headless_profile_dir: Path | None = None
         self._headless_config: dict[str, Any] | None = None
         self._headless_started_at: float | None = None
         self._headless_last_error: str | None = None
+        atexit.register(_atexit_close_simulation, weakref.ref(self))
 
     def _emit(self, event: str, **data: Any) -> None:
         if self._on_event is not None:
@@ -378,6 +526,15 @@ class SimulationManager:
         self._emit("virtual_robot_token_provisioned", robot_id=robot_id, rotated=rotate)
         return token
 
+    def _close_lifeline_locked(self) -> None:
+        fd = self._headless_lifeline_fd
+        self._headless_lifeline_fd = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def _reap_headless_locked(self) -> None:
         proc = self._headless_proc
         if proc is None:
@@ -386,6 +543,8 @@ class SimulationManager:
         if rc is None:
             return
         self._headless_proc = None
+        self._headless_browser_pid = None
+        self._close_lifeline_locked()
         if rc != 0 and self._headless_last_error is None:
             self._headless_last_error = f"Headless browser exited (code {rc})"
         self._cleanup_profile_dir_locked()
@@ -492,7 +651,11 @@ class SimulationManager:
                     "supported": self._chrome_bin is not None and self.dist_available(),
                     "chrome_available": self._chrome_bin is not None,
                     "running": headless_running,
-                    "pid": self._headless_proc.pid if self._headless_proc is not None else None,
+                    "pid": (
+                        (self._headless_browser_pid or self._headless_proc.pid)
+                        if self._headless_proc is not None
+                        else None
+                    ),
                     "started_at": self._headless_started_at if headless_running else None,
                     "config": hc,
                     "error": self._headless_last_error,
@@ -584,6 +747,14 @@ class SimulationManager:
         self, payload: dict[str, Any], *, request_host: str | None = None, client_host: str | None = None
     ) -> dict[str, Any]:
         with self._lock:
+            if payload.get("reuse_running") is True:
+                robots = self._gateway.status().get("robots", {})
+                current = self.status(request_host=request_host, client_host=client_host, robots=robots)
+                robot = robots.get(current["robot"]["robot_id"], {})
+                if current["headless"]["running"] or (robot.get("connected") and robot.get("virtual")):
+                    return current
+                if robot.get("connected"):
+                    raise GatewayError("The configured simulator ID belongs to a connected physical robot")
             cfg = self._validate_and_apply_options(payload)
             if not self._chrome_bin:
                 raise GatewayError("No Chrome or Chromium binary found on this host for background simulation")
@@ -621,20 +792,74 @@ class SimulationManager:
                 f"--user-data-dir={profile_dir}",
                 launch_url,
             ]
+            lifeline_r, lifeline_w = os.pipe()
+            ready_r, ready_w = os.pipe()
             try:
                 proc = subprocess.Popen(
-                    cmd,
+                    [
+                        sys.executable,
+                        "-S",
+                        "-c",
+                        _HEADLESS_WATCHDOG_SCRIPT,
+                        str(lifeline_r),
+                        str(ready_w),
+                        str(profile_dir),
+                        *cmd,
+                    ],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    pass_fds=(lifeline_r, ready_w),
                     start_new_session=True,
                 )
             except OSError as exc:
+                for fd in (lifeline_r, lifeline_w, ready_r, ready_w):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
                 shutil.rmtree(profile_dir, ignore_errors=True)
                 self._headless_last_error = str(exc)
                 raise GatewayError(f"Failed to start headless browser: {exc}") from exc
 
+            os.close(lifeline_r)
+            os.close(ready_w)
+            status_chunks: list[bytes] = []
+            try:
+                while True:
+                    chunk = os.read(ready_r, 512)
+                    if not chunk:
+                        break
+                    status_chunks.append(chunk)
+            finally:
+                os.close(ready_r)
+
+            ready_msg = b"".join(status_chunks).decode("utf-8", errors="replace")
+            if not ready_msg.startswith("OK:"):
+                try:
+                    os.close(lifeline_w)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                err_detail = (
+                    ready_msg[4:]
+                    if ready_msg.startswith("ERR:")
+                    else (ready_msg or "headless watchdog failed to launch browser")
+                )
+                self._headless_last_error = err_detail
+                raise GatewayError(f"Failed to start headless browser: {err_detail}")
+
+            browser_pid = int(ready_msg.split(":", 1)[1])
             self._headless_proc = proc
+            self._headless_lifeline_fd = lifeline_w
+            self._headless_browser_pid = browser_pid
             self._headless_profile_dir = profile_dir
             self._headless_started_at = time.time()
             self._headless_last_error = None
@@ -647,7 +872,7 @@ class SimulationManager:
             }
             self._emit(
                 "headless_simulation_started",
-                pid=proc.pid,
+                pid=browser_pid,
                 robot_id=cfg["robot_id"],
                 model=cfg["model"],
                 level=cfg["level"],
@@ -658,7 +883,10 @@ class SimulationManager:
 
     def stop_headless_locked(self) -> None:
         proc = self._headless_proc
+        browser_pid = self._headless_browser_pid
         self._headless_proc = None
+        self._headless_browser_pid = None
+        self._close_lifeline_locked()
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -668,7 +896,7 @@ class SimulationManager:
                 except OSError:
                     pass
             try:
-                proc.wait(timeout=3.0)
+                proc.wait(timeout=4.0)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
@@ -681,7 +909,7 @@ class SimulationManager:
                     proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     pass
-            self._emit("headless_simulation_stopped", pid=proc.pid)
+            self._emit("headless_simulation_stopped", pid=browser_pid or proc.pid)
         self._headless_started_at = None
         self._headless_config = None
         self._cleanup_profile_dir_locked()

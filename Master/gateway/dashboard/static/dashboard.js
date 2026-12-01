@@ -3529,7 +3529,7 @@
     if (!visionTargetBusy) {
       const target = recognition?.visionTarget;
       text("vision-target-status", target ? `Looking for: ${target.classes.join(", ")}` :
-        visionOperations.has("select") || visionOperations.has("search") ? "No selected target." : "Target search needs a prompted YOLOE model.");
+        visionOperations.has("select") || visionOperations.has("search") ? "No selected target." : "Target search needs an open-vocabulary OWLv2 detector.");
     }
     const recognitionStatus = byId("camera-recognition-status");
     byId("recognition-enabled").disabled = !recognition?.configured || recognitionSaving;

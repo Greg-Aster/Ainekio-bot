@@ -160,7 +160,20 @@ export type SimulatorLevelId =
 	| "yggdrasil"
 	| "miranda"
 	| "solitude"
-	| "sci-fi-room";
+	| "sci-fi-room"
+	| "canyon_sunset"
+	| "ruined_city"
+	| "graveyard";
+
+export type LevelTerrainStyle =
+	| "grassy-plain"
+	| "canyon-mesa"
+	| "graveyard-moor";
+
+export type LevelSkyPalette =
+	| "canyon-sunset"
+	| "burning-ruins"
+	| "haunted-graveyard";
 
 export type SimulatorCameraMode = "orbit" | "follow" | "robot-pov";
 export type SimulatorControlMode = "standalone" | "body-control";
@@ -291,7 +304,8 @@ export type LazyLevelBundle = {
 	readonly fogHex: string;
 	readonly fogDensity: number;
 	readonly useDefaultFloorPlane: boolean;
-	readonly terrainStyle?: "grassy-plain" | undefined;
+	readonly terrainStyle?: LevelTerrainStyle | undefined;
+	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly robotSpawnMj: readonly [number, number, number];
 	readonly primitives: readonly ScenePrimitiveSpec[];
 	readonly glbInstances: readonly SceneGlbInstanceSpec[];
@@ -319,7 +333,8 @@ export type LevelDefinition = {
 	readonly floorSize: number;
 	readonly showGrid: boolean;
 	readonly useDefaultFloorPlane: boolean;
-	readonly terrainStyle?: "grassy-plain" | undefined;
+	readonly terrainStyle?: LevelTerrainStyle | undefined;
+	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly obstaclesMj: readonly ArenaBoxObstacle[];
 	readonly collidersMj?: readonly ArenaCollider[] | undefined;
 	readonly hfield?: ArenaHeightfield | undefined;
@@ -832,6 +847,9 @@ const VALID_LEVEL_IDS = new Set<SimulatorLevelId>([
 	"miranda",
 	"solitude",
 	"sci-fi-room",
+	"canyon_sunset",
+	"ruined_city",
+	"graveyard",
 ]);
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {

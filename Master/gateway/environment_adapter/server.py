@@ -57,6 +57,7 @@ CAMERA_DELIVERY_QUEUE_LENGTH = 1
 MAX_WALK_UPDATE_VALIDITY_MS = 2000
 WALK_UPDATE_ACK_TIMEOUT_SECONDS = 2.0
 CANCELLATION_TIMEOUT_SECONDS = 2.0
+CONTINUOUS_LOCOMOTION_ORPHAN_TIMEOUT_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
@@ -104,11 +105,14 @@ class EnvironmentAdapter:
         *,
         clock: Callable[[], float] = monotonic,
         utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        continuous_locomotion_orphan_timeout_s: float = CONTINUOUS_LOCOMOTION_ORPHAN_TIMEOUT_SECONDS,
     ) -> None:
         self.gateway = gateway
         self.config = config
         self.clock = clock
         self.utcnow = utcnow
+        self._continuous_orphan_timeout_s = continuous_locomotion_orphan_timeout_s
+        self._orphan_walk_task: asyncio.Task[None] | None = None
         self.receipts = ActionReceipts(config.receipt_path)
         self._speech_settings_path = Path(config.receipt_path).with_name('speech-output.json') if config.receipt_path != ':memory:' else None
         self._speech_target = (_read_json(self._speech_settings_path)['playbackTarget']
@@ -126,8 +130,10 @@ class EnvironmentAdapter:
         self._depth_consumers: dict[int, dict[str, str]] = {}
         self.recognition_status: Callable[[], dict[str, object]] | None = None
         self.camera_analysis: Callable[[str | None], CameraAnalysis | None] | None = None
+        self.camera_analysis_by_frame_id: Callable[[str, str | None], CameraAnalysis | None] | None = None
         self.camera_capture: Callable[[dict[str, object]], asyncio.Future[CameraAnalysis] | None] | None = None
         self.vision_operation = None
+        self._analysis_waiters: list[tuple[Callable[[CameraAnalysis], bool], asyncio.Future[CameraAnalysis]]] = []
         self._websocket: Any | None = None
         self._availability_watchers: set[Any] = set()
         self._send_lock = asyncio.Lock()
@@ -408,6 +414,8 @@ class EnvironmentAdapter:
             }
         )
         self._bridge_ready = ready_sent
+        if ready_sent:
+            self._cancel_orphan_walk_timer()
         try:
             async with asyncio.TaskGroup() as tasks:
                 recovery = tasks.create_task(self._restore_connection(websocket)) if ready_sent else None
@@ -441,6 +449,82 @@ class EnvironmentAdapter:
                         return_exceptions=True,
                     )
                 self._microphone_level_task = None
+                await self._schedule_orphan_continuous_locomotion_check()
+
+    @staticmethod
+    def _is_continuous_locomotion_payload(payload: Mapping[str, object]) -> bool:
+        if str(payload.get("type") or "").strip().lower() != "move":
+            return False
+        return payload.get("continuous") is True or payload.get("locomotionGoal") is not None
+
+    def _cancel_orphan_walk_timer(self) -> None:
+        task = self._orphan_walk_task
+        if task is not None:
+            self._orphan_walk_task = None
+            if not task.done():
+                task.cancel()
+
+    async def _schedule_orphan_continuous_locomotion_check(self) -> None:
+        try:
+            recoverable = await asyncio.to_thread(self.receipts.recoverable)
+        except Exception:
+            return
+        has_active_continuous = any(
+            row["state"] == "started"
+            and self._is_continuous_locomotion_payload(json.loads(row["payload"]))
+            for row in recoverable
+        )
+        if not has_active_continuous:
+            return
+        self._cancel_orphan_walk_timer()
+        task = asyncio.create_task(self._enforce_orphan_continuous_locomotion_lease())
+        self._orphan_walk_task = task
+        task.add_done_callback(self._orphan_walk_finished)
+
+    def _orphan_walk_finished(self, task: asyncio.Task[None]) -> None:
+        if self._orphan_walk_task is task:
+            self._orphan_walk_task = None
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                task.get_loop().call_exception_handler({
+                    "message": "Orphaned continuous locomotion lease check failed",
+                    "exception": error,
+                    "task": task,
+                })
+
+    async def _enforce_orphan_continuous_locomotion_lease(self) -> None:
+        try:
+            timeout_s = max(0.0, float(self._continuous_orphan_timeout_s))
+            deadline = self.clock() + timeout_s
+            while True:
+                remaining = deadline - self.clock()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(remaining, 0.05))
+                if self._bridge_ready:
+                    return
+            if self._bridge_ready:
+                return
+            recoverable = await asyncio.to_thread(self.receipts.recoverable)
+            for row in recoverable:
+                if self._bridge_ready:
+                    return
+                if row["state"] != "started":
+                    continue
+                payload = json.loads(row["payload"])
+                if not self._is_continuous_locomotion_payload(payload):
+                    continue
+                await self._cancel_action(
+                    {
+                        "actionId": row["id"],
+                        "cancellationId": f"{row['id']}:bridge-orphan",
+                        "bodyLease": payload.get("bodyLease"),
+                        "reason": "Environment Bridge disconnected; stopping orphaned continuous locomotion",
+                    }
+                )
+        except asyncio.CancelledError:
+            return
 
     async def _restore_connection(self, websocket: Any) -> None:
         # Read ACKs concurrently with replay; recovery produces only missing
@@ -1702,13 +1786,24 @@ class EnvironmentAdapter:
     ) -> dict[str, object]:
         payload = frame["payload"]
         timestamp = frame.get("timestamp") or self._frame_timestamp(frame)
+        frame_id = f"ainekio-camera-{self.gateway.instance_id}-{frame.get('robot_id')}-{frame.get('epoch')}-{frame.get('counter')}"
         analysis = self.camera_analysis(str(frame.get("robot_id"))) if self.camera_analysis else None
+        if (
+            (
+                analysis is None
+                or analysis.robot_id != frame.get("robot_id")
+                or analysis.epoch != frame.get("epoch")
+                or analysis.counter != frame.get("counter")
+            )
+            and self.camera_analysis_by_frame_id is not None
+        ):
+            analysis = self.camera_analysis_by_frame_id(frame_id, str(frame.get("robot_id")))
         recognition = {**self._camera_recognition(analysis), "observedAt": timestamp} if (
             analysis is not None and analysis.robot_id == frame.get("robot_id")
             and analysis.epoch == frame.get("epoch") and analysis.counter == frame.get("counter")
         ) else None
         return {
-            "id": f"ainekio-camera-{self.gateway.instance_id}-{frame.get('robot_id')}-{frame.get('epoch')}-{frame.get('counter')}",
+            "id": frame_id,
             "timestamp": timestamp,
             "mimeType": "image/jpeg",
             "dataUrl": f"data:image/jpeg;base64,{base64.b64encode(payload).decode('ascii')}",
@@ -1745,6 +1840,94 @@ class EnvironmentAdapter:
         received_at = frame.get("received_at")
         age = self.gateway.clock() - received_at if isinstance(received_at, (int, float)) else 0
         return (self.utcnow() - timedelta(seconds=age)).isoformat()
+
+    def _notify_analysis_waiters(self, analysis: CameraAnalysis) -> None:
+        if not self._analysis_waiters or analysis.error is not None:
+            return
+        remaining: list[tuple[Callable[[CameraAnalysis], bool], asyncio.Future[CameraAnalysis]]] = []
+        for predicate, waiter in self._analysis_waiters:
+            if waiter.done():
+                continue
+            matched = False
+            try:
+                matched = bool(predicate(analysis))
+            except Exception:
+                matched = False
+            if matched:
+                waiter.set_result(analysis)
+            else:
+                remaining.append((predicate, waiter))
+        self._analysis_waiters = remaining
+
+    async def _await_fresh_camera_analysis(
+        self,
+        robot_id: str | None,
+        epoch: int | None,
+        *,
+        query_id: str | None = None,
+        min_observed_at: str | None = None,
+        timeout_s: float = 1.8,
+    ) -> CameraAnalysis | None:
+        if robot_id is None or epoch is None:
+            return None
+        min_ts: float | None = None
+        if isinstance(min_observed_at, str) and min_observed_at.strip():
+            try:
+                min_ts = datetime.fromisoformat(min_observed_at.strip().replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                min_ts = None
+
+        def matches(candidate: CameraAnalysis) -> bool:
+            if candidate.error is not None or candidate.robot_id != robot_id or candidate.epoch != epoch:
+                return False
+            if query_id is not None and getattr(candidate.result, "query_id", None) != query_id:
+                return False
+            if min_ts is not None:
+                age = max(0.0, self.gateway.clock() - candidate.received_at)
+                observed_s = (self.utcnow() - timedelta(seconds=age)).timestamp()
+                if observed_s < min_ts - 0.002:
+                    return False
+            return True
+
+        current = self.camera_analysis(robot_id) if self.camera_analysis else None
+        if current is not None and matches(current) and 0 <= self.gateway.clock() - current.received_at <= 2.5:
+            return current
+
+        waiter: asyncio.Future[CameraAnalysis] = asyncio.get_running_loop().create_future()
+        entry = (matches, waiter)
+        self._analysis_waiters.append(entry)
+        try:
+            latest_raw = self._latest_camera_frame
+            if (
+                latest_raw is not None
+                and self.camera_capture is not None
+                and latest_raw.get("robot_id") == robot_id
+                and latest_raw.get("epoch") == epoch
+                and isinstance(latest_raw.get("received_at"), (int, float))
+                and 0 <= self.gateway.clock() - float(latest_raw["received_at"]) <= 0.6
+            ):
+                raw_age = max(0.0, self.gateway.clock() - float(latest_raw["received_at"]))
+                raw_observed_s = (self.utcnow() - timedelta(seconds=raw_age)).timestamp()
+                if min_ts is None or raw_observed_s >= min_ts - 0.002:
+                    capture_fut = self.camera_capture(latest_raw)
+                    if capture_fut is not None:
+                        try:
+                            direct = await asyncio.wait_for(asyncio.shield(capture_fut), timeout=timeout_s)
+                            if matches(direct):
+                                return direct
+                        except (asyncio.TimeoutError, Exception):
+                            pass
+            return await asyncio.wait_for(waiter, timeout=timeout_s)
+        except asyncio.TimeoutError:
+            fallback = self.camera_analysis(robot_id) if self.camera_analysis else None
+            return fallback if fallback is not None and matches(fallback) else None
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+            try:
+                self._analysis_waiters.remove(entry)
+            except ValueError:
+                pass
 
     async def _read_camera_visual(self, message: Mapping[str, object], *, websocket=None) -> None:
         websocket = websocket if websocket is not None else self._websocket
@@ -1794,26 +1977,109 @@ class EnvironmentAdapter:
                         self._selected_robot()[0], list(raw_ids)
                     )
                     response["vision"] = {"operation": "markInspected", "markedTrackIds": marked}
+                elif message.get("operation") == "freshPerception":
+                    robot_id, robot = self._selected_robot()
+                    epoch = robot.get("epoch") if isinstance(robot, Mapping) and type(robot.get("epoch")) is int else None
+                    min_obs = message.get("minObservedAt") if isinstance(message.get("minObservedAt"), str) else None
+                    analysis = await self._await_fresh_camera_analysis(
+                        robot_id, epoch, min_observed_at=min_obs,
+                    )
+                    if analysis is not None and isinstance(analysis.result, RecognitionResult):
+                        age = max(0.0, self.gateway.clock() - analysis.received_at)
+                        perception = {
+                            **self._camera_recognition(analysis),
+                            "expiresAt": (self.utcnow() + timedelta(seconds=max(0.5, 2.5 - age))).isoformat(),
+                        }
+                        frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
+                        response["vision"] = {"operation": "freshPerception", "frameId": frame_id, "perception": perception}
+                        if message.get("includeMatchedVisual") is True and perception.get("objects") and analysis.jpeg is not None:
+                            response["visual"] = self._camera_visual({
+                                "robot_id": analysis.robot_id, "epoch": analysis.epoch,
+                                "counter": analysis.counter, "received_at": analysis.received_at,
+                                "payload": analysis.jpeg,
+                            }, {})
+                    else:
+                        response["vision"] = {"operation": "freshPerception", "frameId": None, "perception": None}
                 else:
                     if self.vision_operation is None:
                         raise ValueError("Vision target configuration is not available")
-                    response["vision"] = await self.vision_operation(dict(message))
+                    await_fresh = message.get("awaitFreshAnalysis") is True
+                    include_visual = message.get("includeMatchedVisual") is True
+                    min_obs = message.get("minObservedAt") if isinstance(message.get("minObservedAt"), str) else None
+                    op_payload = {
+                        k: v for k, v in message.items()
+                        if k not in {"awaitFreshAnalysis", "includeMatchedVisual", "minObservedAt"}
+                    }
+                    vision_receipt = await self.vision_operation(op_payload)
+                    if await_fresh and message.get("operation") == "search" and isinstance(vision_receipt, dict):
+                        robot_id, robot = self._selected_robot()
+                        epoch = robot.get("epoch") if isinstance(robot, Mapping) and type(robot.get("epoch")) is int else None
+                        qid = vision_receipt.get("queryId") if isinstance(vision_receipt.get("queryId"), str) else None
+                        analysis = await self._await_fresh_camera_analysis(
+                            robot_id, epoch, query_id=qid, min_observed_at=min_obs,
+                        )
+                        if analysis is not None and isinstance(analysis.result, RecognitionResult):
+                            age = max(0.0, self.gateway.clock() - analysis.received_at)
+                            perception = {
+                                **self._camera_recognition(analysis),
+                                "expiresAt": (self.utcnow() + timedelta(seconds=max(0.5, 2.5 - age))).isoformat(),
+                            }
+                            frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
+                            vision_receipt = {**vision_receipt, "frameId": frame_id, "perception": perception}
+                            if include_visual and perception.get("objects") and analysis.jpeg is not None:
+                                response["visual"] = self._camera_visual({
+                                    "robot_id": analysis.robot_id, "epoch": analysis.epoch,
+                                    "counter": analysis.counter, "received_at": analysis.received_at,
+                                    "payload": analysis.jpeg,
+                                }, {})
+                    response["vision"] = vision_receipt
             except Exception as error:
                 response["error"] = str(error)
         else:
             robot_id, robot = self._selected_robot()
-            frame = self._latest_camera_frame
-            # Recognition owns an immutable result and the JPEG it analyzed.
-            # Read that pair together; never label a newer raw frame with it.
-            analysis = self.camera_analysis(robot_id) if self.camera_analysis else None
-            if analysis is not None and analysis.jpeg is not None:
-                frame = {"robot_id": analysis.robot_id, "epoch": analysis.epoch,
-                    "counter": analysis.counter, "received_at": analysis.received_at,
-                    "payload": analysis.jpeg}
-            response["visual"] = self._camera_visual(frame, {}) if (
-                frame is not None and robot is not None
-                and frame.get("robot_id") == robot_id and frame.get("epoch") == robot.get("epoch")
-            ) else None
+            requested_frame_id = message.get("frameId").strip() if isinstance(message.get("frameId"), str) and message.get("frameId").strip() else None
+            if requested_frame_id is not None:
+                matched_analysis = (
+                    self.camera_analysis_by_frame_id(requested_frame_id, robot_id)
+                    if self.camera_analysis_by_frame_id is not None
+                    else None
+                )
+                if matched_analysis is None and self.camera_analysis is not None:
+                    latest_an = self.camera_analysis(robot_id)
+                    if (
+                        latest_an is not None
+                        and f"ainekio-camera-{self.gateway.instance_id}-{latest_an.robot_id}-{latest_an.epoch}-{latest_an.counter}" == requested_frame_id
+                    ):
+                        matched_analysis = latest_an
+                if matched_analysis is not None and matched_analysis.jpeg is not None and robot is not None and matched_analysis.epoch == robot.get("epoch"):
+                    response["visual"] = self._camera_visual({
+                        "robot_id": matched_analysis.robot_id, "epoch": matched_analysis.epoch,
+                        "counter": matched_analysis.counter, "received_at": matched_analysis.received_at,
+                        "payload": matched_analysis.jpeg,
+                    }, {})
+                elif (
+                    self._latest_camera_frame is not None
+                    and robot is not None
+                    and self._latest_camera_frame.get("robot_id") == robot_id
+                    and self._latest_camera_frame.get("epoch") == robot.get("epoch")
+                    and f"ainekio-camera-{self.gateway.instance_id}-{self._latest_camera_frame.get('robot_id')}-{self._latest_camera_frame.get('epoch')}-{self._latest_camera_frame.get('counter')}" == requested_frame_id
+                ):
+                    response["visual"] = self._camera_visual(self._latest_camera_frame, {})
+                else:
+                    response["visual"] = None
+            else:
+                frame = self._latest_camera_frame
+                # Recognition owns an immutable result and the JPEG it analyzed.
+                # Read that pair together; never label a newer raw frame with it.
+                analysis = self.camera_analysis(robot_id) if self.camera_analysis else None
+                if analysis is not None and analysis.jpeg is not None:
+                    frame = {"robot_id": analysis.robot_id, "epoch": analysis.epoch,
+                        "counter": analysis.counter, "received_at": analysis.received_at,
+                        "payload": analysis.jpeg}
+                response["visual"] = self._camera_visual(frame, {}) if (
+                    frame is not None and robot is not None
+                    and frame.get("robot_id") == robot_id and frame.get("epoch") == robot.get("epoch")
+                ) else None
         await self._send(response, websocket=websocket)
 
     async def _deliver_camera_frame(
@@ -1893,6 +2159,7 @@ class EnvironmentAdapter:
             return
         if not isinstance(analysis.result, RecognitionResult):
             raise ValueError("camera recognition backend must return RecognitionResult")
+        self._notify_analysis_waiters(analysis)
         # These wall times describe host receipt, not sensor acquisition.
         now = self.utcnow()
         perception = {**self._camera_recognition(analysis),
