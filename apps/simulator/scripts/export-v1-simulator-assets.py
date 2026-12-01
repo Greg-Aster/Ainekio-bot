@@ -12,297 +12,526 @@ into apps/simulator.ainek.io/public/:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
-import mujoco
-import numpy as np
-import onnx
-from onnx import numpy_helper
-import onnxruntime as ort
-import trimesh
-
 AINEKIO_ROOT = Path("/home/greggles/Ainekio")
 SIM_ROOT = Path("/home/greggles/Ainekio/apps/simulator")
-
-if str(AINEKIO_ROOT) not in sys.path:
-    sys.path.insert(0, str(AINEKIO_ROOT))
-if str(AINEKIO_ROOT / "Master") not in sys.path:
-    sys.path.insert(0, str(AINEKIO_ROOT / "Master"))
-
-from gateway.neural_gait.v1_environment import (
-    V1_JOINT_CODES,
-    V1_JOINTS,
-    V1_LEGS,
-    build_v1_xml,
-    load_v1_geometry,
-)
-from experiments.freestyle.neural_pose.v1_contract import (
-    V1_CANONICAL_POSTURES_DEG,
-    V1_CANONICAL_SUPPORT,
-    V1_JOINT_CENTER_DEG,
-    V1_JOINT_HALF_SPAN_DEG,
-    V1_JOINT_MAX_DEG,
-    V1_JOINT_MIN_DEG,
-    V1_POSE_FEATURES,
-    V1_POSE_SAMPLES,
-    V1_POSE_SCHEMA,
-)
+BLENDER_BIN = Path("/home/greggles/blender-5.2.2-linux-x64/blender")
+BLEND_FILE = AINEKIO_ROOT / "Slave/hardware/v2-12servo/v3-2.blend"
+GLTF_TRANSFORM = Path("/home/greggles/Merkin/node_modules/.bin/gltf-transform")
 
 V1_MODEL_DIR = AINEKIO_ROOT / "Slave/software/models/v1-8servo"
+V1_GEOMETRY_JSON = V1_MODEL_DIR / "geometry.json"
 V1_GAIT_DIR = AINEKIO_ROOT / "build/neural-gait/v1-microduck-p4"
 V1_POSE_DIR = AINEKIO_ROOT / "experiments/freestyle/artifacts/neural_pose_v1"
+V1_LEGS_ORDER = ("front_right", "rear_right", "front_left", "rear_left")
 
 
-def _mj_mm_to_three_m(pts_mm: np.ndarray) -> np.ndarray:
-    """Convert MuJoCo/CAD (+X fwd, +Y left, +Z up) in mm to Three.js (+Z fwd, +X left, +Y up) in m."""
-    out = np.empty_like(pts_mm, dtype=np.float32)
-    out[:, 0] = pts_mm[:, 1] * 1e-3
-    out[:, 1] = pts_mm[:, 2] * 1e-3
-    out[:, 2] = pts_mm[:, 0] * 1e-3
-    return out
+BLENDER_EXPORT_V1_SCRIPT = r"""
+import json, math, os, sys
+from pathlib import Path
+import bpy, bmesh, mathutils
 
+raw_glb_path = Path(sys.argv[sys.argv.index("--") + 1])
+geo_json_path = Path(sys.argv[sys.argv.index("--") + 2])
+report_path = Path(sys.argv[sys.argv.index("--") + 3])
 
-def _mj_vec_mm_to_three_m(v: list[float]) -> np.ndarray:
-    return np.array([float(v[1]) * 1e-3, float(v[2]) * 1e-3, float(v[0]) * 1e-3], dtype=np.float64)
+geo = json.loads(geo_json_path.read_text(encoding="utf-8"))
+V1_LEGS_ORDER = ("front_right", "rear_right", "front_left", "rear_left")
 
+sc = bpy.data.scenes["v1"]
+if bpy.context.window is not None:
+    bpy.context.window.scene = sc
+vl = sc.view_layers[0]
 
-def _rot_y_mat4(deg: float) -> np.ndarray:
-    rad = math.radians(deg)
-    c, s = math.cos(rad), math.sin(rad)
-    return np.array(
-        [
-            [c, 0.0, s, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [-s, 0.0, c, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ],
-        dtype=np.float64,
+# Set all 4 hip empties to exact standing pose (hip_deg = stand_hip_deg, knee_deg = stand_knee_deg)
+for jname in (
+    "V1 | Joint R1 (FR Hip)",
+    "V1 | Joint R2 (RR Hip)",
+    "V1 | Joint L1 (FL Hip)",
+    "V1 | Joint L2 (RL Hip)",
+):
+    jo = sc.objects[jname]
+    jo.animation_data_clear()
+    jo["hip_deg"] = float(jo["stand_hip_deg"])
+    jo["knee_deg"] = float(jo["stand_knee_deg"])
+    jo.update_tag()
+
+sc.frame_set(1)
+vl.update()
+deps = bpy.context.evaluated_depsgraph_get()
+
+root_orig = sc.objects["V1 | Robot Root"]
+inv_root = root_orig.evaluated_get(deps).matrix_world.inverted()
+
+M_CAD_TO_BL = mathutils.Matrix((
+    ( 0.0,    0.001, 0.0,   0.0),
+    (-0.001,  0.0,   0.0,   0.0),
+    ( 0.0,    0.0,   0.001, 0.0),
+    ( 0.0,    0.0,   0.0,   1.0),
+))
+
+def cad_pt_to_bl_m(pt_mm) -> mathutils.Vector:
+    return mathutils.Vector((float(pt_mm[1]) * 1e-3, -float(pt_mm[0]) * 1e-3, float(pt_mm[2]) * 1e-3))
+
+exp_sc = bpy.data.scenes.new("V1_GLTF_Export")
+exp_col = exp_sc.collection
+
+def make_empty(name: str, loc_bl, parent=None, rot_z: float = 0.0):
+    e = bpy.data.objects.new(name, None)
+    e.empty_display_type = "PLAIN_AXES"
+    e.empty_display_size = 0.01
+    e.location = loc_bl
+    e.rotation_euler = (0.0, 0.0, rot_z)
+    if parent is not None:
+        e.parent = parent
+    exp_col.objects.link(e)
+    return e
+
+robot_root = make_empty("V1_RobotRoot", mathutils.Vector((0.0, 0.0, 0.0)), None)
+node_objs = {"V1_RobotRoot": robot_root}
+inv_node_cad = {"V1_RobotRoot": mathutils.Matrix.Identity(4)}
+
+for leg in V1_LEGS_ORDER:
+    lg = geo["legs"][leg]
+    hip_mm = mathutils.Vector([float(x) for x in lg["hip_in_body_mm"]])
+    knee_mm = mathutils.Vector([float(x) for x in lg["knee_in_hip_mm"]])
+    yaw_rad = math.radians(float(lg["neutral_yaw_deg"]))
+
+    hip_node = f"{leg}_hip_node"
+    knee_node = f"{leg}_knee_node"
+    hip_empty = make_empty(hip_node, cad_pt_to_bl_m(hip_mm), robot_root, rot_z=yaw_rad)
+    knee_empty = make_empty(knee_node, cad_pt_to_bl_m(knee_mm), hip_empty, rot_z=0.0)
+
+    t_hip_cad = mathutils.Matrix.Translation(hip_mm) @ mathutils.Matrix.Rotation(yaw_rad, 4, "Z")
+    t_knee_cad = t_hip_cad @ mathutils.Matrix.Translation(knee_mm)
+
+    node_objs[hip_node] = hip_empty
+    node_objs[knee_node] = knee_empty
+    inv_node_cad[hip_node] = t_hip_cad.inverted()
+    inv_node_cad[knee_node] = t_knee_cad.inverted()
+
+EXCLUDED_COLLECTIONS = {
+    "V1 | Pre-P4 Backup",
+    "V1 | Parked Prototypes",
+}
+
+# Skip enclosed 1.3M-poly internal SMD boards & tiny hidden servo internals while keeping all exterior hardware,
+# textured Unified Lower Legs, Frame7/Frame8 enclosure, clockspring caps/cups/bearings, MG90S servos/horns,
+# 4-wire clockspring harnesses, battery packs, rocker switch, Arducam B0066, and SSD1306 OLED module.
+SKIP_TOKENS = (
+    "board - esp32",
+    "board - adafruit pca9685",
+    "pca9685 - 1x6",
+    "imu - gy-lsm6ds3",
+    "power - mini560",
+    "mount - retainer clip",
+    "mount - speaker bridge",
+    "output spline",
+    "screw head",
+    "lead stubs",
+    "upper gear cover",
+)
+
+def should_skip(obj) -> bool:
+    for c in obj.users_collection:
+        if c.name in EXCLUDED_COLLECTIONS or c.name.startswith("BACKUP |"):
+            return True
+    low = obj.name.lower()
+    return any(tok in low for tok in SKIP_TOKENS)
+
+KNEE_ANCESTORS = {
+    "V1 | Joint R3 (FR Knee)": "front_right_knee_node",
+    "V1 | Joint R4 (RR Knee)": "rear_right_knee_node",
+    "V1 | Joint L3 (FL Knee)": "front_left_knee_node",
+    "V1 | Joint L4 (RL Knee)": "rear_left_knee_node",
+}
+HIP_ANCESTORS = {
+    "V1 | Joint R1 (FR Hip)": "front_right_hip_node",
+    "V1 | Joint R2 (RR Hip)": "rear_right_hip_node",
+    "V1 | Joint L1 (FL Hip)": "front_left_hip_node",
+    "V1 | Joint L2 (RL Hip)": "rear_left_hip_node",
+}
+
+def classify_v1_node(obj) -> str:
+    chain = []
+    cur = obj
+    while cur is not None and cur != root_orig:
+        chain.append(cur.name)
+        cur = cur.parent
+    for kname, target in KNEE_ANCESTORS.items():
+        if kname in chain:
+            return target
+    for hname, target in HIP_ANCESTORS.items():
+        if hname in chain:
+            return target
+    return "V1_RobotRoot"
+
+def material_has_image_tex(mat) -> bool:
+    if mat is None or not mat.use_nodes or not mat.node_tree:
+        return False
+    pnode = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if pnode is None or not pnode.inputs["Base Color"].is_linked:
+        return False
+    return any(n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None for n in mat.node_tree.nodes)
+
+mat_cache = {}
+mat_counter = 0
+
+def get_export_material(m) -> bpy.types.Material:
+    global mat_counter
+    key = f"mat::{m.name}" if m is not None else "__none__"
+    if key in mat_cache:
+        return mat_cache[key]
+
+    if material_has_image_tex(m):
+        out_m = bpy.data.materials.new(name=f"v1_tex_{mat_counter:03d}")
+        mat_counter += 1
+        out_m.use_nodes = True
+        nt = out_m.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+        src_pnode = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Metallic"].default_value = float(src_pnode.inputs["Metallic"].default_value)
+        bsdf.inputs["Roughness"].default_value = float(src_pnode.inputs["Roughness"].default_value)
+        src_tex = next(n for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None)
+        if not src_tex.image.packed_file and src_tex.image.filepath:
+            try:
+                src_tex.image.pack()
+            except RuntimeError:
+                pass
+        tex_n = nt.nodes.new("ShaderNodeTexImage")
+        tex_n.image = src_tex.image
+        nt.links.new(tex_n.outputs["Color"], bsdf.inputs["Base Color"])
+        mat_cache[key] = out_m
+        return out_m
+
+    col = [0.14, 0.16, 0.20, 1.0]
+    metal = 0.14
+    rough = 0.52
+    emissive = None
+    if m is not None:
+        col = [float(c) for c in m.diffuse_color[:4]]
+        metal = float(m.metallic)
+        rough = float(m.roughness)
+        if m.use_nodes and m.node_tree:
+            for n in m.node_tree.nodes:
+                if n.type == "BSDF_PRINCIPLED":
+                    bc = n.inputs["Base Color"].default_value
+                    col = [float(bc[0]), float(bc[1]), float(bc[2]), 1.0]
+                    metal = float(n.inputs["Metallic"].default_value)
+                    rough = float(n.inputs["Roughness"].default_value)
+                    if "Emission Color" in n.inputs and "Emission Strength" in n.inputs:
+                        es = float(n.inputs["Emission Strength"].default_value)
+                        if es > 0.01:
+                            ec = n.inputs["Emission Color"].default_value
+                            scale = min(1.0, es)
+                            emissive = [
+                                min(1.0, float(ec[0]) * scale),
+                                min(1.0, float(ec[1]) * scale),
+                                min(1.0, float(ec[2]) * scale),
+                            ]
+                    break
+        # Lift matte charcoal printed PLA slightly so bevels read crisply under WebGL studio lights
+        if m.name.startswith("0.101961_0.101961_0.101961"):
+            col = [0.13, 0.145, 0.175, 1.0]
+            metal, rough = 0.12, 0.48
+        elif m.name.startswith("1.000000_0.000000_1.000000"):
+            # Replace STEP placeholder magenta on MG90S middle housing with realistic MG90S royal blue
+            col = [0.08, 0.36, 0.78, 1.0]
+            metal, rough = 0.08, 0.36
+
+    out_m = bpy.data.materials.new(name=f"v1_mat_{mat_counter:03d}")
+    mat_counter += 1
+    out_m.use_nodes = True
+    nt = out_m.node_tree
+    nt.nodes.clear()
+    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+    bsdf.inputs["Base Color"].default_value = (col[0], col[1], col[2], 1.0)
+    bsdf.inputs["Metallic"].default_value = metal
+    bsdf.inputs["Roughness"].default_value = rough
+    if emissive is not None:
+        bsdf.inputs["Emission Color"].default_value = (emissive[0], emissive[1], emissive[2], 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+    out_m.diffuse_color = (col[0], col[1], col[2], 1.0)
+    out_m.metallic = metal
+    out_m.roughness = rough
+    mat_cache[key] = out_m
+    return out_m
+
+buckets = {}
+kept_parts = 0
+total_polys = 0
+
+for obj in sorted(sc.objects, key=lambda o: o.name):
+    if obj.type != "MESH" or not obj.visible_get(view_layer=vl) or obj.hide_render:
+        continue
+    if should_skip(obj):
+        continue
+
+    eval_obj = obj.evaluated_get(deps)
+    tmp_mesh = bpy.data.meshes.new_from_object(eval_obj, preserve_all_data_layers=True, depsgraph=deps)
+    if tmp_mesh is None or len(tmp_mesh.polygons) == 0:
+        if tmp_mesh is not None:
+            bpy.data.meshes.remove(tmp_mesh)
+        continue
+
+    node = classify_v1_node(obj)
+    m_body_cad = inv_root @ eval_obj.matrix_world
+    m_node_cad = inv_node_cad[node] @ m_body_cad
+    m_full = M_CAD_TO_BL @ m_node_cad
+    tmp_mesh.transform(m_full)
+    if m_full.determinant() < 0:
+        tmp_mesh.flip_normals()
+
+    orig_slots = [ms.material for ms in obj.material_slots]
+    skip_slot_indices = {
+        i for i, sm in enumerate(orig_slots)
+        if sm is not None and "v1_oled_cyan_glow" in sm.name.lower()
+    }
+    mapped_mats = (
+        [get_export_material(sm) for sm in orig_slots]
+        if orig_slots
+        else [get_export_material(obj.active_material)]
     )
+    buckets.setdefault(node, []).append((obj.name, tmp_mesh, mapped_mats, skip_slot_indices))
+    kept_parts += 1
 
+for node, parts in sorted(buckets.items()):
+    parent_obj = node_objs[node]
+    bm_merged = bmesh.new()
+    bm_merged.loops.layers.uv.new("UVMap")
+    group_mats = []
+    mat_to_slot = {}
 
-def _trans_mat4(t: np.ndarray) -> np.ndarray:
-    m = np.eye(4, dtype=np.float64)
-    m[:3, 3] = t
-    return m
+    for orig_name, mdata, part_mats, skip_slots in parts:
+        slot_remap = {}
+        for i, emat in enumerate(part_mats):
+            if i in skip_slots:
+                continue
+            if emat.name not in mat_to_slot:
+                mat_to_slot[emat.name] = len(group_mats)
+                group_mats.append(emat)
+            slot_remap[i] = mat_to_slot[emat.name]
 
-
-def _should_skip_mesh(name: str, body: str) -> bool:
-    """Skip hidden internal PCBs, batteries, mounts & sub-mm screws to keep GLB lightweight (~4 MB)."""
-    low = name.lower()
-    if body == "torso":
-        skip_tokens = (
-            "board -",
-            "battery -",
-            "audio -",
-            "imu -",
-            "mount -",
-            "pca9685",
-            "mini560",
-            "flex cable",
-            "circuit",
-            "screw head",
-            "lead stubs",
-            "upper gear cover",
-        )
-        return any(tok in low for tok in skip_tokens)
-    # On legs, keep the shell, clockspring rotor/cup, bearing, horn & knee servo housing; skip tiny splines/screws
-    skip_leg_tokens = (
-        "output spline",
-        "screw head",
-        "horn center screw",
-        "lead stubs",
-        "upper gear cover",
-    )
-    return any(tok in low for tok in skip_leg_tokens)
-
-
-def _simplify_cad_mesh(
-    verts: np.ndarray,
-    faces: np.ndarray,
-    cell_m: float = 0.0014,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Spatial vertex-grid clustering (1.4 mm cells) to reduce dense STEP CAD fillets ~9x
-    while preserving silhouette, mechanical proportions, and sub-2 mm accuracy."""
-    if len(faces) < 1200:
-        return verts.astype(np.float32), faces.astype(np.int32)
-    q = np.round(verts / cell_m).astype(np.int64)
-    uniq, inv = np.unique(q, axis=0, return_inverse=True)
-    new_v = np.zeros((len(uniq), 3), dtype=np.float32)
-    counts = np.bincount(inv).astype(np.float32)
-    np.add.at(new_v, inv, verts.astype(np.float32))
-    new_v /= counts[:, None]
-    nf = inv[faces]
-    keep = (nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 2] != nf[:, 0])
-    nf = nf[keep]
-    if len(nf) > 0:
-        sf = np.sort(nf, axis=1)
-        _, uidx = np.unique(sf, axis=0, return_index=True)
-        nf = nf[np.sort(uidx)]
-    return new_v, nf.astype(np.int32)
-
-
-def export_v1_glb(out_glb: Path) -> None:
-    asm = json.loads((V1_MODEL_DIR / "simulation/assembly.json").read_text())
-    geo = load_v1_geometry()
-    npz = np.load(V1_MODEL_DIR / "simulation/assembly.npz")
-    frames = {k: np.asarray(v, dtype=np.float64) for k, v in asm["frames"].items()}
-    inv_frames = {k: np.linalg.inv(v) for k, v in frames.items()}
-
-    scene = trimesh.Scene()
-    root_name = "V1_RobotRoot"
-    scene.graph.update(frame_from="world", frame_to=root_name, matrix=np.eye(4))
-
-    # Build hierarchical hip & knee frames for each of the 4 legs
-    for leg in V1_LEGS:
-        lg = geo["legs"][leg]
-        hip_node = f"{leg}_hip_node"
-        knee_node = f"{leg}_knee_node"
-        hip_t = _mj_vec_mm_to_three_m(lg["hip_in_body_mm"])
-        knee_t = _mj_vec_mm_to_three_m(lg["knee_in_hip_mm"])
-        yaw_deg = float(lg["neutral_yaw_deg"])
-
-        # Hip node: translate to hip_in_body_mm then rotate Y by neutral_yaw_deg
-        scene.graph.update(
-            frame_from=root_name,
-            frame_to=hip_node,
-            matrix=_trans_mat4(hip_t) @ _rot_y_mat4(yaw_deg),
-        )
-        # Knee node: translate inside hip local frame to knee_in_hip_mm
-        scene.graph.update(
-            frame_from=hip_node,
-            frame_to=knee_node,
-            matrix=_trans_mat4(knee_t),
-        )
-
-    # Group meshes by (parent_node, rounded_rgba) to minimize draw calls while keeping crisp CAD colors!
-    buckets: dict[tuple[str, tuple[int, int, int]], tuple[list[np.ndarray], list[np.ndarray], list[float]]] = {}
-    kept_meshes = 0
-    kept_tris = 0
-
-    for obj in asm["objects"]:
-        name = obj["name"]
-        body = obj["body"]
-        if _should_skip_mesh(name, body):
+        bm_part = bmesh.new()
+        bm_part.from_mesh(mdata)
+        if skip_slots:
+            del_faces = [f for f in bm_part.faces if int(f.material_index) in skip_slots]
+            if del_faces:
+                bmesh.ops.delete(bm_part, geom=del_faces, context="FACES")
+        if len(bm_part.faces) == 0:
+            bm_part.free()
+            bpy.data.meshes.remove(mdata)
             continue
-        key = obj["key"]
-        verts_body = np.asarray(npz[f"{key}_vertices"], dtype=np.float64)
-        faces = np.asarray(npz[f"{key}_faces"], dtype=np.int32)
-        if len(faces) == 0:
-            continue
 
-        if body == "torso":
-            parent_node = root_name
-            local_mm = verts_body
-        elif body.endswith("_upper_leg"):
-            leg = body[: -len("_upper_leg")]
-            parent_node = f"{leg}_hip_node"
-            inv_m = inv_frames[f"{leg}_hip"]
-            local_mm = (verts_body @ inv_m[:3, :3].T) + inv_m[:3, 3]
-        elif body.endswith("_lower_leg"):
-            leg = body[: -len("_lower_leg")]
-            parent_node = f"{leg}_knee_node"
-            inv_m = inv_frames[f"{leg}_knee"]
-            local_mm = (verts_body @ inv_m[:3, :3].T) + inv_m[:3, 3]
-        else:
-            continue
+        uv_src = bm_part.loops.layers.uv.active
+        if uv_src is None:
+            uv_src = bm_part.loops.layers.uv.new("UVMap")
+        elif uv_src.name != "UVMap":
+            uv_dst = bm_part.loops.layers.uv.new("UVMap")
+            for f in bm_part.faces:
+                for l in f.loops:
+                    l[uv_dst].uv = l[uv_src].uv
+        for f in bm_part.faces:
+            f.material_index = slot_remap.get(int(f.material_index), 0)
 
-        verts_three = _mj_mm_to_three_m(local_mm)
-        rgba = [float(c) for c in obj.get("rgba", [0.4, 0.4, 0.4, 1.0])]
-        # Enhance dark PLA charcoal shell slightly for crisp studio readability in WebGL
-        if "lower leg" in name.lower():
-            rgba = [0.88, 0.90, 0.94, 1.0]
-        elif "upper leg" in name.lower() or "chassis" in name.lower() or "enclosure" in name.lower():
-            rgba = [0.14, 0.16, 0.20, 1.0]
-        elif "middle housing" in name.lower():
-            rgba = [0.10, 0.42, 0.82, 1.0]  # iconic translucent-blue MG90S servo body!
+        tmp_part_mesh = bpy.data.meshes.new("_v1_bm_xfer")
+        for gm in group_mats:
+            tmp_part_mesh.materials.append(gm)
+        bm_part.to_mesh(tmp_part_mesh)
+        bm_part.free()
+        bm_merged.from_mesh(tmp_part_mesh)
+        bpy.data.meshes.remove(tmp_part_mesh)
+        bpy.data.meshes.remove(mdata)
 
-        color_key = (int(round(rgba[0] * 255)), int(round(rgba[1] * 255)), int(round(rgba[2] * 255)))
-        bkey = (parent_node, color_key)
-        if bkey not in buckets:
-            buckets[bkey] = ([], [], rgba)
-        v_list, f_list, _ = buckets[bkey]
-        v_offset = sum(len(v) for v in v_list)
-        v_list.append(verts_three)
-        f_list.append(faces + v_offset)
-        kept_meshes += 1
-        kept_tris += len(faces)
+    if len(bm_merged.faces) == 0:
+        bm_merged.free()
+        continue
+    bmesh.ops.triangulate(bm_merged, faces=bm_merged.faces[:])
+    total_polys += len(bm_merged.faces)
+    gname = f"geom_{node}"
+    out_mesh = bpy.data.meshes.new(gname)
+    for gm in group_mats:
+        out_mesh.materials.append(gm)
+    bm_merged.to_mesh(out_mesh)
+    bm_merged.free()
+    out_mesh.validate()
+    out_mesh.update()
 
-    final_tris = 0
-    for idx, ((parent_node, rgb), (v_list, f_list, rgba)) in enumerate(sorted(buckets.items())):
-        verts = np.vstack(v_list).astype(np.float32)
-        faces = np.vstack(f_list).astype(np.int32)
-        # Keep curved lower-leg blades extra fine (0.55 mm) while lightly clustering torso/hips (1.0 mm)
-        cell_m = 0.00055 if parent_node.endswith("knee_node") else 0.0010
-        verts, faces = _simplify_cad_mesh(verts, faces, cell_m=cell_m)
-        if len(faces) == 0:
-            continue
-        final_tris += len(faces)
-        is_metal = rgb[0] > 180 and rgb[1] > 180 and rgb[2] > 180
-        mat = trimesh.visual.material.PBRMaterial(
-            name=f"v1_mat_{idx}",
-            baseColorFactor=[rgba[0], rgba[1], rgba[2], 1.0],
-            metallicFactor=0.45 if is_metal else 0.14,
-            roughnessFactor=0.35 if is_metal else 0.62,
+    g_obj = bpy.data.objects.new(gname, out_mesh)
+    g_obj.parent = parent_obj
+    exp_col.objects.link(g_obj)
+
+# Add dedicated V1_FaceDisplay textured quad flush on the front tilted 0.96in SSD1306 OLED glass!
+oled = sc.objects["V1 | Display - 0.96in SSD1306 OLED"].evaluated_get(deps)
+m_oled_body = inv_root @ oled.matrix_world
+oled_xs = [v.co.x for v in oled.data.vertices]
+oled_zs = [v.co.z for v in oled.data.vertices]
+local_x_front = max(oled_xs) + 0.5
+local_z_mid = 0.5 * (min(oled_zs) + max(oled_zs))
+hw_y = 11.2
+hh_z = 5.8
+corners_local = [
+    mathutils.Vector((local_x_front, -hw_y, local_z_mid + hh_z)),  # top-left (glTF u=0, v=0 -> Blender v=1)
+    mathutils.Vector((local_x_front, +hw_y, local_z_mid + hh_z)),  # top-right (glTF u=1, v=0 -> Blender v=1)
+    mathutils.Vector((local_x_front, +hw_y, local_z_mid - hh_z)),  # bot-right (glTF u=1, v=1 -> Blender v=0)
+    mathutils.Vector((local_x_front, -hw_y, local_z_mid - hh_z)),  # bot-left (glTF u=0, v=1 -> Blender v=0)
+]
+f_verts_bl = [tuple(cad_pt_to_bl_m(m_oled_body @ c)) for c in corners_local]
+f_faces = [(0, 3, 2), (0, 2, 1)]
+f_uvs = {0: (0.0, 1.0), 1: (1.0, 1.0), 2: (1.0, 0.0), 3: (0.0, 0.0)}
+
+face_mat = bpy.data.materials.new(name="V1_FaceDisplay_Mat")
+face_mat.use_nodes = True
+face_mat.use_backface_culling = False
+f_bsdf = next(n for n in face_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+f_bsdf.inputs["Base Color"].default_value = (0.05, 0.08, 0.12, 1.0)
+f_bsdf.inputs["Metallic"].default_value = 0.0
+f_bsdf.inputs["Roughness"].default_value = 0.25
+
+f_mesh = bpy.data.meshes.new("V1_FaceDisplay")
+f_mesh.from_pydata(f_verts_bl, [], f_faces)
+f_mesh.materials.append(face_mat)
+uv_layer = f_mesh.uv_layers.new(name="UVMap")
+for poly in f_mesh.polygons:
+    for li in poly.loop_indices:
+        vi = f_mesh.loops[li].vertex_index
+        uv_layer.data[li].uv = f_uvs[vi]
+f_mesh.update()
+f_obj = bpy.data.objects.new("V1_FaceDisplay", f_mesh)
+f_obj.parent = robot_root
+exp_col.objects.link(f_obj)
+
+for other_sc in list(bpy.data.scenes):
+    if other_sc != exp_sc:
+        bpy.data.scenes.remove(other_sc)
+exp_sc.view_layers[0].update()
+
+raw_glb_path.parent.mkdir(parents=True, exist_ok=True)
+bpy.ops.export_scene.gltf(
+    filepath=str(raw_glb_path),
+    export_format="GLB",
+    export_yup=True,
+    export_apply=False,
+    export_texcoords=True,
+    export_normals=True,
+    export_materials="EXPORT",
+)
+
+report_path.write_text(json.dumps({
+    "parts_count": kept_parts,
+    "nodes": sorted(node_objs.keys()),
+    "materials_count": len(mat_cache) + 1,
+    "total_tris": total_polys,
+}, indent=2), encoding="utf-8")
+print(f"Exported raw V1 GLB ({kept_parts} CAD parts across {len(buckets)} nodes, {total_polys:,} tris)")
+"""
+
+
+def export_v1_glb(out_glb: Path, blend_file: Path = BLEND_FILE) -> None:
+    if not BLENDER_BIN.exists():
+        raise FileNotFoundError(f"Missing Blender CLI: {BLENDER_BIN}")
+    if not blend_file.exists():
+        raise FileNotFoundError(f"Missing .blend file: {blend_file}")
+    if not GLTF_TRANSFORM.exists():
+        raise FileNotFoundError(f"Missing gltf-transform CLI: {GLTF_TRANSFORM}")
+
+    geo = json.loads(V1_GEOMETRY_JSON.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory(prefix="v1-export-") as td:
+        td_path = Path(td)
+        export_script = td_path / "export_v1.py"
+        geo_json = td_path / "v1_geo.json"
+        raw_glb = td_path / "ainekio-v1-raw.glb"
+        webp_glb = td_path / "ainekio-v1-webp.glb"
+        report_json = td_path / "v1_report.json"
+        export_script.write_text(BLENDER_EXPORT_V1_SCRIPT, encoding="utf-8")
+        geo_json.write_text(json.dumps(geo), encoding="utf-8")
+
+        print(f"Running read-only Blender background export for Scene 'v1' ({blend_file})...")
+        res = subprocess.run(
+            [
+                str(BLENDER_BIN),
+                "--background",
+                "--python-exit-code",
+                "1",
+                "-y",
+                str(blend_file),
+                "--python",
+                str(export_script),
+                "--",
+                str(raw_glb),
+                str(geo_json),
+                str(report_json),
+            ],
+            capture_output=True,
+            text=True,
         )
-        mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-        mesh.visual = trimesh.visual.TextureVisuals(material=mat)
-        gname = f"geom_{parent_node}_{idx}"
-        scene.add_geometry(mesh, node_name=gname, geom_name=gname, parent_node_name=parent_node)
+        if res.returncode != 0:
+            print("=== BLENDER STDOUT ===\n", res.stdout[-4000:])
+            print("=== BLENDER STDERR ===\n", res.stderr[-4000:])
+            raise RuntimeError(f"Blender V1 export failed with exit code {res.returncode}")
 
-    # Add dedicated V1_FaceDisplay textured quad flush on the front tilted 0.96in SSD1306 OLED glass!
-    # In oled_m local frame:
-    #   +X_local = [+0.667, 0, +0.745] (outward surface normal pointing forward-up!)
-    #   +Y_local = [0, +1, 0]          (robot-left, width +-13.65 mm)
-    #   +Z_local = [-0.745, 0, +0.667] (up along tilted OLED screen)
-    oled_m = np.asarray(asm["sensor_references"]["V1 | Display - 0.96in SSD1306 OLED"]["matrix_body"], dtype=np.float64)
-    oled_verts_body = np.asarray(npz["mesh_009_vertices"], dtype=np.float64)
-    oled_inv = np.linalg.inv(oled_m)
-    oled_local = (oled_verts_body @ oled_inv[:3, :3].T) + oled_inv[:3, 3]
-    local_x_front = float(oled_local[:, 0].max()) + 0.9  # +0.9 mm proud of glass along outward +X_local normal
-    local_z_mid = 0.5 * (float(oled_local[:, 2].min()) + float(oled_local[:, 2].max()))
-    hw_y = 11.2  # 22.4 mm active OLED width
-    hh_z = 5.8   # 11.6 mm active OLED height (~2:1 128x64 OLED)
-    # Viewer facing robot sees -Y_body on viewer-left (u=0) and +Y_body on viewer-right (u=1)
-    # CanvasTexture has flipY=false so v=0 is top (+Z_local) and v=1 is bottom (-Z_local)
-    corners_local = np.array(
-        [
-            [local_x_front, -hw_y, local_z_mid + hh_z],  # top-left (u=0, v=0)
-            [local_x_front, +hw_y, local_z_mid + hh_z],  # top-right (u=1, v=0)
-            [local_x_front, +hw_y, local_z_mid - hh_z],  # bot-right (u=1, v=1)
-            [local_x_front, -hw_y, local_z_mid - hh_z],  # bot-left (u=0, v=1)
-        ],
-        dtype=np.float64,
-    )
-    face_tris = np.array([[0, 3, 2], [0, 2, 1]], dtype=np.int32)
-    corners_body = (corners_local @ oled_m[:3, :3].T) + oled_m[:3, 3]
-    corners_three = _mj_mm_to_three_m(corners_body)
-    uvs = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
-    face_mat = trimesh.visual.material.PBRMaterial(
-        name="V1_FaceDisplay_Mat",
-        baseColorFactor=[0.05, 0.08, 0.12, 1.0],
-        metallicFactor=0.0,
-        roughnessFactor=0.25,
-    )
-    face_mesh = trimesh.Trimesh(vertices=corners_three, faces=face_tris, process=False)
-    face_mesh.visual = trimesh.visual.TextureVisuals(uv=uvs, material=face_mat)
-    scene.add_geometry(
-        face_mesh,
-        node_name="V1_FaceDisplay",
-        geom_name="V1_FaceDisplay",
-        parent_node_name=root_name,
-    )
+        for line in res.stdout.splitlines():
+            if "Exported raw V1 GLB" in line:
+                print(f"  {line}")
 
-    out_glb.parent.mkdir(parents=True, exist_ok=True)
-    glb_bytes = scene.export(file_type="glb")
-    out_glb.write_bytes(glb_bytes)
-    print(
-        f"Exported {out_glb} ({len(glb_bytes) / (1024 * 1024):.2f} MB, "
-        f"{kept_meshes} CAD parts -> {len(buckets)} merged batches, {kept_tris:,} -> {final_tris:,} tris)"
+        report = json.loads(report_json.read_text(encoding="utf-8"))
+        print(f"  Raw GLB size: {raw_glb.stat().st_size / (1024 * 1024):.2f} MB; nodes: {len(report['nodes'])}")
+
+        subprocess.run(
+            [str(GLTF_TRANSFORM), "webp", str(raw_glb), str(webp_glb)],
+            check=True,
+        )
+        out_glb.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [str(GLTF_TRANSFORM), "meshopt", str(webp_glb), str(out_glb)],
+            check=True,
+        )
+        final_mb = out_glb.stat().st_size / (1024 * 1024)
+        print(f"Exported Meshopt-compressed {out_glb} ({final_mb:.2f} MB)")
+
+
+def _load_v1_ml_deps():
+    if str(AINEKIO_ROOT) not in sys.path:
+        sys.path.insert(0, str(AINEKIO_ROOT))
+    if str(AINEKIO_ROOT / "Master") not in sys.path:
+        sys.path.insert(0, str(AINEKIO_ROOT / "Master"))
+    import mujoco
+    import numpy as np
+    import onnx
+    from onnx import numpy_helper
+    import onnxruntime as ort
+    from gateway.neural_gait.v1_environment import (
+        V1_JOINT_CODES,
+        V1_JOINTS,
+        V1_LEGS,
+        build_v1_xml,
+        load_v1_geometry,
     )
+    from experiments.freestyle.neural_pose.v1_contract import (
+        V1_CANONICAL_POSTURES_DEG,
+        V1_CANONICAL_SUPPORT,
+        V1_JOINT_CENTER_DEG,
+        V1_JOINT_HALF_SPAN_DEG,
+        V1_JOINT_MAX_DEG,
+        V1_JOINT_MIN_DEG,
+        V1_POSE_FEATURES,
+        V1_POSE_SAMPLES,
+        V1_POSE_SCHEMA,
+    )
+    globals().update(locals())
 
 
 def export_v1_mujoco_and_config(sim_dir: Path) -> None:
@@ -559,7 +788,16 @@ def export_v1_neural_policies(policies_dir: Path) -> None:
 
 
 def main() -> int:
-    export_v1_glb(SIM_ROOT / "public/assets/robots/ainekio-v1.glb")
+    parser = argparse.ArgumentParser(description="Export Ainekio V1 static-web simulator assets")
+    parser.add_argument("--blend-file", type=Path, default=BLEND_FILE, help="Path to source .blend file")
+    parser.add_argument("--glb-only", action="store_true", help="Export only public/assets/robots/ainekio-v1.glb")
+    args = parser.parse_args()
+
+    export_v1_glb(SIM_ROOT / "public/assets/robots/ainekio-v1.glb", blend_file=args.blend_file)
+    if args.glb_only:
+        return 0
+
+    _load_v1_ml_deps()
     export_v1_mujoco_and_config(SIM_ROOT / "public/sim")
     export_v1_neural_policies(SIM_ROOT / "public/sim/policies")
     print("All Ainekio V1 static-web simulator assets exported & verified!")

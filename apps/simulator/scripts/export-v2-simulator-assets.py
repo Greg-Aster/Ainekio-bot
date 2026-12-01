@@ -23,6 +23,7 @@ Read-only on v3-2.blend: runs in --background mode and never saves or modifies .
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -146,6 +147,8 @@ for side in ("Left", "Right"):
 
 excluded_collections = {
     "HUNYUAN 3D 2.1 | Full Robot",
+    "CONCEPT_REAR | Original Build",
+    "CONCEPT_REAR | Hybrid Assembly",
 }
 
 horns = {
@@ -172,9 +175,17 @@ SHELL_NAME_PREFIXES = (
     "07 •",
     "07 |",
     "08 •",
+    "08e •",
+    "08f •",
+    "08g •",
     "09 •",
+    "09a •",
+    "09b •",
+    "09c •",
+    "09d •",
     "10 •",
     "14 •",
+    "HYB_",
     "LCD | Faceted visor bezel",
     "Forked visor cowl",
 )
@@ -670,10 +681,15 @@ print(f"Exported raw V2 GLB ({len(exported_parts)} CAD parts across {len(buckets
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Export Ainekio V2 simulator GLB from Blender")
+    parser.add_argument("--blend-file", type=Path, default=BLEND_FILE, help="Path to source .blend file")
+    args = parser.parse_args()
+    blend_file = args.blend_file
+
     if not BLENDER_BIN.exists():
         raise FileNotFoundError(f"Missing Blender binary: {BLENDER_BIN}")
-    if not BLEND_FILE.exists():
-        raise FileNotFoundError(f"Missing v3-2.blend: {BLEND_FILE}")
+    if not blend_file.exists():
+        raise FileNotFoundError(f"Missing .blend file: {blend_file}")
     if not GLTF_TRANSFORM.exists():
         raise FileNotFoundError(f"Missing gltf-transform CLI: {GLTF_TRANSFORM}")
 
@@ -685,7 +701,7 @@ def main() -> None:
         report_json = td_path / "v2_report.json"
         script_path.write_text(BLENDER_EXPORT_V2_SCRIPT, encoding="utf-8")
 
-        print("Running read-only Blender background export for Scene 'v2 - Concept Shell'...")
+        print(f"Running read-only Blender background export for Scene 'v2 - Concept Shell' ({blend_file})...")
         res = subprocess.run(
             [
                 str(BLENDER_BIN),
@@ -693,7 +709,7 @@ def main() -> None:
                 "--python-exit-code",
                 "1",
                 "-y",
-                str(BLEND_FILE),
+                str(blend_file),
                 "--python",
                 str(script_path),
                 "--",

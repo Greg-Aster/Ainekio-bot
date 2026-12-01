@@ -12,6 +12,7 @@ into apps/simulator.ainek.io/public/:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import subprocess
@@ -20,61 +21,35 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import mujoco
-import numpy as np
-import onnx
-from onnx import numpy_helper
-import onnxruntime as ort
-import trimesh
-
 AINEKIO_ROOT = Path("/home/greggles/Ainekio")
 SIM_ROOT = Path("/home/greggles/Ainekio/apps/simulator")
 BLENDER_BIN = Path("/home/greggles/blender-5.2.2-linux-x64/blender")
 BLEND_FILE = AINEKIO_ROOT / "Slave/hardware/v2-12servo/v3-2.blend"
-
-if str(AINEKIO_ROOT) not in sys.path:
-    sys.path.insert(0, str(AINEKIO_ROOT))
-if str(AINEKIO_ROOT / "Master") not in sys.path:
-    sys.path.insert(0, str(AINEKIO_ROOT / "Master"))
-
-from gateway.neural_gait.v3_environment import (
-    V3_JOINTS,
-    V3_LEGS,
-    V3_SERVO_EFFORT_NM,
-    V3_SERVO_NO_LOAD_RAD_S,
-    build_v3_xml,
-    load_v3_geometry,
-)
-from experiments.freestyle.neural_pose.v3_contract import (
-    V3_CANONICAL_POSTURES_DEG,
-    V3_CANONICAL_SUPPORT,
-    V3_JOINT_HALF_DEG,
-    V3_JOINT_HI_DEG,
-    V3_JOINT_LO_DEG,
-    V3_JOINT_MID_DEG,
-    V3_POSE_FEATURES,
-    V3_POSE_SAMPLES,
-    V3_POSE_SCHEMA,
-    SLICE_GOAL,
-    v3_pose_mirror_tables,
-)
+GLTF_TRANSFORM = Path("/home/greggles/Merkin/node_modules/.bin/gltf-transform")
+V3_GEOMETRY_JSON = AINEKIO_ROOT / "Slave/software/models/v3-12servo/geometry.json"
+V3_LEGS_ORDER = ("rear_left", "rear_right", "front_left", "front_right")
 
 V3_GAIT_DIR = AINEKIO_ROOT / "build/neural-gait/v3-microduck-p4"
 V3_POSE_DIR = AINEKIO_ROOT / "experiments/freestyle/artifacts/neural_pose_v3"
 SH_Z_ROBOT_MM = 140.0  # Torso origin in MuJoCo sits at shoulder axis height z=140 mm
 
 
-BLENDER_DUMP_SCRIPT = r"""
-import json, math, sys
+BLENDER_EXPORT_V3_SCRIPT = r"""
+import json, math, os, sys, tempfile
 from pathlib import Path
 import bpy, bmesh, mathutils
-import numpy as np
 
-out_npz = Path(sys.argv[sys.argv.index("--") + 1])
-out_meta = Path(sys.argv[sys.argv.index("--") + 2])
+raw_glb_path = Path(sys.argv[sys.argv.index("--") + 1])
+geo_json_path = Path(sys.argv[sys.argv.index("--") + 2])
+report_path = Path(sys.argv[sys.argv.index("--") + 3])
+
+geo = json.loads(geo_json_path.read_text(encoding="utf-8"))
+SH_Z_ROBOT_MM = 140.0
+V3_LEGS_ORDER = ("rear_left", "rear_right", "front_left", "front_right")
 
 sc = bpy.data.scenes["v3"]
-bpy.context.window.scene = sc
+if bpy.context.window is not None:
+    bpy.context.window.scene = sc
 vl = sc.view_layers[0]
 orig = sc.objects["V3 | Robot Origin"]
 
@@ -125,8 +100,6 @@ for leg_key in ("RL", "RR", "FL", "FR"):
             leg_pivots[pkey] = [float(v) for v in m_rob.translation]
     pivots[leg_key] = leg_pivots
 
-    # Measure flat crawler sole normal at neutral; if COPY_ROTATION rest reference tilts the sole,
-    # record the exact Y-pitch leveling correction around the ankle pivot.
     foot_obj = bpy.data.objects.get(f"V3 | {leg_key} | Komatsu - Sloped Split-Toe Crawler Foot")
     if foot_obj is not None and "ankle" in leg_pivots:
         fe = foot_obj.evaluated_get(deps)
@@ -145,7 +118,6 @@ for leg_key in ("RL", "RR", "FL", "FR"):
             if abs(pitch) > math.radians(0.5):
                 ankle_level_rad[f"V3_{leg_key}_Ankle"] = (pitch, leg_pivots["ankle"])
 
-# Collect truly visible objects under 'V3 | DSSERVO Robot' collection (excludes archived/hidden backups)
 def collect_col_objs(lc, under_v3=False):
     if lc.exclude or lc.hide_viewport or lc.collection.hide_viewport:
         return set()
@@ -175,7 +147,6 @@ def should_skip(name: str) -> bool:
     return any(tok in low for tok in SKIP_TOKENS)
 
 def classify_node(obj) -> str:
-    # Walk ancestor chain to find which articulated rig node owns this mesh
     chain = []
     cur = obj
     while cur is not None and cur != orig:
@@ -204,7 +175,139 @@ def classify_node(obj) -> str:
             return f"V3_{leg}_Shoulder"
     return "V3_RobotRoot"
 
-def extract_mat_props_from_material(m):
+M_CAD_TO_BL = mathutils.Matrix((
+    ( 0.0,    0.001, 0.0,   0.0),
+    (-0.001,  0.0,   0.0,   0.0),
+    ( 0.0,    0.0,   0.001, 0.0),
+    ( 0.0,    0.0,   0.0,   1.0),
+))
+
+def cad_pt_to_bl_m(pt_mm) -> mathutils.Vector:
+    return mathutils.Vector((float(pt_mm[1]) * 1e-3, -float(pt_mm[0]) * 1e-3, float(pt_mm[2]) * 1e-3))
+
+exp_sc = bpy.data.scenes.new("V3_GLTF_Export")
+exp_col = exp_sc.collection
+
+def make_empty(name: str, loc_bl, parent=None):
+    e = bpy.data.objects.new(name, None)
+    e.empty_display_type = "PLAIN_AXES"
+    e.empty_display_size = 0.01
+    e.location = loc_bl
+    if parent is not None:
+        e.parent = parent
+    exp_col.objects.link(e)
+    return e
+
+robot_root = make_empty("V3_RobotRoot", mathutils.Vector((0.0, 0.0, 0.0)), None)
+node_objs = {"V3_RobotRoot": robot_root}
+node_origin_body_mm = {"V3_RobotRoot": mathutils.Vector((0.0, 0.0, 0.0))}
+
+lk = geo["linkage_mm"]
+L_crk = float(lk["crank"])
+t0 = float(lk["theta_zero_rad"])
+
+for phys_name in V3_LEGS_ORDER:
+    lg = geo["legs"][phys_name]
+    cad_leg = lg["cad_leg"]
+    leg_pivots = pivots.get(cad_leg, {})
+    sh_rob = lg["shoulder_in_robot_mm"]
+    sh_body = mathutils.Vector((float(sh_rob[0]), float(sh_rob[1]), float(sh_rob[2]) - SH_Z_ROBOT_MM))
+    car_sh = mathutils.Vector([float(x) for x in lg["carrier_in_shoulder_mm"]])
+    crk_sh = mathutils.Vector([float(x) for x in lg["crank_in_shoulder_mm"]])
+    knee_sh = mathutils.Vector([float(x) for x in lg["knee_neutral_in_shoulder_mm"]])
+    rod_sh = mathutils.Vector((crk_sh.x + L_crk * math.cos(t0), crk_sh.y, crk_sh.z + L_crk * math.sin(t0)))
+
+    if "ankle" in leg_pivots:
+        ank_body = mathutils.Vector((float(leg_pivots["ankle"][0]), float(leg_pivots["ankle"][1]), float(leg_pivots["ankle"][2]) - SH_Z_ROBOT_MM))
+        ank_in_knee_body = ank_body - (sh_body + knee_sh)
+    else:
+        ank_k = lg["ankle_pivot_in_knee_mm"]
+        ky = math.radians(float(lg["knee_neutral_rot_y_deg"]))
+        cy, sy = math.cos(ky), math.sin(ky)
+        ank_in_knee_body = mathutils.Vector((cy * float(ank_k[0]) + sy * float(ank_k[2]), float(ank_k[1]), -sy * float(ank_k[0]) + cy * float(ank_k[2])))
+        ank_body = sh_body + knee_sh + ank_in_knee_body
+
+    sh_node = f"V3_{cad_leg}_Shoulder"
+    car_node = f"V3_{cad_leg}_Carrier"
+    crk_node = f"V3_{cad_leg}_Crank"
+    knee_node = f"V3_{cad_leg}_Knee"
+    rod_node = f"V3_{cad_leg}_Rod"
+    ank_node = f"V3_{cad_leg}_Ankle"
+
+    sh_empty = make_empty(sh_node, cad_pt_to_bl_m(sh_body), robot_root)
+    car_empty = make_empty(car_node, cad_pt_to_bl_m(car_sh), sh_empty)
+    crk_empty = make_empty(crk_node, cad_pt_to_bl_m(crk_sh), sh_empty)
+    knee_empty = make_empty(knee_node, cad_pt_to_bl_m(knee_sh), sh_empty)
+    rod_empty = make_empty(rod_node, cad_pt_to_bl_m(rod_sh), sh_empty)
+    ank_empty = make_empty(ank_node, cad_pt_to_bl_m(ank_in_knee_body), knee_empty)
+
+    node_objs[sh_node] = sh_empty
+    node_objs[car_node] = car_empty
+    node_objs[crk_node] = crk_empty
+    node_objs[knee_node] = knee_empty
+    node_objs[rod_node] = rod_empty
+    node_objs[ank_node] = ank_empty
+
+    node_origin_body_mm[sh_node] = sh_body
+    node_origin_body_mm[car_node] = sh_body + car_sh
+    node_origin_body_mm[crk_node] = sh_body + crk_sh
+    node_origin_body_mm[knee_node] = sh_body + knee_sh
+    node_origin_body_mm[rod_node] = sh_body + rod_sh
+    node_origin_body_mm[ank_node] = ank_body
+
+    if "ankleS1" in leg_pivots:
+        s1_body = mathutils.Vector((float(leg_pivots["ankleS1"][0]), float(leg_pivots["ankleS1"][1]), float(leg_pivots["ankleS1"][2]) - SH_Z_ROBOT_MM))
+        s1_node = f"V3_{cad_leg}_AnkleS1"
+        node_objs[s1_node] = make_empty(s1_node, cad_pt_to_bl_m(s1_body - sh_body), sh_empty)
+        node_origin_body_mm[s1_node] = s1_body
+    if "ankleIdler" in leg_pivots:
+        id_body = mathutils.Vector((float(leg_pivots["ankleIdler"][0]), float(leg_pivots["ankleIdler"][1]), float(leg_pivots["ankleIdler"][2]) - SH_Z_ROBOT_MM))
+        id_node = f"V3_{cad_leg}_AnkleIdler"
+        id_empty = make_empty(id_node, cad_pt_to_bl_m(id_body - (sh_body + knee_sh)), knee_empty)
+        node_objs[id_node] = id_empty
+        node_origin_body_mm[id_node] = id_body
+        if "ankleK2" in leg_pivots:
+            k2_body = mathutils.Vector((float(leg_pivots["ankleK2"][0]), float(leg_pivots["ankleK2"][1]), float(leg_pivots["ankleK2"][2]) - SH_Z_ROBOT_MM))
+            k2_node = f"V3_{cad_leg}_AnkleK2"
+            node_objs[k2_node] = make_empty(k2_node, cad_pt_to_bl_m(k2_body - id_body), id_empty)
+            node_origin_body_mm[k2_node] = k2_body
+
+mat_cache = {}
+mat_counter = 0
+
+def material_has_image_tex(mat) -> bool:
+    if mat is None or not mat.use_nodes or not mat.node_tree:
+        return False
+    pnode = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if pnode is None or not pnode.inputs["Base Color"].is_linked:
+        return False
+    return any(n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None for n in mat.node_tree.nodes)
+
+def get_export_material(m) -> bpy.types.Material:
+    global mat_counter
+    key = f"mat::{m.name}" if m is not None else "__none__"
+    if key in mat_cache:
+        return mat_cache[key]
+
+    if material_has_image_tex(m):
+        out_m = bpy.data.materials.new(name=f"v3_tex_{mat_counter:03d}")
+        mat_counter += 1
+        out_m.use_nodes = True
+        nt = out_m.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+        src_pnode = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Metallic"].default_value = float(src_pnode.inputs["Metallic"].default_value)
+        bsdf.inputs["Roughness"].default_value = float(src_pnode.inputs["Roughness"].default_value)
+        src_tex = next(n for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None)
+        tex_n = nt.nodes.new("ShaderNodeTexImage")
+        tex_n.image = src_tex.image
+        nt.links.new(tex_n.outputs["Color"], bsdf.inputs["Base Color"])
+        mat_cache[key] = out_m
+        return out_m
+
     col = [0.085, 0.095, 0.108, 1.0]
     metal = 0.35
     rough = 0.48
@@ -231,15 +334,12 @@ def extract_mat_props_from_material(m):
                                 min(1.0, float(ec[2]) * scale),
                             ]
                     break
-        # glTF 2.0 baseColorFactor and emissiveFactor are linear RGB, matching Blender Principled BSDF.
-        # Apply gentle studio-readability tuning only where needed (e.g. glowing LED emitters / very dark metals).
         low_m = m.name.lower()
         if "ws2812" in low_m and "emitter" in low_m:
             emissive = [0.96, 0.88, 0.58]
         elif "amber beacon" in low_m:
             emissive = [1.0, 0.38, 0.02]
         elif "cast gunmetal" in low_m:
-            # Lift dark gunmetal slightly so metallic bevels stay distinct from Dark Iron under WebGL studio lights
             col = [0.13, 0.145, 0.165, 1.0]
             metal, rough = 0.58, 0.42
         elif "dark iron" in low_m:
@@ -248,345 +348,299 @@ def extract_mat_props_from_material(m):
         elif "hazard black" in low_m or "black housing" in low_m:
             col = [0.022, 0.024, 0.028, 1.0]
             metal, rough = 0.05, 0.58
-    return col, metal, rough, emissive
 
-arrays = {}
-meta = []
-idx = 0
+    out_m = bpy.data.materials.new(name=f"v3_mat_{mat_counter:03d}")
+    mat_counter += 1
+    out_m.use_nodes = True
+    nt = out_m.node_tree
+    nt.nodes.clear()
+    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+    bsdf.inputs["Base Color"].default_value = (col[0], col[1], col[2], 1.0)
+    bsdf.inputs["Metallic"].default_value = metal
+    bsdf.inputs["Roughness"].default_value = rough
+    if emissive is not None:
+        bsdf.inputs["Emission Color"].default_value = (emissive[0], emissive[1], emissive[2], 1.0)
+        bsdf.inputs["Emission Strength"].default_value = 1.0
+    out_m.diffuse_color = (col[0], col[1], col[2], 1.0)
+    out_m.metallic = metal
+    out_m.roughness = rough
+    mat_cache[key] = out_m
+    return out_m
+
+buckets = {}
+total_polys = 0
+kept_parts = 0
+
 for obj in sorted(vis_objs, key=lambda o: o.name):
     if obj.type != "MESH" or should_skip(obj.name):
         continue
-    # Ensure it is under the V3 | DSSERVO Robot collection (includes V3 | Robot Origin hierarchy & unparented V3 parts)
-    if obj not in vis_objs:
-        continue
-
     eval_obj = obj.evaluated_get(deps)
-    mesh = eval_obj.to_mesh()
-    if not mesh or len(mesh.polygons) == 0:
-        eval_obj.to_mesh_clear()
+    tmp_mesh = bpy.data.meshes.new_from_object(eval_obj, preserve_all_data_layers=True, depsgraph=deps)
+    if tmp_mesh is None or len(tmp_mesh.polygons) == 0:
+        if tmp_mesh is not None:
+            bpy.data.meshes.remove(tmp_mesh)
         continue
-    bm = bmesh.new()
-    bm.from_mesh(mesh)
-    bmesh.ops.triangulate(bm, faces=bm.faces[:])
-    # Transform vertices directly into V3 | Robot Origin coordinates (mm)
-    m_rob = inv_orig @ eval_obj.matrix_world
-    all_verts = np.array([(m_rob @ v.co)[:] for v in bm.verts], dtype=np.float32)
 
     node = classify_node(obj)
+    if node not in node_objs:
+        node = "V3_RobotRoot"
+    origin_body = node_origin_body_mm[node]
+
+    # Build 4x4 transform from object local -> V3 | Robot Origin (mm) -> optional ankle leveling -> node local (mm) -> Blender (m)
+    m_rob = inv_orig @ eval_obj.matrix_world
     if node in ankle_level_rad:
         pitch, piv = ankle_level_rad[node]
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        px, py, pz = piv
-        dx = all_verts[:, 0] - px
-        dz = all_verts[:, 2] - pz
-        all_verts[:, 0] = px + cp * dx + sp * dz
-        all_verts[:, 2] = pz - sp * dx + cp * dz
+        piv_v = mathutils.Vector((float(piv[0]), float(piv[1]), float(piv[2])))
+        m_lvl = mathutils.Matrix.Translation(piv_v) @ mathutils.Matrix.Rotation(pitch, 4, "Y") @ mathutils.Matrix.Translation(-piv_v)
+        m_rob = m_lvl @ m_rob
+    t_to_node = mathutils.Matrix.Translation(mathutils.Vector((0.0, 0.0, -SH_Z_ROBOT_MM)) - origin_body)
+    m_full = M_CAD_TO_BL @ t_to_node @ m_rob
+    tmp_mesh.transform(m_full)
+    if m_full.determinant() < 0:
+        tmp_mesh.flip_normals()
 
-    # Split faces by per-polygon material_index so multi-material CAD meshes retain EVERY color!
-    faces_by_mat = {}
-    for f in bm.faces:
-        mi = int(f.material_index)
-        faces_by_mat.setdefault(mi, []).append([v.index for v in f.verts])
-    bm.free()
-    eval_obj.to_mesh_clear()
+    orig_slots = [ms.material for ms in obj.material_slots]
+    skip_slot_indices = {
+        i for i, sm in enumerate(orig_slots)
+        if sm is not None and "komatsu chest screen" in sm.name.lower()
+    }
+    if not orig_slots and obj.active_material and "komatsu chest screen" in obj.active_material.name.lower():
+        bpy.data.meshes.remove(tmp_mesh)
+        continue
 
-    slots = obj.material_slots
-    for mi, f_list in sorted(faces_by_mat.items()):
-        if not f_list:
+    mapped_mats = (
+        [get_export_material(sm) for sm in orig_slots]
+        if orig_slots
+        else [get_export_material(obj.active_material)]
+    )
+    buckets.setdefault(node, []).append((obj.name, tmp_mesh, mapped_mats, skip_slot_indices))
+    kept_parts += 1
+
+for node, parts in sorted(buckets.items()):
+    parent_obj = node_objs[node]
+    bm_merged = bmesh.new()
+    bm_merged.loops.layers.uv.new("UVMap")
+    group_mats = []
+    mat_to_slot = {}
+
+    for orig_name, mdata, part_mats, skip_slots in parts:
+        slot_remap = {}
+        for i, emat in enumerate(part_mats):
+            if i in skip_slots:
+                continue
+            if emat.name not in mat_to_slot:
+                mat_to_slot[emat.name] = len(group_mats)
+                group_mats.append(emat)
+            slot_remap[i] = mat_to_slot[emat.name]
+
+        bm_part = bmesh.new()
+        bm_part.from_mesh(mdata)
+        if skip_slots:
+            del_faces = [f for f in bm_part.faces if int(f.material_index) in skip_slots]
+            if del_faces:
+                bmesh.ops.delete(bm_part, geom=del_faces, context="FACES")
+        if len(bm_part.faces) == 0:
+            bm_part.free()
+            bpy.data.meshes.remove(mdata)
             continue
-        mat = slots[mi].material if (0 <= mi < len(slots) and slots[mi].material is not None) else obj.active_material
-        # Skip the static Blender placeholder screen texture faces (replaced by live animated V3_FaceDisplay)
-        if mat is not None and "komatsu chest screen" in mat.name.lower():
-            continue
-        f_arr = np.array(f_list, dtype=np.int32)
-        used_v, inv_v = np.unique(f_arr, return_inverse=True)
-        sub_verts = all_verts[used_v]
-        sub_faces = inv_v.reshape(-1, 3).astype(np.int32)
-        rgba, metal, rough, emissive = extract_mat_props_from_material(mat)
-        key = f"m{idx:04d}"
-        arrays[f"{key}_v"] = sub_verts
-        arrays[f"{key}_f"] = sub_faces
-        meta.append({
-            "key": key,
-            "name": f"{obj.name}[slot{mi}:{mat.name if mat else 'none'}]",
-            "node": node,
-            "rgba": rgba,
-            "metallic": metal,
-            "roughness": rough,
-            "emissive": emissive,
-        })
-        idx += 1
 
-np.savez_compressed(str(out_npz), **arrays)
-out_meta.write_text(json.dumps({"meshes": meta, "pivots": pivots}, indent=2), encoding="utf-8")
-print(f"Blender dumped {len(meta)} visible V3 material sub-meshes -> {out_npz}")
+        uv_src = bm_part.loops.layers.uv.active
+        if uv_src is None:
+            uv_src = bm_part.loops.layers.uv.new("UVMap")
+        elif uv_src.name != "UVMap":
+            uv_dst = bm_part.loops.layers.uv.new("UVMap")
+            for f in bm_part.faces:
+                for l in f.loops:
+                    l[uv_dst].uv = l[uv_src].uv
+        for f in bm_part.faces:
+            f.material_index = slot_remap.get(int(f.material_index), 0)
+
+        tmp_part_mesh = bpy.data.meshes.new("_v3_bm_xfer")
+        for gm in group_mats:
+            tmp_part_mesh.materials.append(gm)
+        bm_part.to_mesh(tmp_part_mesh)
+        bm_part.free()
+        bm_merged.from_mesh(tmp_part_mesh)
+        bpy.data.meshes.remove(tmp_part_mesh)
+        bpy.data.meshes.remove(mdata)
+
+    if len(bm_merged.faces) == 0:
+        bm_merged.free()
+        continue
+    bmesh.ops.triangulate(bm_merged, faces=bm_merged.faces[:])
+    total_polys += len(bm_merged.faces)
+    gname = f"geom_{node}"
+    out_mesh = bpy.data.meshes.new(gname)
+    for gm in group_mats:
+        out_mesh.materials.append(gm)
+    bm_merged.to_mesh(out_mesh)
+    bm_merged.free()
+    out_mesh.validate()
+    out_mesh.update()
+
+    g_obj = bpy.data.objects.new(gname, out_mesh)
+    g_obj.parent = parent_obj
+    exp_col.objects.link(g_obj)
+
+# Add dedicated V3_FaceDisplay textured quad cleanly framed inside the Display Bezel aperture!
+face_mat = bpy.data.materials.new(name="V3_FaceDisplay_Mat")
+face_mat.use_nodes = True
+face_mat.use_backface_culling = False
+f_bsdf = next(n for n in face_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+f_bsdf.inputs["Base Color"].default_value = (0.04, 0.06, 0.10, 1.0)
+f_bsdf.inputs["Metallic"].default_value = 0.0
+f_bsdf.inputs["Roughness"].default_value = 0.22
+
+x_front = 195.0
+hw_y = 26.0
+z_mid = 133.7 - SH_Z_ROBOT_MM
+hh_z = 13.9
+f_verts_bl = [
+    tuple(cad_pt_to_bl_m((x_front, -hw_y, z_mid + hh_z))),  # top-left (glTF u=0, v=0 -> Blender v=1)
+    tuple(cad_pt_to_bl_m((x_front, +hw_y, z_mid + hh_z))),  # top-right (glTF u=1, v=0 -> Blender v=1)
+    tuple(cad_pt_to_bl_m((x_front, +hw_y, z_mid - hh_z))),  # bot-right (glTF u=1, v=1 -> Blender v=0)
+    tuple(cad_pt_to_bl_m((x_front, -hw_y, z_mid - hh_z))),  # bot-left (glTF u=0, v=1 -> Blender v=0)
+]
+f_faces = [(0, 3, 2), (0, 2, 1)]
+f_uvs = {0: (0.0, 1.0), 1: (1.0, 1.0), 2: (1.0, 0.0), 3: (0.0, 0.0)}
+
+f_mesh = bpy.data.meshes.new("V3_FaceDisplay")
+f_mesh.from_pydata(f_verts_bl, [], f_faces)
+f_mesh.materials.append(face_mat)
+uv_layer = f_mesh.uv_layers.new(name="UVMap")
+for poly in f_mesh.polygons:
+    for li in poly.loop_indices:
+        vi = f_mesh.loops[li].vertex_index
+        uv_layer.data[li].uv = f_uvs[vi]
+f_mesh.update()
+f_obj = bpy.data.objects.new("V3_FaceDisplay", f_mesh)
+f_obj.parent = robot_root
+exp_col.objects.link(f_obj)
+
+for other_sc in list(bpy.data.scenes):
+    if other_sc != exp_sc:
+        bpy.data.scenes.remove(other_sc)
+exp_sc.view_layers[0].update()
+
+raw_glb_path.parent.mkdir(parents=True, exist_ok=True)
+bpy.ops.export_scene.gltf(
+    filepath=str(raw_glb_path),
+    export_format="GLB",
+    export_yup=True,
+    export_apply=False,
+    export_texcoords=True,
+    export_normals=True,
+    export_materials="EXPORT",
+)
+
+report_path.write_text(json.dumps({
+    "parts_count": kept_parts,
+    "nodes": sorted(node_objs.keys()),
+    "materials_count": len(mat_cache) + 1,
+    "total_tris": total_polys,
+}, indent=2), encoding="utf-8")
+print(f"Exported raw V3 GLB ({kept_parts} CAD parts across {len(buckets)} nodes, {total_polys:,} tris)")
 """
 
 
-def _mj_mm_to_three_m(pts_mm: np.ndarray) -> np.ndarray:
-    """Convert MuJoCo/CAD (+X fwd, +Y left, +Z up) in mm to Three.js (+Z fwd, +X left, +Y up) in m."""
-    out = np.empty_like(pts_mm, dtype=np.float32)
-    out[:, 0] = pts_mm[:, 1] * 1e-3
-    out[:, 1] = pts_mm[:, 2] * 1e-3
-    out[:, 2] = pts_mm[:, 0] * 1e-3
-    return out
-
-
-def _mj_vec_mm_to_three_m(v: list[float]) -> np.ndarray:
-    return np.array([float(v[1]) * 1e-3, float(v[2]) * 1e-3, float(v[0]) * 1e-3], dtype=np.float64)
-
-
-def _trans_mat4(t: np.ndarray) -> np.ndarray:
-    m = np.eye(4, dtype=np.float64)
-    m[:3, 3] = t
-    return m
-
-
-def _simplify_cad_mesh(
-    verts: np.ndarray,
-    faces: np.ndarray,
-    cell_m: float = 0.0012,
-) -> tuple[np.ndarray, np.ndarray]:
-    if len(faces) < 1000:
-        return verts.astype(np.float32), faces.astype(np.int32)
-    q = np.round(verts / cell_m).astype(np.int64)
-    uniq, inv = np.unique(q, axis=0, return_inverse=True)
-    new_v = np.zeros((len(uniq), 3), dtype=np.float32)
-    counts = np.bincount(inv).astype(np.float32)
-    np.add.at(new_v, inv, verts.astype(np.float32))
-    new_v /= counts[:, None]
-    nf = inv[faces]
-    keep = (nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 2] != nf[:, 0])
-    nf = nf[keep]
-    if len(nf) > 0:
-        sf = np.sort(nf, axis=1)
-        _, uidx = np.unique(sf, axis=0, return_index=True)
-        nf = nf[np.sort(uidx)]
-    return new_v, nf.astype(np.int32)
-
-
-def export_v3_glb(out_glb: Path, geo: dict[str, Any]) -> None:
+def export_v3_glb(out_glb: Path, geo: dict[str, Any], blend_file: Path = BLEND_FILE) -> None:
     if not BLENDER_BIN.exists():
         raise FileNotFoundError(f"Missing Blender CLI: {BLENDER_BIN}")
-    if not BLEND_FILE.exists():
-        raise FileNotFoundError(f"Missing v3-2.blend: {BLEND_FILE}")
+    if not blend_file.exists():
+        raise FileNotFoundError(f"Missing .blend file: {blend_file}")
+    if not GLTF_TRANSFORM.exists():
+        raise FileNotFoundError(f"Missing gltf-transform CLI: {GLTF_TRANSFORM}")
 
     with tempfile.TemporaryDirectory(prefix="v3-export-") as td:
         td_path = Path(td)
-        dump_script = td_path / "dump_v3.py"
-        dump_npz = td_path / "v3_meshes.npz"
-        dump_meta = td_path / "v3_meta.json"
-        dump_script.write_text(BLENDER_DUMP_SCRIPT, encoding="utf-8")
+        export_script = td_path / "export_v3.py"
+        geo_json = td_path / "v3_geo.json"
+        raw_glb = td_path / "ainekio-v3-raw.glb"
+        webp_glb = td_path / "ainekio-v3-webp.glb"
+        report_json = td_path / "v3_report.json"
+        export_script.write_text(BLENDER_EXPORT_V3_SCRIPT, encoding="utf-8")
+        geo_json.write_text(json.dumps(geo), encoding="utf-8")
 
-        cmd = [
-            str(BLENDER_BIN),
-            "--background",
-            str(BLEND_FILE),
-            "--python",
-            str(dump_script),
-            "--",
-            str(dump_npz),
-            str(dump_meta),
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        print(f"Running read-only Blender background export for Scene 'v3' ({blend_file})...")
+        res = subprocess.run(
+            [
+                str(BLENDER_BIN),
+                "--background",
+                "--python-exit-code",
+                "1",
+                "-y",
+                str(blend_file),
+                "--python",
+                str(export_script),
+                "--",
+                str(raw_glb),
+                str(geo_json),
+                str(report_json),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            print("=== BLENDER STDOUT ===\n", res.stdout[-4000:])
+            print("=== BLENDER STDERR ===\n", res.stderr[-4000:])
+            raise RuntimeError(f"Blender V3 export failed with exit code {res.returncode}")
+
         for line in res.stdout.splitlines():
-            if "Blender dumped" in line:
+            if "Exported raw V3 GLB" in line:
                 print(f"  {line}")
 
-        raw_dump = json.loads(dump_meta.read_text(encoding="utf-8"))
-        meta = raw_dump["meshes"]
-        pivots = raw_dump.get("pivots", {})
-        npz = np.load(dump_npz)
+        report = json.loads(report_json.read_text(encoding="utf-8"))
+        print(f"  Raw GLB size: {raw_glb.stat().st_size / (1024 * 1024):.2f} MB; nodes: {len(report['nodes'])}")
 
-        # Build exact Option A-1 4-bar + double-parallelogram ankle neutral node origins in V3_RobotRoot frame (mm, z shifted by -140 mm!)
-        lk = geo["linkage_mm"]
-        L_crk = float(lk["crank"])
-        t0 = float(lk["theta_zero_rad"])
-
-        node_origin_body_mm: dict[str, np.ndarray] = {
-            "V3_RobotRoot": np.array([0.0, 0.0, 0.0], dtype=np.float64)
-        }
-        scene = trimesh.Scene()
-        scene.graph.update(frame_from="world", frame_to="V3_RobotRoot", matrix=np.eye(4))
-
-        for phys_name in V3_LEGS:
-            lg = geo["legs"][phys_name]
-            cad_leg = lg["cad_leg"]
-            leg_pivots = pivots.get(cad_leg, {})
-            sh_rob = np.array(lg["shoulder_in_robot_mm"], dtype=np.float64)
-            sh_body = np.array([sh_rob[0], sh_rob[1], sh_rob[2] - SH_Z_ROBOT_MM], dtype=np.float64)
-            car_sh = np.array(lg["carrier_in_shoulder_mm"], dtype=np.float64)
-            crk_sh = np.array(lg["crank_in_shoulder_mm"], dtype=np.float64)
-            knee_sh = np.array(lg["knee_neutral_in_shoulder_mm"], dtype=np.float64)
-            rod_sh = np.array(
-                [crk_sh[0] + L_crk * math.cos(t0), crk_sh[1], crk_sh[2] + L_crk * math.sin(t0)],
-                dtype=np.float64,
-            )
-
-            # Ankle pivot in robot-oriented Knee frame (rotate ankle_pivot_in_knee_mm by knee_neutral_rot_y_deg)
-            if "ankle" in leg_pivots:
-                ank_body = np.array(leg_pivots["ankle"], dtype=np.float64)
-                ank_body[2] -= SH_Z_ROBOT_MM
-                ank_in_knee_body = ank_body - (sh_body + knee_sh)
-            else:
-                ank_k = np.array(lg["ankle_pivot_in_knee_mm"], dtype=np.float64)
-                ky = math.radians(float(lg["knee_neutral_rot_y_deg"]))
-                cy, sy = math.cos(ky), math.sin(ky)
-                ank_in_knee_body = np.array(
-                    [cy * ank_k[0] + sy * ank_k[2], ank_k[1], -sy * ank_k[0] + cy * ank_k[2]],
-                    dtype=np.float64,
-                )
-                ank_body = sh_body + knee_sh + ank_in_knee_body
-
-            sh_node = f"V3_{cad_leg}_Shoulder"
-            car_node = f"V3_{cad_leg}_Carrier"
-            crk_node = f"V3_{cad_leg}_Crank"
-            knee_node = f"V3_{cad_leg}_Knee"
-            rod_node = f"V3_{cad_leg}_Rod"
-            ank_node = f"V3_{cad_leg}_Ankle"
-
-            node_origin_body_mm[sh_node] = sh_body
-            node_origin_body_mm[car_node] = sh_body + car_sh
-            node_origin_body_mm[crk_node] = sh_body + crk_sh
-            node_origin_body_mm[knee_node] = sh_body + knee_sh
-            node_origin_body_mm[rod_node] = sh_body + rod_sh
-            node_origin_body_mm[ank_node] = ank_body
-
-            scene.graph.update(frame_from="V3_RobotRoot", frame_to=sh_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(sh_body.tolist())))
-            scene.graph.update(frame_from=sh_node, frame_to=car_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(car_sh.tolist())))
-            scene.graph.update(frame_from=sh_node, frame_to=crk_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(crk_sh.tolist())))
-            scene.graph.update(frame_from=sh_node, frame_to=knee_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(knee_sh.tolist())))
-            scene.graph.update(frame_from=sh_node, frame_to=rod_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(rod_sh.tolist())))
-            scene.graph.update(frame_from=knee_node, frame_to=ank_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m(ank_in_knee_body.tolist())))
-
-            # Optional 2-stage double-parallelogram linkage nodes (present on FR prototype & future mirrored legs)
-            if "ankleS1" in leg_pivots:
-                s1_body = np.array(leg_pivots["ankleS1"], dtype=np.float64)
-                s1_body[2] -= SH_Z_ROBOT_MM
-                s1_node = f"V3_{cad_leg}_AnkleS1"
-                node_origin_body_mm[s1_node] = s1_body
-                scene.graph.update(frame_from=sh_node, frame_to=s1_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m((s1_body - sh_body).tolist())))
-            if "ankleIdler" in leg_pivots:
-                id_body = np.array(leg_pivots["ankleIdler"], dtype=np.float64)
-                id_body[2] -= SH_Z_ROBOT_MM
-                id_node = f"V3_{cad_leg}_AnkleIdler"
-                node_origin_body_mm[id_node] = id_body
-                scene.graph.update(frame_from=knee_node, frame_to=id_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m((id_body - (sh_body + knee_sh)).tolist())))
-                if "ankleK2" in leg_pivots:
-                    k2_body = np.array(leg_pivots["ankleK2"], dtype=np.float64)
-                    k2_body[2] -= SH_Z_ROBOT_MM
-                    k2_node = f"V3_{cad_leg}_AnkleK2"
-                    node_origin_body_mm[k2_node] = k2_body
-                    scene.graph.update(frame_from=id_node, frame_to=k2_node, matrix=_trans_mat4(_mj_vec_mm_to_three_m((k2_body - id_body).tolist())))
-
-        # Bucket meshes by (parent_node, rounded color, metallic, roughness, emissive) for tiny draw-call count!
-        buckets: dict[tuple[str, tuple[int, int, int, int, int, int, int, int]], tuple[list[np.ndarray], list[np.ndarray], list[float], float, float, list[float] | None]] = {}
-        raw_tris = 0
-        for item in meta:
-            node = item["node"]
-            origin_body = node_origin_body_mm.get(node, node_origin_body_mm["V3_RobotRoot"])
-            verts_rob = np.asarray(npz[f"{item['key']}_v"], dtype=np.float64)
-            faces = np.asarray(npz[f"{item['key']}_f"], dtype=np.int32)
-            # Shift robot origin Z by -140 mm to torso shoulder-height origin, then into node local frame
-            verts_body = verts_rob.copy()
-            verts_body[:, 2] -= SH_Z_ROBOT_MM
-            verts_local_mm = verts_body - origin_body[None, :]
-            verts_three = _mj_mm_to_three_m(verts_local_mm)
-
-            rgba = item["rgba"]
-            metal = float(item["metallic"])
-            rough = float(item["roughness"])
-            emissive = item.get("emissive")
-            er, eg, eb = emissive if emissive else (0.0, 0.0, 0.0)
-            ckey = (
-                int(round(rgba[0] * 255)),
-                int(round(rgba[1] * 255)),
-                int(round(rgba[2] * 255)),
-                int(round(metal * 20)),
-                int(round(rough * 20)),
-                int(round(er * 255)),
-                int(round(eg * 255)),
-                int(round(eb * 255)),
-            )
-            bkey = (node, ckey)
-            if bkey not in buckets:
-                buckets[bkey] = ([], [], rgba, metal, rough, emissive)
-            v_list, f_list, _, _, _, _ = buckets[bkey]
-            v_off = sum(len(v) for v in v_list)
-            v_list.append(verts_three)
-            f_list.append(faces + v_off)
-            raw_tris += len(faces)
-
-        final_tris = 0
-        for idx, ((parent_node, _ckey), (v_list, f_list, rgba, metal, rough, emissive)) in enumerate(sorted(buckets.items())):
-            verts = np.vstack(v_list).astype(np.float32)
-            faces = np.vstack(f_list).astype(np.int32)
-            verts, faces = _simplify_cad_mesh(verts, faces, cell_m=0.0011)
-            if len(faces) == 0:
-                continue
-            final_tris += len(faces)
-            mat_kwargs: dict[str, Any] = {
-                "name": f"v3_mat_{idx}",
-                "baseColorFactor": [rgba[0], rgba[1], rgba[2], 1.0],
-                "metallicFactor": metal,
-                "roughnessFactor": rough,
-            }
-            if emissive:
-                mat_kwargs["emissiveFactor"] = emissive
-            mat = trimesh.visual.material.PBRMaterial(**mat_kwargs)
-            mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-            mesh.visual = trimesh.visual.TextureVisuals(material=mat)
-            gname = f"geom_{parent_node}_{idx}"
-            scene.add_geometry(mesh, node_name=gname, geom_name=gname, parent_node_name=parent_node)
-
-        # Add dedicated V3_FaceDisplay textured quad cleanly framed inside the Display Bezel aperture!
-        # Display Bezel inner aperture: x=194.7..196.4 mm, y in [-26.3, +26.3] (52.6 mm), z in [119.5, 147.9] (28.4 mm).
-        # Aspect ratio 52.0 x 27.8 mm (1.871) matches the 320x170 (1.882) live Ainekio face canvas with zero clipping!
-        x_front = 195.0
-        hw_y = 26.0
-        z_mid = 133.7 - SH_Z_ROBOT_MM  # -6.3 mm (vertical center of bezel aperture 119.5..147.9)
-        hh_z = 13.9
-        # Viewer facing robot (+Z_three -> -Z_three): -Y_robot (-X_three) is viewer-left (u=0),
-        # +Y_robot (+X_three) is viewer-right (u=1).
-        # Note: trimesh flips v -> 1 - v on GLB export, so passing v=1 at top and v=0 at bottom
-        # produces raw glTF TEXCOORD_0 v=0 at top and v=1 at bottom (right-side up with flipY=false)!
-        corners_body = np.array(
-            [
-                [x_front, -hw_y, z_mid + hh_z],  # top-left (glTF u=0, v=0)
-                [x_front, +hw_y, z_mid + hh_z],  # top-right (glTF u=1, v=0)
-                [x_front, +hw_y, z_mid - hh_z],  # bot-right (glTF u=1, v=1)
-                [x_front, -hw_y, z_mid - hh_z],  # bot-left (glTF u=0, v=1)
-            ],
-            dtype=np.float64,
+        subprocess.run(
+            [str(GLTF_TRANSFORM), "webp", str(raw_glb), str(webp_glb)],
+            check=True,
         )
-        corners_three = _mj_mm_to_three_m(corners_body)
-        face_tris = np.array([[0, 3, 2], [0, 2, 1]], dtype=np.int32)
-        uvs = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)
-        face_mat = trimesh.visual.material.PBRMaterial(
-            name="V3_FaceDisplay_Mat",
-            baseColorFactor=[0.04, 0.06, 0.10, 1.0],
-            metallicFactor=0.0,
-            roughnessFactor=0.22,
-        )
-        face_mesh = trimesh.Trimesh(vertices=corners_three, faces=face_tris, process=False)
-        face_mesh.visual = trimesh.visual.TextureVisuals(uv=uvs, material=face_mat)
-        scene.add_geometry(
-            face_mesh,
-            node_name="V3_FaceDisplay",
-            geom_name="V3_FaceDisplay",
-            parent_node_name="V3_RobotRoot",
-        )
-
         out_glb.parent.mkdir(parents=True, exist_ok=True)
-        glb_bytes = scene.export(file_type="glb")
-        out_glb.write_bytes(glb_bytes)
-        print(
-            f"Exported {out_glb} ({len(glb_bytes) / (1024 * 1024):.2f} MB, "
-            f"{len(meta)} CAD parts -> {len(buckets)} merged batches, {raw_tris:,} -> {final_tris:,} tris)"
+        subprocess.run(
+            [str(GLTF_TRANSFORM), "meshopt", str(webp_glb), str(out_glb)],
+            check=True,
         )
+        final_mb = out_glb.stat().st_size / (1024 * 1024)
+        print(f"Exported Meshopt-compressed {out_glb} ({final_mb:.2f} MB)")
+
+
+def _load_v3_ml_deps():
+    if str(AINEKIO_ROOT) not in sys.path:
+        sys.path.insert(0, str(AINEKIO_ROOT))
+    if str(AINEKIO_ROOT / "Master") not in sys.path:
+        sys.path.insert(0, str(AINEKIO_ROOT / "Master"))
+    import mujoco
+    import numpy as np
+    import onnx
+    from onnx import numpy_helper
+    import onnxruntime as ort
+    from gateway.neural_gait.v3_environment import (
+        V3_JOINTS,
+        V3_LEGS,
+        V3_SERVO_EFFORT_NM,
+        V3_SERVO_NO_LOAD_RAD_S,
+        build_v3_xml,
+    )
+    from experiments.freestyle.neural_pose.v3_contract import (
+        SLICE_GOAL,
+        V3_CANONICAL_POSTURES_DEG,
+        V3_CANONICAL_SUPPORT,
+        V3_JOINT_HALF_DEG,
+        V3_JOINT_HI_DEG,
+        V3_JOINT_LO_DEG,
+        V3_JOINT_MID_DEG,
+        V3_POSE_FEATURES,
+        V3_POSE_SAMPLES,
+        V3_POSE_SCHEMA,
+    )
+    globals().update(locals())
 
 
 def export_v3_mujoco_and_config(sim_dir: Path, geo: dict[str, Any]) -> None:
+    _load_v3_ml_deps()
     xml = build_v3_xml(geo, floor=True)
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)
@@ -1132,9 +1186,20 @@ def export_v3_pose_policy(policies_dir: Path) -> None:
 
 
 def main() -> None:
-    geo = load_v3_geometry()
-    if "--policies-only" not in sys.argv:
-        export_v3_glb(SIM_ROOT / "public/assets/robots/ainekio-v3.glb", geo)
+    parser = argparse.ArgumentParser(description="Export Ainekio V3 static-web simulator assets")
+    parser.add_argument("--blend-file", type=Path, default=BLEND_FILE, help="Path to source .blend file")
+    parser.add_argument("--glb-only", action="store_true", help="Export only public/assets/robots/ainekio-v3.glb")
+    parser.add_argument("--policies-only", action="store_true", help="Export only neural gait & pose policies")
+    args = parser.parse_args()
+
+    geo = json.loads(V3_GEOMETRY_JSON.read_text(encoding="utf-8"))
+    if args.glb_only:
+        export_v3_glb(SIM_ROOT / "public/assets/robots/ainekio-v3.glb", geo, blend_file=args.blend_file)
+        return
+
+    _load_v3_ml_deps()
+    if not args.policies_only:
+        export_v3_glb(SIM_ROOT / "public/assets/robots/ainekio-v3.glb", geo, blend_file=args.blend_file)
         export_v3_mujoco_and_config(SIM_ROOT / "public/sim", geo)
     policies_dir = SIM_ROOT / "public/sim/policies"
     policies_dir.mkdir(parents=True, exist_ok=True)
