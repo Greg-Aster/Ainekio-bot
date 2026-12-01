@@ -71,6 +71,7 @@ import {
 	DEFAULT_MUSIC_VOLUME,
 	DEFAULT_SFX_VOLUME,
 	WORLD_SFX_CATALOG,
+	WorldAudioEngine,
 } from "../src/viewport/worldAudio";
 
 const APP_ROOT = path.resolve(import.meta.dirname, "..");
@@ -1258,6 +1259,29 @@ function testSimulatorHudWorkspaceContracts(): void {
 	assert.ok(DEFAULT_MUSIC_VOLUME <= 0.25);
 	assert.equal(DEFAULT_AMBIENCE_VOLUME, 0.45);
 	assert.equal(DEFAULT_SFX_VOLUME, 0.8);
+	// UI click/back/select sounds must stay subtle & short (never 1.36s loud portal swooshes)
+	for (const uiSfx of ["select", "soft", "open", "back", "sweep"] as const) {
+		const def = WORLD_SFX_CATALOG[uiSfx];
+		assert.ok(def.volume <= 0.22, `UI SFX ${uiSfx} too loud (${def.volume})`);
+		assert.ok(
+			def.maxDurationS && def.maxDurationS <= 0.26,
+			`UI SFX ${uiSfx} missing short maxDurationS`,
+		);
+		assert.notEqual(
+			def.src,
+			"/audio/sfx/interface-back.mp3",
+			`UI SFX ${uiSfx} must not use 1.36s loud interface-back.mp3`,
+		);
+	}
+	const audioEngine = new WorldAudioEngine();
+	audioEngine.unlock();
+	assert.equal(
+		audioEngine.getState().unlocked,
+		true,
+		"unlock() must mark audio unlocked immediately inside user gesture",
+	);
+	audioEngine.dispose();
+
 	for (const lvl of SIMULATOR_LEVELS) {
 		assert.ok(
 			lvl.audio?.ambientProfile,

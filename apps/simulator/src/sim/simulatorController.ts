@@ -749,7 +749,7 @@ export class AinekioSimulatorController {
 
 	setCameraMode(mode: SimulatorCameraMode): void {
 		if (this.#cameraMode !== mode) {
-			this.#worldAudio.playSfx("sweep");
+			this.#worldAudio.playSfx("soft");
 		}
 		this.#cameraMode = mode;
 		this.#viewport.setCameraMode(mode);
@@ -954,8 +954,6 @@ export class AinekioSimulatorController {
 		this.#clearActiveWalk();
 		if (detach) {
 			this.#worldAudio.playSystemSfx("estop");
-		} else {
-			this.#worldAudio.playSfx("back");
 		}
 		this.#postWorker({ type: "neural-stop", detach });
 		this.#lastCommandLog = detach ? "EMERGENCY DETACH" : "Stop motion";
@@ -1646,27 +1644,33 @@ export class AinekioSimulatorController {
 					this.#worldAudio.playSystemSfx("achievement");
 				}
 				this.#viewport.syncInteractiveVisuals(nextInteractions);
-				let hasJointMotion = false;
+				let jointDeltaSum = 0;
 				if (prevJoints && prevJoints.length === msg.state.jointsDeg.length) {
 					for (let j = 0; j < msg.state.jointsDeg.length; j += 1) {
-						if (
-							Math.abs((msg.state.jointsDeg[j] ?? 0) - (prevJoints[j] ?? 0)) >
-							1.2
-						) {
-							hasJointMotion = true;
-							break;
-						}
+						jointDeltaSum += Math.abs(
+							(msg.state.jointsDeg[j] ?? 0) - (prevJoints[j] ?? 0),
+						);
 					}
 				}
+				const meanJointDeltaDeg =
+					msg.state.jointsDeg.length > 0
+						? jointDeltaSum / msg.state.jointsDeg.length
+						: 0;
+				const activelyWalking =
+					msg.state.neural.activeRole === "gait" ||
+					msg.state.neural.activeRole === "native" ||
+					this.#activeWalkSeq !== null;
 				const isMoving =
+					activelyWalking ||
 					msg.state.neural.activeRole !== "idle" ||
-					this.#activeWalkSeq !== null ||
-					hasJointMotion;
+					meanJointDeltaDeg > 0.45;
 				this.#worldAudio.updateRobotTelemetry(
 					msg.state.rootPosMj,
 					msg.state.footContacts,
 					isMoving,
 					this.#robotModel,
+					activelyWalking,
+					meanJointDeltaDeg,
 				);
 				this.#publishMultiplayerPose(false);
 				const now = performance.now();

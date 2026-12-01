@@ -28,6 +28,7 @@ type SfxDef = {
 	readonly rate?: number;
 	readonly rateJitter?: number;
 	readonly cooldownMs?: number;
+	readonly maxDurationS?: number;
 };
 
 export type SystemSfxId =
@@ -44,58 +45,65 @@ export type SystemSfxId =
 
 export const WORLD_SFX_CATALOG: Record<WorldSfxId, SfxDef> = {
 	select: {
-		src: "/audio/sfx/select-click.mp3",
-		volume: 0.44,
+		src: "/audio/sfx/interface-click-tone.mp3",
+		volume: 0.2,
+		rate: 1.06,
 		rateJitter: 0.03,
 		cooldownMs: 55,
+		maxDurationS: 0.14,
 	},
 	soft: {
 		src: "/audio/sfx/interface-click-tone.mp3",
-		volume: 0.28,
+		volume: 0.14,
 		rateJitter: 0.03,
 		cooldownMs: 55,
+		maxDurationS: 0.12,
 	},
 	open: {
 		src: "/audio/sfx/interface-open.mp3",
-		volume: 0.42,
+		volume: 0.18,
 		rateJitter: 0.03,
-		cooldownMs: 100,
+		cooldownMs: 110,
+		maxDurationS: 0.24,
 	},
 	back: {
-		src: "/audio/sfx/interface-back.mp3",
-		volume: 0.34,
+		src: "/audio/sfx/interface-click-tone.mp3",
+		volume: 0.15,
+		rate: 0.88,
 		rateJitter: 0.03,
 		cooldownMs: 90,
+		maxDurationS: 0.14,
 	},
 	sweep: {
 		src: "/audio/sfx/interface-sweep.mp3",
-		volume: 0.28,
-		rate: 0.96,
+		volume: 0.16,
+		rate: 1.05,
 		rateJitter: 0.04,
-		cooldownMs: 90,
+		cooldownMs: 100,
+		maxDurationS: 0.22,
 	},
 	"portal-activate": {
 		src: "/audio/sfx/portal-activate.mp3",
-		volume: 0.42,
+		volume: 0.26,
 		rateJitter: 0.02,
 		cooldownMs: 380,
 	},
 	"portal-awaken": {
 		src: "/audio/sfx/portal-awaken.mp3",
-		volume: 0.36,
+		volume: 0.24,
 		rateJitter: 0.02,
 		cooldownMs: 420,
 	},
 	"portal-impact": {
 		src: "/audio/sfx/portal-impact.mp3",
-		volume: 0.48,
-		rate: 0.85,
+		volume: 0.3,
+		rate: 0.88,
 		rateJitter: 0.05,
 		cooldownMs: 180,
 	},
 	"portal-reveal": {
 		src: "/audio/sfx/portal-reveal.mp3",
-		volume: 0.36,
+		volume: 0.24,
 		rateJitter: 0.03,
 		cooldownMs: 200,
 	},
@@ -170,8 +178,10 @@ export class WorldAudioEngine {
 	];
 	#lastFootTapMs: [number, number, number, number] = [0, 0, 0, 0];
 	#lastAnyFootstepMs = 0;
-	#strideAccumMeters = 0;
+	#lastFrameBurstMs = 0;
+	#stridePhase = 0;
 	#strideToggleIdx = 0;
+	#wasActivelyWalking = false;
 	#stepNoiseBuffer: AudioBuffer | undefined;
 	#disposed = false;
 
@@ -211,6 +221,8 @@ export class WorldAudioEngine {
 		if (this.#disposed || !this.#enabled) {
 			return;
 		}
+		const wasUnlocked = this.#unlocked;
+		this.#unlocked = true;
 		const ctx = this.#ensureContext();
 		if (ctx) {
 			if (ctx.state === "running") {
@@ -230,6 +242,9 @@ export class WorldAudioEngine {
 		// the user gesture stack frame so Firefox/Safari/Chrome permit playback.
 		this.#recomputeMusicTargets(true);
 		this.#syncAmbienceRig();
+		if (!wasUnlocked) {
+			this.#notify();
+		}
 	}
 
 	setEnabled(enabled: boolean): void {
@@ -316,7 +331,8 @@ export class WorldAudioEngine {
 		this.#activeLevelAudio = audio;
 		this.#activeTrackLabel = audio?.label ?? "";
 		this.#prevFootContacts = [false, false, false, false];
-		this.#strideAccumMeters = 0;
+		this.#stridePhase = 0;
+		this.#wasActivelyWalking = false;
 		this.#recomputeMusicTargets(false);
 		this.#syncAmbienceRig();
 		this.#notify();
@@ -327,6 +343,8 @@ export class WorldAudioEngine {
 		footContacts: readonly [boolean, boolean, boolean, boolean],
 		isMoving: boolean,
 		robotModel: RobotModelId = "v2",
+		activelyWalking = false,
+		meanJointDeltaDeg = 0,
 	): void {
 		if (this.#disposed) {
 			return;
@@ -344,6 +362,7 @@ export class WorldAudioEngine {
 			tz - this.#lastRobotPosThree[2],
 		);
 		const planarSpeedMps = planarStepMeters / dtS;
+		const jointSpeedDegS = Math.max(0, meanJointDeltaDeg) / dtS;
 		this.#lastRobotPosThree = [tx, ty, tz];
 
 		if (
@@ -354,7 +373,13 @@ export class WorldAudioEngine {
 			this.#recomputeMusicTargets(false);
 		}
 
-		const activelyStepping = isMoving || planarSpeedMps > 0.03;
+		const activelyStepping =
+			activelyWalking ||
+			planarSpeedMps > 0.032 ||
+			(isMoving && jointSpeedDegS > 18);
+		const walkJustStarted = activelyWalking && !this.#wasActivelyWalking;
+		this.#wasActivelyWalking = activelyWalking;
+
 		if (
 			this.#enabled &&
 			this.#unlocked &&
@@ -362,42 +387,84 @@ export class WorldAudioEngine {
 			this.#sfxVolume > 0.02 &&
 			activelyStepping
 		) {
-			const speedNorm = Math.max(0.45, Math.min(1.25, planarSpeedMps / 0.16));
-			let triggeredRisingEdge = false;
+			const motionNorm = Math.max(
+				planarSpeedMps / 0.15,
+				jointSpeedDegS / 115,
+				activelyWalking ? 0.85 : 0.72,
+			);
+			const speedNorm = Math.max(0.75, Math.min(1.2, motionNorm));
+
+			const canStartNewBurst = now - this.#lastFrameBurstMs >= 65;
+			let sameFrameTapCount = 0;
 			for (let i = 0; i < 4; i += 1) {
 				const contact = Boolean(footContacts[i]);
 				const prev = this.#prevFootContacts[i];
 				const lastTap = this.#lastFootTapMs[i] ?? 0;
-				if (contact && !prev && now - lastTap >= 75) {
+				if (
+					canStartNewBurst &&
+					sameFrameTapCount < 2 &&
+					contact &&
+					!prev &&
+					now - lastTap >= 145
+				) {
 					this.#lastFootTapMs[i] = now;
 					this.#lastAnyFootstepMs = now;
-					this.#strideAccumMeters = 0;
-					triggeredRisingEdge = true;
-					this.#playFootstepTap(i, robotModel, speedNorm);
+					this.#stridePhase = 0;
+					const offsetS = sameFrameTapCount * 0.028;
+					sameFrameTapCount += 1;
+					this.#playFootstepTap(i, robotModel, speedNorm, offsetS);
 				}
 				this.#prevFootContacts[i] = contact;
 			}
+			if (sameFrameTapCount > 0) {
+				this.#lastFrameBurstMs = now;
+			}
 
-			// Distance-paced fallback for low-clearance shuffles where feet skim
-			// across terrain without breaking MuJoCo contact for a full frame.
-			if (!triggeredRisingEdge && planarSpeedMps > 0.038) {
-				this.#strideAccumMeters += planarStepMeters;
-				const strideThreshold =
-					robotModel === "v3" ? 0.055 : robotModel === "v1" ? 0.032 : 0.038;
+			// Immediate first-stride lift cue when initiating locomotion from rest so
+			// even brief taps on an arrow key produce responsive footstep feedback.
+			if (
+				walkJustStarted &&
+				sameFrameTapCount === 0 &&
+				now - this.#lastAnyFootstepMs >= 150
+			) {
+				const footIdx = this.#strideToggleIdx % 4;
+				this.#strideToggleIdx += 1;
+				this.#lastFootTapMs[footIdx] = now;
+				this.#lastAnyFootstepMs = now;
+				this.#lastFrameBurstMs = now;
+				this.#stridePhase = 0;
+				this.#playFootstepTap(footIdx, robotModel, speedNorm * 0.88, 0.035);
+			} else if (
+				sameFrameTapCount === 0 &&
+				(activelyWalking || planarSpeedMps > 0.035)
+			) {
+				// Stride- & joint-cadence fallback for low-clearance native walks,
+				// crab strafing, or turning in place where feet skim terrain without
+				// breaking MuJoCo contact across a full 10-substep window.
+				const strideMeters =
+					robotModel === "v3" ? 0.06 : robotModel === "v1" ? 0.034 : 0.04;
+				const jointCycleDeg = 16;
+				this.#stridePhase +=
+					planarStepMeters / strideMeters +
+					(activelyWalking
+						? Math.max(0, meanJointDeltaDeg) / jointCycleDeg
+						: 0);
+				const minCadenceMs = robotModel === "v3" ? 245 : 205;
 				if (
-					this.#strideAccumMeters >= strideThreshold &&
-					now - this.#lastAnyFootstepMs >= 165
+					this.#stridePhase >= 1.0 &&
+					now - this.#lastAnyFootstepMs >= minCadenceMs
 				) {
-					this.#strideAccumMeters = 0;
+					this.#stridePhase = 0;
 					this.#lastAnyFootstepMs = now;
+					this.#lastFrameBurstMs = now;
 					const footIdx = this.#strideToggleIdx % 4;
 					this.#strideToggleIdx += 1;
 					this.#lastFootTapMs[footIdx] = now;
-					this.#playFootstepTap(footIdx, robotModel, speedNorm * 0.85);
+					this.#playFootstepTap(footIdx, robotModel, speedNorm * 0.92, 0);
 				}
 			}
 		} else {
-			this.#strideAccumMeters = 0;
+			this.#stridePhase = 0;
 			for (let i = 0; i < 4; i += 1) {
 				this.#prevFootContacts[i] = Boolean(footContacts[i]);
 			}
@@ -457,6 +524,8 @@ export class WorldAudioEngine {
 		if (!ctx || !this.#sfxMasterGain) {
 			return;
 		}
+		const resolvedSrc = versionedAssetUrl(def.src);
+		const cached = this.#sfxBufferCache.get(resolvedSrc);
 		if (ctx.state === "suspended") {
 			void ctx
 				.resume()
@@ -468,12 +537,11 @@ export class WorldAudioEngine {
 				.catch(() => {});
 		} else {
 			this.#markContextRunning();
-			// Crisp zero-latency tactile synth transient layered under decoded buffer
-			this.#playTactileUiTransient(ctx, id);
+			if (!cached) {
+				this.#playTactileUiTransient(ctx, id);
+			}
 		}
 
-		const resolvedSrc = versionedAssetUrl(def.src);
-		const cached = this.#sfxBufferCache.get(resolvedSrc);
 		if (cached && ctx.state === "running") {
 			this.#triggerBuffer(ctx, cached, def);
 			return;
@@ -866,17 +934,27 @@ export class WorldAudioEngine {
 		bp.connect(g);
 		g.connect(destination);
 		src.start(now);
+		src.stop(now + 0.032);
 	}
 
 	#ensureStepNoiseBuffer(ctx: AudioContext): AudioBuffer {
 		if (this.#stepNoiseBuffer) {
 			return this.#stepNoiseBuffer;
 		}
-		const len = Math.max(1, Math.floor(ctx.sampleRate * 0.065));
+		// Full-energy broadband transient burst (no pre-baked exponential decay so
+		// filter + GainNode envelopes retain full acoustic punch above 250 Hz).
+		const len = Math.max(1, Math.floor(ctx.sampleRate * 0.1));
 		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
 		const data = buf.getChannelData(0);
+		const fadeIn = Math.max(1, Math.floor(ctx.sampleRate * 0.001));
+		const fadeOut = Math.max(1, Math.floor(ctx.sampleRate * 0.01));
 		for (let i = 0; i < len; i += 1) {
-			const env = Math.exp((-i / len) * 5.2);
+			let env = 1;
+			if (i < fadeIn) {
+				env = i / fadeIn;
+			} else if (i > len - fadeOut) {
+				env = (len - i) / fadeOut;
+			}
 			data[i] = (Math.random() * 2 - 1) * env;
 		}
 		this.#stepNoiseBuffer = buf;
@@ -887,100 +965,152 @@ export class WorldAudioEngine {
 		footIndex: number,
 		robotModel: RobotModelId,
 		speedNorm: number,
+		startOffsetS = 0,
 	): void {
 		const ctx = this.#ensureContext();
-		if (!ctx || !this.#sfxMasterGain || ctx.state !== "running") {
+		if (!ctx || !this.#sfxMasterGain) {
 			return;
 		}
-		const surface = this.#activeLevelAudio?.surfaceAcoustic ?? "metal";
-		const now = ctx.currentTime;
-		const velScale = Math.max(0.6, Math.min(1.15, speedNorm));
+		let t0 = ctx.currentTime + Math.max(0, startOffsetS);
+		if (ctx.state === "suspended") {
+			if (!this.#enabled || !this.#unlocked) {
+				return;
+			}
+			void ctx
+				.resume()
+				.then(() => {
+					if (!this.#disposed && ctx.state === "running") {
+						this.#markContextRunning();
+					}
+				})
+				.catch(() => {});
+			t0 += 0.015;
+		} else if (ctx.state !== "running") {
+			return;
+		}
 
-		// Optional stereo placement by left/right foot
+		const surface = this.#activeLevelAudio?.surfaceAcoustic ?? "metal";
+		const velScale = Math.max(0.75, Math.min(1.2, speedNorm));
+
+		// Subtle left/right stereo placement per leg
 		const outNode: AudioNode = (() => {
 			if (typeof ctx.createStereoPanner === "function") {
 				const panner = ctx.createStereoPanner();
 				// RL(0)=left, RR(1)=right, FL(2)=left, FR(3)=right
-				panner.pan.value = footIndex % 2 === 0 ? -0.18 : 0.18;
+				panner.pan.value = footIndex % 2 === 0 ? -0.22 : 0.22;
 				panner.connect(this.#sfxMasterGain);
 				return panner;
 			}
 			return this.#sfxMasterGain;
 		})();
 
-		const jitter = 0.94 + Math.random() * 0.12;
+		const jitter = 0.93 + Math.random() * 0.14;
 		const modelPitch =
-			robotModel === "v3" ? 0.72 : robotModel === "v1" ? 1.22 : 1.0;
+			robotModel === "v3" ? 0.76 : robotModel === "v1" ? 1.18 : 1.0;
 		const modelWeight =
-			robotModel === "v3" ? 1.22 : robotModel === "v1" ? 0.82 : 1.0;
+			robotModel === "v3" ? 1.18 : robotModel === "v1" ? 0.88 : 1.0;
 
-		// 1. Low-end physical sole/chassis thump (audible on all laptop & desktop speakers)
-		const thumpOsc = ctx.createOscillator();
-		const thumpGain = ctx.createGain();
-		thumpOsc.type = "triangle";
-		const startHz = 185 * modelPitch * jitter;
-		const endHz = 58 * modelPitch;
-		thumpOsc.frequency.setValueAtTime(startHz, now);
-		thumpOsc.frequency.exponentialRampToValueAtTime(endHz, now + 0.048);
+		// 1a. Low chassis weight thud (78-210 Hz, natural 24ms resonator decay)
+		const thudOsc = ctx.createOscillator();
+		const thudGain = ctx.createGain();
+		thudOsc.type = "triangle";
+		thudOsc.frequency.setValueAtTime(210 * modelPitch * jitter, t0);
+		thudOsc.frequency.exponentialRampToValueAtTime(78 * modelPitch, t0 + 0.068);
 
-		const thumpPeak = clamp01(0.32 * modelWeight * velScale);
-		thumpGain.gain.setValueAtTime(0.0001, now);
-		thumpGain.gain.linearRampToValueAtTime(thumpPeak, now + 0.003);
-		thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.056);
-		thumpOsc.connect(thumpGain);
-		thumpGain.connect(outNode);
-		thumpOsc.start(now);
-		thumpOsc.stop(now + 0.06);
+		const thudPeak = clamp01(0.42 * modelWeight * velScale);
+		thudGain.gain.setValueAtTime(0.0001, t0);
+		thudGain.gain.linearRampToValueAtTime(thudPeak, t0 + 0.0025);
+		thudGain.gain.setTargetAtTime(0.0001, t0 + 0.0025, 0.024);
+		thudOsc.connect(thudGain);
+		thudGain.connect(outNode);
+		thudOsc.start(t0);
+		thudOsc.stop(t0 + 0.095);
 
-		// 2. Surface texture transient (metal deck clack / stone tap / rubble crunch / meadow brush)
+		// 1b. Polymer sole / deck mid-body knock (170-520 Hz) — clearly audible on
+		// laptop, monitor, and phone speakers that roll off below 150 Hz.
+		const knockOsc = ctx.createOscillator();
+		const knockGain = ctx.createGain();
+		knockOsc.type = "sine";
+		const knockTop =
+			(surface === "meadow" ? 340 : surface === "stone" ? 520 : 475) *
+			modelPitch *
+			jitter;
+		knockOsc.frequency.setValueAtTime(knockTop, t0);
+		knockOsc.frequency.exponentialRampToValueAtTime(
+			170 * modelPitch,
+			t0 + 0.042,
+		);
+
+		const knockPeak = clamp01(
+			(surface === "meadow" ? 0.3 : 0.44) * modelWeight * velScale,
+		);
+		knockGain.gain.setValueAtTime(0.0001, t0);
+		knockGain.gain.linearRampToValueAtTime(knockPeak, t0 + 0.002);
+		knockGain.gain.setTargetAtTime(0.0001, t0 + 0.002, 0.016);
+		knockOsc.connect(knockGain);
+		knockGain.connect(outNode);
+		knockOsc.start(t0);
+		knockOsc.stop(t0 + 0.075);
+
+		// 2. Surface contact transient (metal deck clack / stone tap / rubble crunch / meadow brush)
 		const noiseSrc = ctx.createBufferSource();
 		noiseSrc.buffer = this.#ensureStepNoiseBuffer(ctx);
 		noiseSrc.playbackRate.value = modelPitch * jitter;
 
 		const filter = ctx.createBiquadFilter();
-		filter.type = "bandpass";
-		let texPeak = 0.28 * velScale;
+		let texPeak = 0.65 * velScale;
+		let texTau = 0.018;
 		if (surface === "meadow") {
-			filter.frequency.value = 520 * jitter;
-			filter.Q.value = 1.2;
-			texPeak = 0.22 * velScale;
+			filter.type = "lowpass";
+			filter.frequency.value = 880 * jitter;
+			filter.Q.value = 0.85;
+			texPeak = 0.38 * velScale;
+			texTau = 0.022;
 		} else if (surface === "stone") {
-			filter.frequency.value = 1080 * jitter;
-			filter.Q.value = 1.9;
-			texPeak = 0.3 * velScale;
+			filter.type = "bandpass";
+			filter.frequency.value = 1050 * jitter;
+			filter.Q.value = 1.05;
+			texPeak = 0.64 * velScale;
+			texTau = 0.016;
 		} else if (surface === "rubble") {
-			filter.frequency.value = 840 * jitter;
-			filter.Q.value = 1.4;
-			texPeak = 0.34 * velScale;
+			filter.type = "bandpass";
+			filter.frequency.value = 1320 * jitter;
+			filter.Q.value = 0.9;
+			texPeak = 0.68 * velScale;
+			texTau = 0.024;
 		} else {
 			// metal lab deck
-			filter.frequency.value = 1480 * jitter;
-			filter.Q.value = 2.4;
-			texPeak = 0.3 * velScale;
+			filter.type = "bandpass";
+			filter.frequency.value = 1260 * jitter;
+			filter.Q.value = 1.1;
+			texPeak = 0.62 * velScale;
+			texTau = 0.017;
 		}
 
 		const texGain = ctx.createGain();
-		texGain.gain.setValueAtTime(clamp01(texPeak), now);
-		texGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+		texGain.gain.setValueAtTime(0.0001, t0);
+		texGain.gain.linearRampToValueAtTime(clamp01(texPeak), t0 + 0.002);
+		texGain.gain.setTargetAtTime(0.0001, t0 + 0.002, texTau);
 		noiseSrc.connect(filter);
 		filter.connect(texGain);
 		texGain.connect(outNode);
-		noiseSrc.start(now);
+		noiseSrc.start(t0);
+		noiseSrc.stop(t0 + 0.085);
 
-		// 3. Subtle servo gear micro-chirp for authentic quadruped character
+		// 3. Subtle damped linkage / servo articulation cue
 		const servoOsc = ctx.createOscillator();
 		const servoGain = ctx.createGain();
-		servoOsc.type = "sine";
-		const servoBase = (footIndex < 2 ? 590 : 640) * modelPitch * jitter;
-		servoOsc.frequency.setValueAtTime(servoBase, now);
-		servoOsc.frequency.linearRampToValueAtTime(servoBase * 1.12, now + 0.028);
-		servoGain.gain.setValueAtTime(0.0001, now);
-		servoGain.gain.linearRampToValueAtTime(0.036 * velScale, now + 0.004);
-		servoGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+		servoOsc.type = "triangle";
+		const servoBase = (footIndex < 2 ? 320 : 355) * modelPitch * jitter;
+		servoOsc.frequency.setValueAtTime(servoBase, t0);
+		servoOsc.frequency.linearRampToValueAtTime(servoBase * 1.14, t0 + 0.032);
+		servoGain.gain.setValueAtTime(0.0001, t0);
+		servoGain.gain.linearRampToValueAtTime(0.055 * velScale, t0 + 0.004);
+		servoGain.gain.setTargetAtTime(0.0001, t0 + 0.004, 0.011);
 		servoOsc.connect(servoGain);
 		servoGain.connect(outNode);
-		servoOsc.start(now);
-		servoOsc.stop(now + 0.036);
+		servoOsc.start(t0);
+		servoOsc.stop(t0 + 0.048);
 	}
 
 	#synthesizeSystemSfx(ctx: AudioContext, id: SystemSfxId): void {
@@ -1045,13 +1175,14 @@ export class WorldAudioEngine {
 				hp.type = "highpass";
 				hp.frequency.value = 1800;
 				const g = ctx.createGain();
-				g.gain.setValueAtTime(0.32, now);
-				g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+				g.gain.setValueAtTime(0.26, now);
+				g.gain.exponentialRampToValueAtTime(0.0001, now + 0.042);
 				noise.connect(hp);
 				hp.connect(g);
 				g.connect(dest);
 				noise.start(now);
-				tone("triangle", 1400, 920, 0.045, 0.05, 0.2);
+				noise.stop(now + 0.048);
+				tone("triangle", 1400, 920, 0.045, 0.05, 0.18);
 				break;
 			}
 			case "link-up":
@@ -1064,8 +1195,9 @@ export class WorldAudioEngine {
 				tone("sine", 523.25, 392.0, 0.075, 0.18, 0.26);
 				break;
 			case "estop":
-				tone("sawtooth", 340, 140, 0, 0.18, 0.28);
-				tone("triangle", 220, 110, 0.06, 0.2, 0.26);
+				// Clean, damped mechanical power-down thump (no harsh sawtooth buzz)
+				tone("triangle", 260, 95, 0, 0.14, 0.2);
+				tone("sine", 180, 72, 0.04, 0.14, 0.18);
 				break;
 			case "achievement":
 				tone("sine", 523.25, 523.25, 0, 0.12, 0.28);
@@ -1074,8 +1206,8 @@ export class WorldAudioEngine {
 				tone("sine", 1046.5, 1046.5, 0.24, 0.32, 0.36);
 				break;
 			case "short-circuit":
-				tone("sawtooth", 920, 140, 0, 0.24, 0.32);
-				tone("square", 620, 95, 0.05, 0.26, 0.22);
+				tone("sawtooth", 760, 140, 0, 0.2, 0.24);
+				tone("triangle", 480, 95, 0.05, 0.22, 0.18);
 				this.#playFireCracklePop(ctx, dest);
 				break;
 		}
@@ -1090,30 +1222,30 @@ export class WorldAudioEngine {
 		const osc = ctx.createOscillator();
 		const g = ctx.createGain();
 		osc.type = "sine";
-		let f0 = 680;
-		let f1 = 820;
-		let dur = 0.038;
-		let peak = 0.11;
+		let f0 = 640;
+		let f1 = 760;
+		let dur = 0.032;
+		let peak = 0.07;
 		if (id === "open" || id === "portal-reveal") {
-			f0 = 540;
-			f1 = 880;
-			dur = 0.065;
-			peak = 0.14;
+			f0 = 520;
+			f1 = 780;
+			dur = 0.05;
+			peak = 0.09;
 		} else if (id === "back") {
-			f0 = 720;
-			f1 = 460;
-			dur = 0.055;
-			peak = 0.13;
+			f0 = 620;
+			f1 = 480;
+			dur = 0.04;
+			peak = 0.07;
 		} else if (id === "sweep") {
 			f0 = 480;
-			f1 = 740;
-			dur = 0.05;
-			peak = 0.1;
+			f1 = 680;
+			dur = 0.04;
+			peak = 0.06;
 		} else if (id === "portal-impact") {
 			f0 = 190;
 			f1 = 62;
-			dur = 0.09;
-			peak = 0.24;
+			dur = 0.085;
+			peak = 0.2;
 		}
 		osc.frequency.setValueAtTime(f0, now);
 		osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
@@ -1155,19 +1287,32 @@ export class WorldAudioEngine {
 		if (!this.#sfxMasterGain) {
 			return;
 		}
+		const now = ctx.currentTime;
 		const source = ctx.createBufferSource();
 		source.buffer = buffer;
 		const baseRate = def.rate ?? 1;
 		const jitter = def.rateJitter
 			? (Math.random() * 2 - 1) * def.rateJitter
 			: 0;
-		source.playbackRate.value = Math.max(0.5, Math.min(2, baseRate + jitter));
+		const rate = Math.max(0.5, Math.min(2, baseRate + jitter));
+		source.playbackRate.value = rate;
 
 		const gain = ctx.createGain();
-		gain.gain.value = clamp01(def.volume);
+		const peak = clamp01(def.volume);
+		gain.gain.setValueAtTime(peak, now);
+		if (def.maxDurationS && def.maxDurationS > 0.03) {
+			const fadeStart = Math.max(0.015, def.maxDurationS * 0.55);
+			gain.gain.setValueAtTime(peak, now + fadeStart);
+			gain.gain.exponentialRampToValueAtTime(0.0001, now + def.maxDurationS);
+			source.connect(gain);
+			gain.connect(this.#sfxMasterGain);
+			source.start(now);
+			source.stop(now + def.maxDurationS + 0.01);
+			return;
+		}
 		source.connect(gain);
 		gain.connect(this.#sfxMasterGain);
-		source.start();
+		source.start(now);
 	}
 
 	#ensureMusicChannel(src: string, label: string): MusicChannel {
@@ -1281,7 +1426,12 @@ export class WorldAudioEngine {
 	}
 
 	#ensureFadeLoop(): void {
-		if (this.#fadeTimer !== undefined || this.#disposed) {
+		if (
+			this.#fadeTimer !== undefined ||
+			this.#disposed ||
+			typeof window === "undefined" ||
+			this.#channels.size === 0
+		) {
 			return;
 		}
 		this.#fadeTimer = window.setInterval(() => {
