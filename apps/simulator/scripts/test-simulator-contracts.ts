@@ -318,6 +318,92 @@ function testDetachedLevelsAndAssets(): void {
 			`Asset exceeds 25 MB Cloudflare Pages limit: ${relPath} (${stat.size} bytes)`,
 		);
 	}
+
+	// Verify Meshopt compression, rig hierarchy nodes, and live face-display materials on all 3 robot GLBs
+	const robotGlbSpecs: ReadonlyArray<{
+		readonly relPath: string;
+		readonly requiredNodes: readonly string[];
+		readonly requiredMaterials: readonly string[];
+	}> = [
+		{
+			relPath: "public/assets/robots/ainekio-v1.glb",
+			requiredNodes: [
+				"V1_RobotRoot",
+				"V1_FaceDisplay",
+				"front_right_hip_node",
+				"front_right_knee_node",
+				"rear_right_hip_node",
+				"rear_right_knee_node",
+				"front_left_hip_node",
+				"front_left_knee_node",
+				"rear_left_hip_node",
+				"rear_left_knee_node",
+			],
+			requiredMaterials: ["V1_FaceDisplay_Mat"],
+		},
+		{
+			relPath: "public/assets/robots/ainekio-v2.glb",
+			requiredNodes: [
+				"RobotRoot",
+				"Int_Tex_RobotRoot_00",
+				"Ext_RobotRoot",
+				"FL_Shoulder",
+				"FL_Primary",
+				"FL_Input",
+				"FL_Rod",
+				"FL_Foot",
+				"FR_Shoulder",
+				"RL_Shoulder",
+				"RR_Shoulder",
+			],
+			requiredMaterials: ["Mat_Tex_000"],
+		},
+		{
+			relPath: "public/assets/robots/ainekio-v3.glb",
+			requiredNodes: [
+				"V3_RobotRoot",
+				"V3_FaceDisplay",
+				"V3_FL_Shoulder",
+				"V3_FL_Carrier",
+				"V3_FL_Crank",
+				"V3_FL_Knee",
+				"V3_FL_Rod",
+				"V3_FL_Ankle",
+				"V3_FR_Shoulder",
+				"V3_RL_Shoulder",
+				"V3_RR_Shoulder",
+			],
+			requiredMaterials: ["V3_FaceDisplay_Mat"],
+		},
+	];
+	for (const spec of robotGlbSpecs) {
+		const buf = fs.readFileSync(path.join(APP_ROOT, spec.relPath));
+		assert.equal(buf.toString("ascii", 0, 4), "glTF");
+		const jsonLen = buf.readUInt32LE(12);
+		const gltf = JSON.parse(buf.toString("utf8", 20, 20 + jsonLen)) as {
+			readonly extensionsUsed?: readonly string[];
+			readonly nodes?: ReadonlyArray<{ readonly name?: string }>;
+			readonly materials?: ReadonlyArray<{ readonly name?: string }>;
+		};
+		assert.ok(
+			gltf.extensionsUsed?.includes("EXT_meshopt_compression"),
+			`${spec.relPath} must be Meshopt-compressed`,
+		);
+		const nodeNames = new Set((gltf.nodes ?? []).map((n) => n.name ?? ""));
+		for (const reqNode of spec.requiredNodes) {
+			assert.ok(
+				nodeNames.has(reqNode),
+				`Missing rig node ${reqNode} in ${spec.relPath}`,
+			);
+		}
+		const matNames = new Set((gltf.materials ?? []).map((m) => m.name ?? ""));
+		for (const reqMat of spec.requiredMaterials) {
+			assert.ok(
+				matNames.has(reqMat),
+				`Missing face material ${reqMat} in ${spec.relPath}`,
+			);
+		}
+	}
 }
 
 function readFloat32File(relPath: string): Float32Array {
@@ -1218,6 +1304,89 @@ function testLevelInteractionsAndAchievements(): void {
 			?.unlocked,
 		true,
 	);
+
+	// 8. Burning Ruined City: Casualty bodies ("nothing to rescue" dark humor) & Living Survivors ("Calling for larger rescue drone" + Humans Rescued counter)
+	tracker.setContext("ruined_city", "v2");
+	assert.equal(tracker.snapshot().humansRescuedCount, 0);
+	assert.equal(tracker.snapshot().humansTotalCount, 5);
+
+	// Encounter casualty body on boulevard -> dark humor message, 0 rescued
+	tracker.step(makeTelemetry(1.75, 0.066, 3.85), 6000, cbs);
+	const afterBody = tracker.snapshot();
+	assert.equal(afterBody.humansRescuedCount, 0);
+	assert.ok(
+		afterBody.activeBanner?.message.toLowerCase().includes("nothing to rescue"),
+	);
+	assert.equal(
+		afterBody.achievements.find((a) => a.id === "ruins_grim_triage")?.unlocked,
+		true,
+	);
+
+	// Encounter living human survivors -> increments Humans Rescued & calls larger rescue drone
+	const survivorCoords: readonly [string, number, number, number][] = [
+		["overpass", -1.15, 0.066, 5.45],
+		["factory", 9.05, 0.066, 8.85],
+		["catwalk", -9.2, 0.35, 7.75],
+		["helipad", -0.95, 0.25, 19.35],
+		["subway", 1.05, 0.28, -4.85],
+	];
+	survivorCoords.forEach(([id, sx, sy, sz], idx) => {
+		tracker.step(makeTelemetry(sx, sy, sz), 6200 + idx * 100, cbs);
+		const snap = tracker.snapshot();
+		assert.equal(snap.humansRescuedCount, idx + 1);
+		assert.ok(snap.rescuedSurvivorIds.includes(id));
+		assert.ok(
+			snap.activeBanner?.message
+				.toLowerCase()
+				.includes("calling for larger rescue drone"),
+		);
+	});
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "ruins_first_rescue")
+			?.unlocked,
+		true,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "ruins_all_survivors")
+			?.unlocked,
+		true,
+	);
+
+	// 9. Sunset Mesa Extreme Proving Ground: Named Trail achievements, safe -1.4m gorge low point, +2.55m peak, and sinkhole fall reset
+	tracker.setContext("canyon_sunset", "v2");
+	const hazardBeforeCanyon = hazardCount;
+
+	// Complete Serpent Wash Trail (descends safely to -1.32m without triggering chasm fall!)
+	tracker.step(makeTelemetry(-3.4, -0.3, -2.8), 7000, cbs);
+	assert.ok(
+		tracker
+			.snapshot()
+			.achievements.find((a) => a.id === "trail_serpent_wash")
+			?.progressText?.includes("Waypoint 1 / 3"),
+	);
+	tracker.step(makeTelemetry(-8.6, -1.32, -7.2), 7100, cbs);
+	assert.equal(hazardCount, hazardBeforeCanyon);
+	tracker.step(makeTelemetry(-13.4, -0.05, -0.6), 7200, cbs);
+	const serpentAchv = tracker
+		.snapshot()
+		.achievements.find((a) => a.id === "trail_serpent_wash");
+	assert.equal(serpentAchv?.title, "Serpent Wash Trail");
+	assert.equal(serpentAchv?.unlocked, true);
+
+	// Complete extreme Sun-Spire Summit Trail (+2.55m high point)
+	tracker.step(makeTelemetry(8.8, 1.15, 9.2), 7300, cbs);
+	tracker.step(makeTelemetry(12.4, 1.85, 13.4), 7400, cbs);
+	tracker.step(makeTelemetry(9.6, 2.55, 17.8), 7500, cbs);
+	const spireAchv = tracker
+		.snapshot()
+		.achievements.find((a) => a.id === "trail_sun_spire");
+	assert.equal(spireAchv?.title, "Sun-Spire Summit Trail");
+	assert.equal(spireAchv?.unlocked, true);
+
+	// Plunge into Devil's Kettle Sinkhole (-3.05, 3.85, y = -4.5m) -> triggers named sinkhole hazard reset
+	tracker.step(makeTelemetry(-3.05, -4.5, 3.85), 9500, cbs);
+	assert.equal(hazardCount, hazardBeforeCanyon + 1);
+	assert.ok(tracker.snapshot().activeBanner?.title.includes("DEVIL'S KETTLE"));
 }
 
 function testSimulatorHudWorkspaceContracts(): void {

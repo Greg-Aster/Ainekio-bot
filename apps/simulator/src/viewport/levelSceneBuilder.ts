@@ -990,14 +990,59 @@ function buildLabGraphicTexture(
 		const isCanyon = primId.startsWith("canyon_sign_");
 		const isTriage = primId.includes("triage");
 		const isHeli = primId.includes("helipad");
-		const bg = isCanyon ? "#3b2316" : "#111827";
-		const accent = isCanyon
-			? "#fbbf24"
-			: isTriage
-				? "#2dd4bf"
-				: isHeli
-					? "#4ade80"
-					: "#f97316";
+		const canyonTrailSpec = primId.includes("serpent")
+			? {
+					banner: "SUNSET MESA · PROVING TRAIL",
+					headline: "SERPENT WASH TRAIL",
+					subline: "TIER I · -1.5m CANYON GORGE",
+					accent: "#38bdf8",
+				}
+			: primId.includes("sinkhole")
+				? {
+						banner: "SUNSET MESA · PROVING TRAIL",
+						headline: "SINKHOLE RIM TRAIL",
+						subline: "TIER II · OPEN HOLES & SLOT",
+						accent: "#facc15",
+					}
+				: primId.includes("backbone")
+					? {
+							banner: "SUNSET MESA · PROVING TRAIL",
+							headline: "DEVIL'S BACKBONE",
+							subline: "TIER II · NARROW CHASM FIN",
+							accent: "#2dd4bf",
+						}
+					: primId.includes("talus")
+						? {
+								banner: "EXTREME PROVING TRAIL",
+								headline: "TALUS BREAKER TRAIL",
+								subline: "EXTREME · STEPPED ROCK LEDGES",
+								accent: "#fb923c",
+							}
+						: primId.includes("scorpion")
+							? {
+									banner: "EXTREME PROVING TRAIL",
+									headline: "SCORPION GAP TRAIL",
+									subline: "EXTREME · 24cm CHASM LEAP",
+									accent: "#f43f5e",
+								}
+							: primId.includes("sunspire")
+								? {
+										banner: "EXTREME PROVING TRAIL",
+										headline: "SUN-SPIRE SUMMIT",
+										subline: "EXTREME · +2.55m PEAK ASCENT",
+										accent: "#c084fc",
+									}
+								: undefined;
+		const bg = isCanyon ? "#341d13" : "#111827";
+		const accent = canyonTrailSpec
+			? canyonTrailSpec.accent
+			: isCanyon
+				? "#fbbf24"
+				: isTriage
+					? "#2dd4bf"
+					: isHeli
+						? "#4ade80"
+						: "#f97316";
 
 		ctx.fillStyle = bg;
 		ctx.fillRect(0, 0, w, h);
@@ -1009,50 +1054,44 @@ function buildLabGraphicTexture(
 		ctx.strokeRect(10, 48, w - 20, h - 86);
 
 		ctx.fillStyle = "#090d16";
-		ctx.font = "bold 19px monospace";
+		ctx.font = "bold 18px monospace";
 		ctx.textAlign = "center";
 		ctx.fillText(
-			isCanyon
-				? "RED MESA PROVING GROUND"
-				: isTriage
-					? "USAR TRIAGE BEACON"
-					: isHeli
-						? "EMERGENCY EXTRACTION"
-						: "USAR DISASTER SECTOR 04",
+			canyonTrailSpec
+				? canyonTrailSpec.banner
+				: isCanyon
+					? "SUNSET MESA PROVING GROUND"
+					: isTriage
+						? "USAR TRIAGE BEACON"
+						: isHeli
+							? "EMERGENCY EXTRACTION"
+							: "USAR DISASTER SECTOR 04",
 			w / 2,
 			26,
 		);
 
 		ctx.fillStyle = "#f8fafc";
-		ctx.font = "bold 28px sans-serif";
-		const headline = primId.includes("overlook")
-			? "GRAND SUNSET RIM"
-			: primId.includes("switchback")
-				? "EAGLE BUTTE · 6.2°"
-				: primId.includes("slot")
-					? "BOULDER & SLOT RUN"
-					: isTriage
-						? "SURVIVOR SIGNAL"
-						: isHeli
-							? "HELIPAD H-01"
-							: primId.includes("overpass")
-								? "COLLAPSED OVERPASS"
-								: "ACTIVE FIRE & RUBBLE";
-		const subline = primId.includes("overlook")
-			? "14m CANYON DROP · STAY ALERT"
-			: primId.includes("switchback")
-				? "SKY-ARCH BRIDGE AHEAD"
-				: primId.includes("slot")
-					? "HIGH-ARTICULATION TRAIL"
-					: isTriage
-						? "PRIORITY 1 · INSPECT TARGET"
-						: isHeli
-							? "CROSS I-BEAM RESCUE BRIDGE"
-							: "ROBOTICS SEARCH & RESCUE";
+		ctx.font = "bold 26px sans-serif";
+		const headline = canyonTrailSpec
+			? canyonTrailSpec.headline
+			: isTriage
+				? "SURVIVOR SIGNAL"
+				: isHeli
+					? "HELIPAD H-01"
+					: primId.includes("overpass")
+						? "COLLAPSED OVERPASS"
+						: "ACTIVE FIRE & RUBBLE";
+		const subline = canyonTrailSpec
+			? canyonTrailSpec.subline
+			: isTriage
+				? "PRIORITY 1 · INSPECT TARGET"
+				: isHeli
+					? "CROSS I-BEAM RESCUE BRIDGE"
+					: "FIND SURVIVORS · CALL DRONE";
 
 		ctx.fillText(headline, w / 2, 118);
 		ctx.fillStyle = accent;
-		ctx.font = "bold 17px monospace";
+		ctx.font = "bold 16px monospace";
 		ctx.fillText(subline, w / 2, 166);
 		ctx.fillStyle = "#090d16";
 		ctx.font = "bold 14px monospace";
@@ -1208,13 +1247,26 @@ async function buildHeightfieldTerrainMesh(
 				0.5 * Math.sin(tx * 0.55 + tz * 0.35) * Math.cos(tx * 0.28 - tz * 0.62);
 
 			if (style === "canyon-mesa") {
+				const cWashSand = new THREE.Color("#9c5234");
+				const cPeakCream = new THREE.Color("#f3c88f");
 				const strata = 0.5 + 0.5 * Math.sin(ty * 15.0 + tx * 0.14 - tz * 0.11);
-				if (ty < -1.2) {
-					const tDeep = Math.max(0, Math.min(1, (ty + 8.5) / 7.3));
+				if (ty < -1.8) {
+					const tDeep = Math.max(0, Math.min(1, (ty + 8.8) / 7.0));
 					tmp.copy(cChasm).lerp(cGorge, tDeep);
-				} else if (ty < -0.05) {
-					const tWash = Math.max(0, Math.min(1, (ty + 1.2) / 1.15));
-					tmp.copy(cGorge).lerp(cTerracotta, tWash);
+				} else if (ty < -0.15) {
+					// Deep walkable Serpent Wash canyon gorge (-1.5m .. -0.15m)
+					const tWash = Math.max(0, Math.min(1, (ty + 1.55) / 1.4));
+					tmp
+						.copy(cWashSand)
+						.lerp(cTerracotta, tWash * 0.72)
+						.lerp(cGorge, (1 - strata) * 0.22);
+				} else if (ty > 1.35) {
+					// High sunlit sandstone crags & +2.55m Sun-Spire Apex
+					const tPeak = Math.min(1, (ty - 1.35) / 1.25);
+					tmp
+						.copy(cSandstone)
+						.lerp(cOchre, strata * 0.65)
+						.lerp(cPeakCream, tPeak * 0.78);
 				} else if (ty > 0.45) {
 					tmp
 						.copy(cTerracotta)
@@ -1225,8 +1277,8 @@ async function buildHeightfieldTerrainMesh(
 						.copy(cTerracotta)
 						.lerp(cSandstone, 0.45 + patch * 0.35)
 						.lerp(cOchre, strata * 0.28);
-					if (Math.abs(tx) < 1.3 && tz > -1.2 && tz < 6.8) {
-						tmp.lerp(cRimTrail, 0.42);
+					if (Math.hypot(tx, tz) < 2.2) {
+						tmp.lerp(cRimTrail, 0.38);
 					}
 				}
 			} else if (style === "graveyard-moor") {
@@ -1305,20 +1357,32 @@ async function buildHeightfieldTerrainMesh(
 	}
 
 	const indices: number[] = [];
-	indices.length = (nrow - 1) * (ncol - 1) * 6;
-	let ptr = 0;
+	const cullAbyssFloor = style === "canyon-mesa";
+	const abyssCutoffY = posMjZ + 0.38;
 	for (let r = 0; r < nrow - 1; r += 1) {
 		for (let c = 0; c < ncol - 1; c += 1) {
 			const i00 = r * ncol + c;
 			const i10 = (r + 1) * ncol + c;
 			const i01 = r * ncol + (c + 1);
 			const i11 = (r + 1) * ncol + (c + 1);
-			indices[ptr++] = i00;
-			indices[ptr++] = i01;
-			indices[ptr++] = i11;
-			indices[ptr++] = i00;
-			indices[ptr++] = i11;
-			indices[ptr++] = i10;
+			if (cullAbyssFloor) {
+				const y00 = positions[i00 * 3 + 1] ?? 0;
+				const y10 = positions[i10 * 3 + 1] ?? 0;
+				const y01 = positions[i01 * 3 + 1] ?? 0;
+				const y11 = positions[i11 * 3 + 1] ?? 0;
+				if (
+					!(y00 <= abyssCutoffY && y01 <= abyssCutoffY && y11 <= abyssCutoffY)
+				) {
+					indices.push(i00, i01, i11);
+				}
+				if (
+					!(y00 <= abyssCutoffY && y11 <= abyssCutoffY && y10 <= abyssCutoffY)
+				) {
+					indices.push(i00, i11, i10);
+				}
+			} else {
+				indices.push(i00, i01, i11, i00, i11, i10);
+			}
 		}
 	}
 
@@ -1451,7 +1515,8 @@ export class LevelSceneBuilder {
 			| "surreal-float"
 			| "flame"
 			| "ember"
-			| "wisp";
+			| "wisp"
+			| "survivor-wave";
 	}> = [];
 	#pulsingLights: Array<{
 		readonly light: THREE.PointLight;
@@ -1470,6 +1535,8 @@ export class LevelSceneBuilder {
 	}> = [];
 	#lastChunkCheckSec = -1;
 	readonly #dynamicPropNodes = new Map<string, THREE.Object3D>();
+	readonly #rescueBeaconBeams = new Map<string, THREE.Mesh>();
+	readonly #rescueSosRings = new Map<string, THREE.Mesh>();
 	#destroyPlungerMesh: { mesh: THREE.Mesh; baseY: number } | undefined;
 	#interactivePlantLeaves: Array<{
 		readonly mesh: THREE.Mesh;
@@ -1842,6 +1909,21 @@ export class LevelSceneBuilder {
 						seed: this.#spaceDrifters.length * 1.59 + 0.2,
 						mode: "wisp",
 					});
+				} else if (prim.id.startsWith("survivor_wave_arm_")) {
+					this.#spaceDrifters.push({
+						mesh,
+						basePos: mesh.position.clone(),
+						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
+						seed: this.#spaceDrifters.length * 1.37 + 0.5,
+						mode: "survivor-wave",
+					});
+				} else if (prim.id.startsWith("rescue_drone_beam_")) {
+					const survId = prim.id.replace("rescue_drone_beam_", "");
+					this.#rescueBeaconBeams.set(survId, mesh);
+				} else if (prim.id.startsWith("survivor_sos_ring_")) {
+					const survId = prim.id.replace("survivor_sos_ring_", "");
+					this.#rescueSosRings.set(survId, mesh);
 				} else if (prim.id === "destroy_button_plunger") {
 					this.#destroyPlungerMesh = { mesh, baseY: mesh.position.y };
 				} else if (prim.id.startsWith("plant_leaf_west_b_")) {
@@ -2188,6 +2270,9 @@ export class LevelSceneBuilder {
 					item.basePos.y + Math.sin(timeSec * 1.42 + item.seed * 1.3) * 0.14,
 					item.basePos.z + Math.cos(timeSec * 0.54 + item.seed) * 0.34,
 				);
+			} else if (item.mode === "survivor-wave") {
+				item.mesh.rotation.z =
+					item.baseRot.z + Math.sin(timeSec * 3.6 + item.seed) * 0.24;
 			} else {
 				item.mesh.rotation.y = item.baseRot.y + timeSec * 0.55;
 				item.mesh.position.y =
@@ -2366,6 +2451,28 @@ export class LevelSceneBuilder {
 				this.#sparkGroup.position.copy(robotPosThree);
 			}
 		}
+
+		if (this.#rescueBeaconBeams.size > 0 || this.#rescueSosRings.size > 0) {
+			const rescuedSet = new Set(state.rescuedSurvivorIds);
+			for (const [survId, beam] of this.#rescueBeaconBeams.entries()) {
+				const rescued = rescuedSet.has(survId);
+				const mat = beam.material;
+				if (mat instanceof THREE.MeshStandardMaterial) {
+					mat.transparent = true;
+					mat.opacity = rescued ? 0.38 : 0.04;
+					mat.emissiveIntensity = rescued ? 1.15 : 0.35;
+				}
+			}
+			for (const [survId, ring] of this.#rescueSosRings.entries()) {
+				const rescued = rescuedSet.has(survId);
+				const mat = ring.material;
+				if (mat instanceof THREE.MeshStandardMaterial) {
+					mat.color.set(rescued ? "#2dd4bf" : "#38bdf8");
+					mat.emissive.set(rescued ? "#14b8a6" : "#2dd4bf");
+					mat.emissiveIntensity = rescued ? 1.25 : 0.9;
+				}
+			}
+		}
 	}
 
 	#clearCurrent(): void {
@@ -2376,6 +2483,8 @@ export class LevelSceneBuilder {
 		this.#pendingChunks = [];
 		this.#lastChunkCheckSec = -1;
 		this.#dynamicPropNodes.clear();
+		this.#rescueBeaconBeams.clear();
+		this.#rescueSosRings.clear();
 		this.#destroyPlungerMesh = undefined;
 		this.#interactivePlantLeaves = [];
 		this.#spillPuddleGroup = undefined;

@@ -24,7 +24,178 @@ export type InteractionStorageLike = {
 };
 
 const ACHIEVEMENTS_STORAGE_KEY = "ainekio.simulator.achievements.v1";
+const RESCUED_SURVIVORS_STORAGE_KEY = "ainekio.simulator.rescued_survivors.v1";
 const BANNER_TTL_MS = 5600;
+
+type RuinedCitySurvivorDef = {
+	readonly id: string;
+	readonly label: string;
+	readonly x: number;
+	readonly z: number;
+	readonly minY?: number;
+	readonly rescueMessage: string;
+};
+
+type RuinedCityBodyDef = {
+	readonly id: string;
+	readonly x: number;
+	readonly z: number;
+	readonly darkHumorMessage: string;
+};
+
+type CanyonTrailWaypoint = {
+	readonly x: number;
+	readonly z: number;
+	readonly r: number;
+	readonly minY?: number;
+	readonly maxY?: number;
+};
+
+type CanyonTrailDef = {
+	readonly achievementId: string;
+	readonly trailName: string;
+	readonly waypoints: readonly CanyonTrailWaypoint[];
+};
+
+const RUINED_CITY_SURVIVORS: readonly RuinedCitySurvivorDef[] = [
+	{
+		id: "overpass",
+		label: "Underpass Survivor",
+		x: -1.15,
+		z: 5.45,
+		rescueMessage:
+			"Calling for larger rescue drone — human found alive under the collapsed highway! (You weigh 650g; piggyback denied.)",
+	},
+	{
+		id: "factory",
+		label: "Factory Triage Survivor",
+		x: 9.05,
+		z: 8.85,
+		rescueMessage:
+			"Calling for larger rescue drone — living human located in Breached Factory Sector B! Transmitting vitals & GPS.",
+	},
+	{
+		id: "catwalk",
+		label: "Refinery Catwalk Engineer",
+		x: -9.2,
+		z: 7.75,
+		minY: 0.14,
+		rescueMessage:
+			"Calling for larger rescue drone — refinery engineer alive on the catwalk! Advising human not to touch glowing pipes.",
+	},
+	{
+		id: "helipad",
+		label: "Helipad H-01 Survivor",
+		x: -0.95,
+		z: 19.35,
+		minY: 0.06,
+		rescueMessage:
+			"Calling for larger rescue drone — survivor reached at Helipad H-01! Landing zone cleared by quadruped.",
+	},
+	{
+		id: "subway",
+		label: "Subway Deck Survivor",
+		x: 1.05,
+		z: -4.85,
+		minY: 0.08,
+		rescueMessage:
+			"Calling for larger rescue drone — survivor found on South Subway Deck! Deploying reassuring visor blinkies.",
+	},
+];
+
+const RUINED_CITY_BODIES: readonly RuinedCityBodyDef[] = [
+	{
+		id: "boulevard",
+		x: 1.75,
+		z: 3.85,
+		darkHumorMessage:
+			"Nothing to rescue here. On the bright side, their student loans and parking tickets just expired.",
+	},
+	{
+		id: "rubble",
+		x: 6.85,
+		z: 4.35,
+		darkHumorMessage:
+			"Nothing to rescue — thermal scan reads ambient concrete. Firmware note: poking humans with a paw does not reboot them.",
+	},
+	{
+		id: "refinery",
+		x: -5.75,
+		z: 6.55,
+		darkHumorMessage:
+			"Nothing left to rescue. Ignored the 'HARD HAT AREA' sign — classic meatbag overconfidence.",
+	},
+	{
+		id: "crater",
+		x: -1.75,
+		z: 12.15,
+		darkHumorMessage:
+			"Zero pulse — nothing to rescue here. Canceling medevac drone; forwarding coordinates to the Graveyard level.",
+	},
+	{
+		id: "alley",
+		x: -2.85,
+		z: -2.65,
+		darkHumorMessage:
+			"Nothing to rescue — bipedal chassis proved incompatible with falling concrete. Keep searching for living humans!",
+	},
+];
+
+const CANYON_TRAILS: readonly CanyonTrailDef[] = [
+	{
+		achievementId: "trail_serpent_wash",
+		trailName: "Serpent Wash Trail",
+		waypoints: [
+			{ x: -3.4, z: -2.8, r: 2.3 },
+			{ x: -8.6, z: -7.2, r: 2.7, maxY: -0.85 },
+			{ x: -13.4, z: -0.6, r: 2.4 },
+		],
+	},
+	{
+		achievementId: "trail_sinkhole_rim",
+		trailName: "Sinkhole Rim Trail",
+		waypoints: [
+			{ x: -4.8, z: 5.0, r: 2.3 },
+			{ x: -8.2, z: 8.6, r: 2.3 },
+			{ x: -11.4, z: 12.6, r: 2.4, minY: 0.45 },
+		],
+	},
+	{
+		achievementId: "trail_devils_backbone",
+		trailName: "Devil's Backbone Trail",
+		waypoints: [
+			{ x: 0.35, z: 7.0, r: 1.85, minY: -0.15 },
+			{ x: -0.2, z: 10.2, r: 1.85, minY: 0.05 },
+			{ x: 0.4, z: 16.8, r: 2.5, minY: 0.38 },
+		],
+	},
+	{
+		achievementId: "trail_talus_breaker",
+		trailName: "Talus Breaker Trail",
+		waypoints: [
+			{ x: 5.6, z: -3.8, r: 2.3, minY: 0.3 },
+			{ x: 8.5, z: -5.6, r: 2.3, minY: 0.58 },
+			{ x: 11.8, z: -7.4, r: 2.5, minY: 1.05 },
+		],
+	},
+	{
+		achievementId: "trail_scorpion_gap",
+		trailName: "Scorpion Gap Trail",
+		waypoints: [
+			{ x: 6.6, z: 3.7, r: 2.1, minY: 0.42 },
+			{ x: 13.2, z: 4.8, r: 2.5, minY: 1.15 },
+		],
+	},
+	{
+		achievementId: "trail_sun_spire",
+		trailName: "Sun-Spire Summit Trail",
+		waypoints: [
+			{ x: 8.8, z: 9.2, r: 2.4, minY: 0.78 },
+			{ x: 12.4, z: 13.4, r: 2.4, minY: 1.4 },
+			{ x: 9.6, z: 17.8, r: 2.5, minY: 2.15 },
+		],
+	},
+];
 
 type AchievementDef = {
 	readonly id: string;
@@ -177,39 +348,124 @@ const LEVEL_ACHIEVEMENTS: readonly AchievementDef[] = [
 		jokeQuote: "Dead-ends defeated. Prize Plaza claimed.",
 	},
 
-	// ---- Sunset Canyon (canyon_sunset) ----
+	// ---- Sunset Mesa — Extreme Proving Ground (canyon_sunset) ----
 	{
-		id: "canyon_eagle_butte",
+		id: "trail_serpent_wash",
 		levelId: "canyon_sunset",
-		title: "Mesa Switchback Climber",
+		title: "Serpent Wash Trail",
 		description:
-			"Ascend the 2-stage East slickrock switchbacks to the +0.88 m Eagle Butte summit.",
-		icon: "🏜️",
+			"Descend into the winding -1.48 m Serpent Wash canyon belly past Sarlacc Funnel Pit and climb out to the SW rim.",
+		icon: "🐍",
 		suitability: "all",
-		jokeQuote: "Car-commercial hero shot unlocked — cue dramatic canyon drone!",
+		suitabilityLabel: "Tier I · -1.5m Gorge",
+		jokeQuote:
+			"Serpent Wash Trail conquered — low-point sand in every servo horn, zero regrets.",
 	},
 	{
-		id: "canyon_sky_arch",
+		id: "trail_sinkhole_rim",
 		levelId: "canyon_sunset",
-		title: "Sky-Arch Daredevil",
+		title: "Sinkhole Rim Trail",
 		description:
-			"Cross the narrow Natural Sandstone Sky-Arch over the -6.8 m chasm to Sun-Crystal Island.",
-		icon: "🌈",
+			"Skirt Devil's Kettle Sinkhole, thread the winding red-rock slot canyon, and reach Whispering Hoodoo Point (+0.82 m).",
+		icon: "🕳️",
 		suitability: "all",
-		jokeQuote: "Don't look down. Seriously, your chin camera is pointed down.",
+		suitabilityLabel: "Tier II · Sinkholes & Slot",
+		jokeQuote:
+			"Sinkhole Rim Trail complete — walked past three bottomless holes and resisted jumping in.",
+	},
+	{
+		id: "trail_devils_backbone",
+		levelId: "canyon_sunset",
+		title: "Devil's Backbone Trail",
+		description:
+			"Cross the narrow unfenced Devil's Backbone sandstone fin between twin -9.5 m chasms to Sun-Dial Island.",
+		icon: "🦴",
+		suitability: "all",
+		suitabilityLabel: "Tier II · Narrow Chasm Fin",
+		jokeQuote:
+			"Devil's Backbone Trail survived — don't look down (your chin camera is already looking down).",
+	},
+	{
+		id: "trail_talus_breaker",
+		levelId: "canyon_sunset",
+		title: "Talus Breaker Trail",
+		description:
+			"Scale the brutal 55–118 mm stepped sandstone ledges up the SE scree finger to Redwatch Crag (+1.38 m).",
+		icon: "🧗",
+		suitability: "future-extreme",
+		suitabilityLabel: "Extreme · Future High-Clearance Bot",
+		jokeQuote:
+			"Talus Breaker Trail summited! Mountain-goat firmware officially unlocked.",
+	},
+	{
+		id: "trail_scorpion_gap",
+		levelId: "canyon_sunset",
+		title: "Scorpion Gap Trail",
+		description:
+			"Clear the 24 cm open-air chasm leap across Scorpion Crevasse (-8.8 m drop) to Faultline Needle (+1.62 m).",
+		icon: "🦂",
+		suitability: "future-extreme",
+		suitabilityLabel: "Extreme · 24cm Chasm Leap (Future Bot)",
+		jokeQuote:
+			"Scorpion Gap Trail cleared! Airborne quadruped physics confirmed.",
+	},
+	{
+		id: "trail_sun_spire",
+		levelId: "canyon_sunset",
+		title: "Sun-Spire Summit Trail",
+		description:
+			"Ascend the steep corkscrew cliff ridge past Abyssal Eye Sinkhole to the towering +2.55 m Sun-Spire Apex.",
+		icon: "☀️",
+		suitability: "future-extreme",
+		suitabilityLabel: "Extreme · +2.55m Peak (Future Bot)",
+		jokeQuote:
+			"Sun-Spire Summit Trail conquered — +2.55 m above the canyon rim, king of the badlands!",
 	},
 	{
 		id: "canyon_rockfall",
 		levelId: "canyon_sunset",
 		title: "Gravity Experiment",
 		description:
-			"Nudge the balanced sandstone boulder on the rim overlook into the canyon abyss.",
+			"Nudge the balanced sandstone boulder off its perch into Devil's Kettle Sinkhole.",
 		icon: "🪨",
 		suitability: "all",
 		jokeQuote: "TIMBERRR! Cat instinct confirmed inside quadruped weights.",
 	},
 
 	// ---- Burning Ruined City (ruined_city) ----
+	{
+		id: "ruins_first_rescue",
+		levelId: "ruined_city",
+		title: "Calling Larger Rescue Drone",
+		description:
+			"Locate a living human survivor in the burning city and summon heavy-lift drone extraction.",
+		icon: "🛟",
+		suitability: "all",
+		jokeQuote:
+			"Calling for larger rescue drone! You weigh 650g — moral support & GPS beacon deployed.",
+	},
+	{
+		id: "ruins_all_survivors",
+		levelId: "ruined_city",
+		title: "No Meatbag Left Behind",
+		description:
+			"Find and tag all 5 living human survivors across the underpass, factory, catwalk, subway & helipad.",
+		icon: "🚑",
+		suitability: "all",
+		jokeQuote:
+			"All 5 living humans rescued! Heavy-lift drone fleet inbound — treats earned.",
+	},
+	{
+		id: "ruins_grim_triage",
+		levelId: "ruined_city",
+		title: "Nothing Left to Rescue",
+		description:
+			"Encounter a casualty in the ruins and log dark-humor USAR triage telemetry.",
+		icon: "💀",
+		suitability: "all",
+		jokeQuote:
+			"Nothing to rescue here — poking humans with a 3D-printed paw does not reboot them.",
+	},
 	{
 		id: "ruins_overpass",
 		levelId: "ruined_city",
@@ -219,16 +475,6 @@ const LEVEL_ACHIEVEMENTS: readonly AchievementDef[] = [
 		icon: "🛣️",
 		suitability: "all",
 		jokeQuote: "Morning commute still faster than the 405.",
-	},
-	{
-		id: "ruins_triage",
-		levelId: "ruined_city",
-		title: "USAR First Responder",
-		description:
-			"Traverse the tilted rubble slabs inside the breached factory to reach the Survivor Triage Beacon.",
-		icon: "🚑",
-		suitability: "all",
-		jokeQuote: "Survivor located! Sending reassuring LED blinkies.",
 	},
 	{
 		id: "ruins_helipad",
@@ -360,6 +606,7 @@ export type InteractionStepCallbacks = {
 export class LevelInteractionTracker {
 	readonly #storage: InteractionStorageLike | null;
 	readonly #unlockedBy = new Map<string, RobotModelId>();
+	readonly #rescuedSurvivors = new Set<string>();
 
 	#levelId: SimulatorLevelId = "v2_lab";
 	#robotModel: RobotModelId = "v2";
@@ -367,6 +614,9 @@ export class LevelInteractionTracker {
 	// Per-run resettable state
 	readonly #thresholdsCrossed = new Set<number>();
 	readonly #slalomConesPassed = new Set<number>();
+	readonly #canyonTrailStage = new Map<string, number>();
+	readonly #notifiedSurvivorsThisRun = new Set<string>();
+	readonly #insideBodyIds = new Set<string>();
 	#coneTipNotified = false;
 	#bridgeOnDeck = false;
 	#beamEntrySide: "south" | "north" | null = null;
@@ -398,11 +648,24 @@ export class LevelInteractionTracker {
 		if (!this.#storage) return;
 		try {
 			const raw = this.#storage.getItem(ACHIEVEMENTS_STORAGE_KEY);
-			if (!raw) return;
-			const parsed = JSON.parse(raw) as Record<string, string>;
-			for (const [k, v] of Object.entries(parsed)) {
-				if (v === "v1" || v === "v2" || v === "v3") {
-					this.#unlockedBy.set(k, v);
+			if (raw) {
+				const parsed = JSON.parse(raw) as Record<string, string>;
+				for (const [k, v] of Object.entries(parsed)) {
+					if (v === "v1" || v === "v2" || v === "v3") {
+						this.#unlockedBy.set(k, v);
+					}
+				}
+			}
+			const rawSurv = this.#storage.getItem(RESCUED_SURVIVORS_STORAGE_KEY);
+			if (rawSurv) {
+				const survIds = JSON.parse(rawSurv) as unknown;
+				if (Array.isArray(survIds)) {
+					const validIds = new Set(RUINED_CITY_SURVIVORS.map((s) => s.id));
+					for (const item of survIds) {
+						if (typeof item === "string" && validIds.has(item)) {
+							this.#rescuedSurvivors.add(item);
+						}
+					}
 				}
 			}
 		} catch {
@@ -418,6 +681,10 @@ export class LevelInteractionTracker {
 				obj[k] = v;
 			}
 			this.#storage.setItem(ACHIEVEMENTS_STORAGE_KEY, JSON.stringify(obj));
+			this.#storage.setItem(
+				RESCUED_SURVIVORS_STORAGE_KEY,
+				JSON.stringify([...this.#rescuedSurvivors]),
+			);
 		} catch {
 			// Ignore storage quota restrictions
 		}
@@ -435,6 +702,9 @@ export class LevelInteractionTracker {
 	resetRunState(): void {
 		this.#thresholdsCrossed.clear();
 		this.#slalomConesPassed.clear();
+		this.#canyonTrailStage.clear();
+		this.#notifiedSurvivorsThisRun.clear();
+		this.#insideBodyIds.clear();
 		this.#coneTipNotified = false;
 		this.#bridgeOnDeck = false;
 		this.#beamEntrySide = null;
@@ -452,6 +722,7 @@ export class LevelInteractionTracker {
 
 	clearSavedAchievements(): void {
 		this.#unlockedBy.clear();
+		this.#rescuedSurvivors.clear();
 		this.#savePersisted();
 		this.resetRunState();
 	}
@@ -930,6 +1201,24 @@ export class LevelInteractionTracker {
 		return dirty;
 	}
 
+	#triggerFallHazard(
+		icon: string,
+		title: string,
+		reason: string,
+		nowMs: number,
+		callbacks: InteractionStepCallbacks,
+	): boolean {
+		if (this.#shortCircuitActive || nowMs < this.#shortCircuitCooldownUntilMs) {
+			return false;
+		}
+		this.#shortCircuitActive = true;
+		this.#shortCircuitCooldownUntilMs = nowMs + 3200;
+		callbacks.onPlaySfx("portal-impact");
+		this.#pushBanner("hazard", icon, title, reason, nowMs);
+		callbacks.onShortCircuitHazard(reason);
+		return true;
+	}
+
 	#stepCanyonSunset(
 		tx: number,
 		ty: number,
@@ -939,28 +1228,70 @@ export class LevelInteractionTracker {
 		callbacks: InteractionStepCallbacks,
 	): boolean {
 		let dirty = false;
-		if (
-			(Math.hypot(tx - 9.3, tz - 2.75) <= 2.2 ||
-				Math.hypot(tx - 8.6, tz - 12.85) <= 2.2) &&
-			ty >= 0.75
-		) {
-			if (this.#unlock("canyon_eagle_butte", nowMs, callbacks)) dirty = true;
+
+		// Track progression across all 6 Named Proving Ground Trails
+		for (const trail of CANYON_TRAILS) {
+			const stage = this.#canyonTrailStage.get(trail.achievementId) ?? 0;
+			if (stage >= trail.waypoints.length) {
+				continue;
+			}
+			const wp = trail.waypoints[stage];
+			if (!wp) continue;
+			const inHorizontal = Math.hypot(tx - wp.x, tz - wp.z) <= wp.r;
+			const minOk = wp.minY === undefined || ty >= wp.minY;
+			const maxOk = wp.maxY === undefined || ty <= wp.maxY;
+			if (inHorizontal && minOk && maxOk) {
+				const nextStage = stage + 1;
+				this.#canyonTrailStage.set(trail.achievementId, nextStage);
+				dirty = true;
+				if (nextStage >= trail.waypoints.length) {
+					this.#unlock(trail.achievementId, nowMs, callbacks);
+				} else {
+					callbacks.onPlaySfx("select");
+					this.#pushBanner(
+						"info",
+						"🧭",
+						`${trail.trailName} · Waypoint ${nextStage}/${trail.waypoints.length}`,
+						"Trail marker logged — keep pushing toward the trail finish cairn!",
+						nowMs,
+					);
+				}
+			}
 		}
-		if (Math.abs(tx) <= 2.4 && tz >= 11.8 && tz <= 15.6 && ty >= -0.15) {
-			if (this.#unlock("canyon_sky_arch", nowMs, callbacks)) dirty = true;
-		}
+
+		// Balanced Sandstone Boulder near Devil's Kettle Sinkhole
 		const boulder = findProp(props, "dyn_canyon_boulder");
 		if (boulder && boulder.posMj[2] < -0.6) {
 			if (this.#unlock("canyon_rockfall", nowMs, callbacks)) dirty = true;
 		}
-		if (ty < -1.85) {
-			if (
-				this.#triggerWaterShortCircuit(
-					"Wile E. Coyote gravity check complete! Canyon floor is 6.8m down — resetting to rim...",
-					nowMs,
-					callbacks,
-				)
-			) {
+
+		// Sinkholes, Scorpion Crevasse & Canyon Abyss Fall Hazards (safe down to -1.5m Serpent Wash!)
+		if (ty < -2.35) {
+			let title = "CANYON ABYSS FALL!";
+			let reason =
+				"Wile E. Coyote gravity check complete! Canyon floor is 9.5 m down — resetting to crossroads...";
+			if (Math.hypot(tx - -3.05, tz - 3.85) <= 2.2) {
+				title = "PLUNGED INTO DEVIL'S KETTLE!";
+				reason =
+					"Swallowed by Devil's Kettle Sinkhole (-8.3 m)! Resetting robot to trailhead crossroads...";
+			} else if (Math.hypot(tx - -6.75, tz - -1.55) <= 2.5) {
+				title = "SLID INTO SARLACC FUNNEL PIT!";
+				reason =
+					"Caught by the sloped sandstone lip of Sarlacc Funnel Pit! Resetting to trailhead...";
+			} else if (Math.hypot(tx - 7.9, tz - 3.88) <= 2.4) {
+				title = "FELL INTO SCORPION CREVASSE!";
+				reason =
+					"Missed the 24 cm Scorpion Gap leap! Future spring-leg firmware recommended — resetting...";
+			} else if (Math.hypot(tx - 5.55, tz - 10.65) <= 2.3) {
+				title = "DROPPED INTO ABYSSAL EYE SINKHOLE!";
+				reason =
+					"Abyssal Eye Sinkhole claimed another test chassis! Resetting to trailhead...";
+			} else if (Math.hypot(tx - -9.45, tz - 13.45) <= 2.1) {
+				title = "PLUNGED INTO WINDOW RIM SINKHOLE!";
+				reason =
+					"So close to Whispering Hoodoo Point — watch that sinkhole rim! Resetting...";
+			}
+			if (this.#triggerFallHazard("🕳️", title, reason, nowMs, callbacks)) {
 				dirty = true;
 			}
 		}
@@ -976,11 +1307,10 @@ export class LevelInteractionTracker {
 		callbacks: InteractionStepCallbacks,
 	): boolean {
 		let dirty = false;
+
+		// 1. Structural USAR Challenges (evaluated first so survivor/casualty banners take visual priority)
 		if (Math.abs(tx) <= 2.3 && Math.abs(tz - 7.8) <= 1.2 && ty >= 0.38) {
 			if (this.#unlock("ruins_overpass", nowMs, callbacks)) dirty = true;
-		}
-		if (Math.hypot(tx - 8.2, tz - 10.1) <= 1.5) {
-			if (this.#unlock("ruins_triage", nowMs, callbacks)) dirty = true;
 		}
 		if (Math.hypot(tx - 0.0, tz - 18.8) <= 1.8 && ty >= 0.12) {
 			if (this.#unlock("ruins_helipad", nowMs, callbacks)) dirty = true;
@@ -993,6 +1323,78 @@ export class LevelInteractionTracker {
 				if (this.#unlock("ruins_clear_barrel", nowMs, callbacks)) dirty = true;
 			}
 		}
+
+		// 2. Casualty Bodies -> Dark-humor "nothing to rescue" triage messages!
+		for (const body of RUINED_CITY_BODIES) {
+			const dist = Math.hypot(tx - body.x, tz - body.z);
+			if (dist <= 1.08) {
+				if (!this.#insideBodyIds.has(body.id)) {
+					this.#insideBodyIds.add(body.id);
+					const unlockedFirst = this.#unlock(
+						"ruins_grim_triage",
+						nowMs,
+						callbacks,
+					);
+					if (!unlockedFirst) {
+						callbacks.onPlaySfx("select");
+					}
+					this.#pushBanner(
+						"joke",
+						"💀",
+						"Casualty Triage · Nothing to Rescue",
+						body.darkHumorMessage,
+						nowMs,
+					);
+					dirty = true;
+				}
+			} else if (dist > 1.55 && this.#insideBodyIds.has(body.id)) {
+				this.#insideBodyIds.delete(body.id);
+			}
+		}
+
+		// 3. Living Human Survivors -> increment Humans Rescued counter & summon larger rescue drone!
+		for (const surv of RUINED_CITY_SURVIVORS) {
+			const dist = Math.hypot(tx - surv.x, tz - surv.z);
+			const heightOk = surv.minY === undefined || ty >= surv.minY;
+			if (dist <= 1.15 && heightOk) {
+				if (!this.#rescuedSurvivors.has(surv.id)) {
+					this.#rescuedSurvivors.add(surv.id);
+					this.#notifiedSurvivorsThisRun.add(surv.id);
+					this.#savePersisted();
+					dirty = true;
+
+					const rescuedCount = this.#rescuedSurvivors.size;
+					const total = RUINED_CITY_SURVIVORS.length;
+					if (rescuedCount === 1) {
+						this.#unlock("ruins_first_rescue", nowMs, callbacks);
+					}
+					if (rescuedCount >= total) {
+						this.#unlock("ruins_all_survivors", nowMs, callbacks);
+					} else {
+						callbacks.onPlaySfx("portal-reveal");
+					}
+					this.#pushBanner(
+						"achievement",
+						"🛟",
+						`Human Rescued (${rescuedCount}/${total}) · Calling Larger Rescue Drone`,
+						surv.rescueMessage,
+						nowMs,
+					);
+				} else if (!this.#notifiedSurvivorsThisRun.has(surv.id)) {
+					this.#notifiedSurvivorsThisRun.add(surv.id);
+					callbacks.onPlaySfx("select");
+					this.#pushBanner(
+						"info",
+						"🛟",
+						`Survivor Beacon Active (${this.#rescuedSurvivors.size}/${RUINED_CITY_SURVIVORS.length})`,
+						surv.rescueMessage,
+						nowMs,
+					);
+					dirty = true;
+				}
+			}
+		}
+
 		return dirty;
 	}
 
@@ -1062,6 +1464,16 @@ export class LevelInteractionTracker {
 						? "Halfway across — reach the far ramp!"
 						: "On beam — stay centered!";
 				}
+			} else if (!unlocked && this.#levelId === "ruined_city") {
+				if (def.id === "ruins_all_survivors") {
+					progressText = `${this.#rescuedSurvivors.size} / ${RUINED_CITY_SURVIVORS.length} living humans rescued`;
+				}
+			} else if (!unlocked && this.#levelId === "canyon_sunset") {
+				const trail = CANYON_TRAILS.find((t) => t.achievementId === def.id);
+				const stage = this.#canyonTrailStage.get(def.id) ?? 0;
+				if (trail && stage > 0) {
+					progressText = `On trail · Waypoint ${stage} / ${trail.waypoints.length} reached`;
+				}
 			}
 
 			return {
@@ -1079,10 +1491,14 @@ export class LevelInteractionTracker {
 			};
 		});
 
+		const isRuins = this.#levelId === "ruined_city";
 		return {
 			achievements,
 			unlockedCount,
 			totalCount: achievements.length,
+			humansRescuedCount: isRuins ? this.#rescuedSurvivors.size : 0,
+			humansTotalCount: isRuins ? RUINED_CITY_SURVIVORS.length : 0,
+			rescuedSurvivorIds: isRuins ? [...this.#rescuedSurvivors] : [],
 			destroyButtonPressed: this.#destroyButtonPressed,
 			plantWatered: this.#plantWatered,
 			waterSpillActive: this.#waterSpillActive,

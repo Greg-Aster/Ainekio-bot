@@ -340,6 +340,282 @@ def _add_skyline_ruin(
             )
 
 
+def _add_living_survivor(
+    b: _SceneBuilder,
+    survivor_id: str,
+    x: float,
+    y0: float,
+    z: float,
+    yaw: float = 0.0,
+    vest_color: str = "#f97316",
+    hat_color: str = "#facc15",
+) -> None:
+    """
+    Low-poly seated human survivor propped against rubble, wearing a high-vis
+    USAR vest + hard hat, waving one arm (`survivor_wave_arm_*`), with an SOS
+    flare ring and a toggleable Drone Extraction Beacon (`rescue_drone_beam_*`).
+    """
+    cs, sn = math.cos(yaw), math.sin(yaw)
+
+    def loc(lx: float, ly: float, lz: float) -> list[float]:
+        return [x + lx * cs + lz * sn, y0 + ly, z - lx * sn + lz * cs]
+
+    # Small concrete rubble backrest + solid footprint collider so robots don't clip through person
+    b.add_box(
+        f"survivor_rubble_{survivor_id}",
+        loc(0.0, 0.16, -0.22),
+        [0.52, 0.32, 0.28],
+        rot=[0.12, yaw, 0.0],
+        color="#3f4652",
+        roughness=0.92,
+        flat_shading=True,
+        solid=True,
+    )
+    b.add_cylinder(
+        f"survivor_col_{survivor_id}",
+        loc(0.0, 0.28, 0.04),
+        0.26,
+        0.28,
+        0.56,
+        segments=8,
+        solid=True,
+        visual=False,
+    )
+
+    # Seated hips & bent legs in dusty work trousers + boots
+    b.add_box(
+        f"survivor_hips_{survivor_id}",
+        loc(0.0, 0.11, 0.02),
+        [0.34, 0.16, 0.28],
+        rot=[0.0, yaw, 0.0],
+        color="#1e293b",
+        roughness=0.88,
+        flat_shading=True,
+        solid=False,
+    )
+    for side, ox in (("l", -0.10), ("r", 0.10)):
+        b.add_box(
+            f"survivor_thigh_{survivor_id}_{side}",
+            loc(ox, 0.13, 0.20),
+            [0.12, 0.12, 0.28],
+            rot=[-0.22, yaw, 0.0],
+            color="#273449",
+            roughness=0.88,
+            flat_shading=True,
+            solid=False,
+        )
+        b.add_box(
+            f"survivor_shin_{survivor_id}_{side}",
+            loc(ox, 0.09, 0.38),
+            [0.11, 0.11, 0.24],
+            rot=[0.35, yaw, 0.0],
+            color="#1e293b",
+            roughness=0.88,
+            flat_shading=True,
+            solid=False,
+        )
+        b.add_box(
+            f"survivor_boot_{survivor_id}_{side}",
+            loc(ox, 0.06, 0.50),
+            [0.11, 0.12, 0.15],
+            rot=[0.0, yaw, 0.0],
+            color="#292524",
+            roughness=0.9,
+            solid=False,
+        )
+
+    # Torso in high-visibility jacket + reflective silver USAR chest band
+    b.add_box(
+        f"survivor_torso_{survivor_id}",
+        loc(0.0, 0.33, -0.02),
+        [0.32, 0.34, 0.20],
+        rot=[-0.14, yaw, 0.0],
+        color=vest_color,
+        emissive=vest_color,
+        emissive_intensity=0.22,
+        roughness=0.68,
+        flat_shading=True,
+        solid=False,
+    )
+    b.add_box(
+        f"survivor_stripe_{survivor_id}",
+        loc(0.0, 0.34, -0.015),
+        [0.335, 0.055, 0.215],
+        rot=[-0.14, yaw, 0.0],
+        color="#e2e8f0",
+        emissive="#cbd5e1",
+        emissive_intensity=0.45,
+        roughness=0.35,
+        solid=False,
+    )
+
+    # Resting arm + animated waving arm (`survivor_wave_arm_*` oscillates in levelSceneBuilder)
+    b.add_box(
+        f"survivor_arm_rest_{survivor_id}",
+        loc(-0.21, 0.28, 0.08),
+        [0.09, 0.26, 0.09],
+        rot=[0.65, yaw, 0.22],
+        color=vest_color,
+        roughness=0.72,
+        flat_shading=True,
+        solid=False,
+    )
+    b.add_box(
+        f"survivor_wave_arm_{survivor_id}",
+        loc(0.23, 0.54, 0.03),
+        [0.09, 0.30, 0.09],
+        rot=[-0.18, yaw, -0.45],
+        color=vest_color,
+        emissive=vest_color,
+        emissive_intensity=0.28,
+        roughness=0.68,
+        flat_shading=True,
+        solid=False,
+    )
+
+    # Head + safety helmet
+    b.add_poly(
+        f"survivor_head_{survivor_id}",
+        "dodecahedron",
+        loc(0.0, 0.58, -0.05),
+        [0.105, 0],
+        color="#d6a584",
+        roughness=0.78,
+        flat_shading=True,
+    )
+    b.add_poly(
+        f"survivor_helmet_{survivor_id}",
+        "sphere",
+        loc(0.0, 0.63, -0.05),
+        [0.118, 10, 8],
+        scale=[1.05, 0.72, 1.12],
+        color=hat_color,
+        emissive=hat_color,
+        emissive_intensity=0.25,
+        roughness=0.42,
+        flat_shading=True,
+    )
+
+    # Ground SOS flare / beacon ring (turns emerald-cyan when rescued!)
+    b.add_poly(
+        f"survivor_sos_ring_{survivor_id}",
+        "torus",
+        loc(0.0, 0.02, 0.14),
+        [0.48, 0.022, 6, 24],
+        rot=[math.pi / 2.0, 0.0, 0.0],
+        color="#fbbf24",
+        emissive="#f59e0b",
+        emissive_intensity=0.95,
+    )
+    # Extraction drone sky-beam (hidden at tiny opacity/scale until tagged by robot!)
+    b.add_cylinder(
+        f"rescue_drone_beam_{survivor_id}",
+        loc(0.0, 1.85, 0.14),
+        0.09,
+        0.24,
+        3.7,
+        segments=12,
+        color="#38bdf8",
+        emissive="#22d3ee",
+        emissive_intensity=1.25,
+        opacity=0.015,
+        solid=False,
+    )
+
+
+def _add_casualty_body(
+    b: _SceneBuilder,
+    body_id: str,
+    x: float,
+    y0: float,
+    z: float,
+    yaw: float = 0.0,
+) -> None:
+    """
+    Prone motionless disaster casualty partially covered by a weathered gray-olive
+    tarp beside fallen masonry rubble (visually distinct from seated waving survivors).
+    """
+    cs, sn = math.cos(yaw), math.sin(yaw)
+
+    def loc(lx: float, ly: float, lz: float) -> list[float]:
+        return [x + lx * cs + lz * sn, y0 + ly, z - lx * sn + lz * cs]
+
+    # Solid low collider around the prone figure so robots step around / inspect cleanly
+    b.add_box(
+        f"body_col_{body_id}",
+        loc(0.0, 0.09, 0.0),
+        [0.46, 0.18, 1.28],
+        rot=[0.0, yaw, 0.0],
+        solid=True,
+        visual=False,
+    )
+    # Draped weathered disaster tarp / blanket over torso & legs
+    b.add_box(
+        f"body_tarp_main_{body_id}",
+        loc(0.0, 0.085, -0.05),
+        [0.42, 0.15, 0.96],
+        rot=[0.02, yaw, 0.03],
+        color="#47534e",
+        roughness=0.94,
+        flat_shading=True,
+        solid=False,
+    )
+    b.add_poly(
+        f"body_tarp_head_{body_id}",
+        "dodecahedron",
+        loc(-0.02, 0.095, -0.58),
+        [0.13, 0],
+        scale=[1.1, 0.68, 1.15],
+        color="#3b4440",
+        roughness=0.95,
+        flat_shading=True,
+    )
+    # Protruding dusty work boots at foot of tarp + fallen concrete chunk & dim triage-black/red marker
+    for side, ox, tilt in (("l", -0.10, -0.28), ("r", 0.11, 0.34)):
+        b.add_box(
+            f"body_boot_{body_id}_{side}",
+            loc(ox, 0.065, 0.52),
+            [0.10, 0.13, 0.18],
+            rot=[0.18, yaw, tilt],
+            color="#272422",
+            roughness=0.92,
+            flat_shading=True,
+            solid=False,
+        )
+    b.add_box(
+        f"body_arm_limp_{body_id}",
+        loc(0.27, 0.045, -0.12),
+        [0.14, 0.08, 0.34],
+        rot=[0.0, yaw + 0.32, 0.0],
+        color="#334155",
+        roughness=0.9,
+        flat_shading=True,
+        solid=False,
+    )
+    b.add_poly(
+        f"body_masonry_{body_id}",
+        "dodecahedron",
+        loc(-0.28, 0.11, -0.18),
+        [0.18, 0],
+        scale=[1.25, 0.65, 1.05],
+        color="#3f3f46",
+        roughness=0.94,
+        flat_shading=True,
+    )
+    b.add_cylinder(
+        f"body_tag_marker_{body_id}",
+        loc(0.30, 0.12, 0.24),
+        0.022,
+        0.022,
+        0.24,
+        segments=6,
+        color="#991b1b",
+        emissive="#7f1d1d",
+        emissive_intensity=0.55,
+        solid=False,
+    )
+
+
 def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
     b = _SceneBuilder()
     hfield_spec, hfield_bytes = build_ruined_city_hfield()
@@ -831,6 +1107,29 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
             solid=False,
         )
 
+    # =========================================================================
+    # LIVING SURVIVORS TO RESCUE (5) & CASUALTY BODIES (5) ACROSS DISASTER ZONES
+    # =========================================================================
+    survivors_spec = [
+        ("overpass", -1.15, ry(-1.15, 5.45), 5.45, 0.18, "#f97316", "#facc15"),
+        ("factory", 9.05, ry(9.05, 8.85), 8.85, -0.65, "#14b8a6", "#f8fafc"),
+        ("catwalk", -9.20, catwalk_y, 7.75, 1.52, "#eab308", "#fb923c"),
+        ("helipad", -0.95, heli_y, 19.35, 0.42, "#38bdf8", "#facc15"),
+        ("subway", 1.05, 0.22, -4.85, -0.35, "#fb923c", "#e2e8f0"),
+    ]
+    for sid, sx, sy, sz, syaw, vcol, hcol in survivors_spec:
+        _add_living_survivor(b, sid, sx, sy, sz, yaw=syaw, vest_color=vcol, hat_color=hcol)
+
+    bodies_spec = [
+        ("boulevard", 1.75, ry(1.75, 3.85), 3.85, 0.42),
+        ("rubble", 6.85, ry(6.85, 4.35), 4.35, -0.85),
+        ("refinery", -5.75, ry(-5.75, 6.55), 6.55, 1.15),
+        ("crater", -1.75, ry(-1.75, 12.15), 12.15, -0.35),
+        ("alley", -2.85, ry(-2.85, -2.65), -2.65, 2.15),
+    ]
+    for bid, bx, by, bz, byaw in bodies_spec:
+        _add_casualty_body(b, bid, bx, by, bz, yaw=byaw)
+
     # Interactive pushable hazard drum blocking the central rescue lane (0.0, 1.55)
     drum_y0 = ry(0.0, 1.55)
     dynamic_props = [
@@ -865,7 +1164,7 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
         "schemaVersion": 2,
         "id": "ruined_city",
         "name": "Burning Ruined City (Rescue Zone)",
-        "subtitle": "Buckled-asphalt USAR sector · collapsed overpass, rubble maze, pushable hazard drum, I-beam bridge & helipad",
+        "subtitle": "USAR search & rescue sector · 5 survivors to locate, casualties, collapsed overpass, rubble maze & helipad",
         "worldOriginThree": [0.0, 0.0, 0.0],
         "skyboxDir": "",
         "skyPalette": "burning-ruins",

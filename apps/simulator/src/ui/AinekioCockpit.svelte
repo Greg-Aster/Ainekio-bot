@@ -131,6 +131,9 @@ const ui = $state<{
 			achievements: [],
 			unlockedCount: 0,
 			totalCount: 0,
+			humansRescuedCount: 0,
+			humansTotalCount: 0,
+			rescuedSurvivorIds: [],
 			destroyButtonPressed: false,
 			plantWatered: false,
 			waterSpillActive: false,
@@ -1658,6 +1661,28 @@ const bodyControlStatusText = $derived(
 					</span>
 				</div>
 
+				{#if inter.humansTotalCount > 0}
+					<div
+						class="achv-rescue-counter-card"
+						data-testid="humans-rescued-counter"
+					>
+						<div class="achv-rescue-icon" aria-hidden="true">🛟</div>
+						<div class="achv-rescue-copy">
+							<div class="achv-rescue-headline">
+								<span>Humans Rescued</span>
+								<strong class="achv-rescue-num">
+									{inter.humansRescuedCount} / {inter.humansTotalCount}
+								</strong>
+							</div>
+							<div class="achv-rescue-sub">
+								{inter.humansRescuedCount >= inter.humansTotalCount
+									? "All living survivors tagged — heavy-lift rescue drones inbound!"
+									: "Locate living survivors in the ruins to summon larger rescue drones."}
+							</div>
+						</div>
+					</div>
+				{/if}
+
 				<div class="achv-toolbar">
 					<button
 						type="button"
@@ -1668,7 +1693,7 @@ const bodyControlStatusText = $derived(
 						<HudIcon name="reset" size={14} />
 						<span>Reset Robot &amp; Level Props</span>
 					</button>
-					{#if inter.unlockedCount > 0}
+					{#if inter.unlockedCount > 0 || inter.humansRescuedCount > 0}
 						<button
 							type="button"
 							class="btn icon-text-btn"
@@ -1685,7 +1710,8 @@ const bodyControlStatusText = $derived(
 					{#each inter.achievements as achv (achv.id)}
 						{@const mismatch =
 							(achv.suitability === "v1-v2-compact" && activeRobot.id === "v3") ||
-							(achv.suitability === "v3-heavyweight" && activeRobot.id !== "v3")}
+							(achv.suitability === "v3-heavyweight" && activeRobot.id !== "v3") ||
+							achv.suitability === "future-extreme"}
 						<div
 							class="achv-item"
 							class:unlocked={achv.unlocked}
@@ -5167,6 +5193,55 @@ const bodyControlStatusText = $derived(
 		background: rgba(245, 158, 11, 0.18);
 		border-color: rgba(245, 158, 11, 0.5);
 		color: #fcd34d;
+	}
+	.achv-suit-pill[data-suit="future-extreme"] {
+		background: rgba(244, 63, 94, 0.18);
+		border-color: rgba(251, 113, 133, 0.55);
+		color: #fda4af;
+	}
+	.achv-rescue-counter-card {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 9px 12px;
+		border-radius: 10px;
+		background: linear-gradient(
+			90deg,
+			rgba(13, 148, 136, 0.24),
+			rgba(14, 116, 144, 0.18)
+		);
+		border: 1px solid rgba(45, 212, 191, 0.48);
+	}
+	.achv-rescue-icon {
+		font-size: 22px;
+		line-height: 1;
+		flex-shrink: 0;
+	}
+	.achv-rescue-copy {
+		flex: 1;
+		min-width: 0;
+	}
+	.achv-rescue-headline {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-size: 13px;
+		font-weight: 700;
+		color: #f0fdfa;
+	}
+	.achv-rescue-num {
+		padding: 1px 9px;
+		border-radius: 999px;
+		background: rgba(20, 184, 166, 0.26);
+		border: 1px solid rgba(94, 234, 212, 0.6);
+		color: #5eead4;
+		font-size: 12px;
+	}
+	.achv-rescue-sub {
+		margin-top: 2px;
+		font-size: 11.5px;
+		color: #cbd5e1;
 	}
 	.achv-unlocked-pill {
 		margin-left: auto;

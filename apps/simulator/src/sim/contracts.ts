@@ -283,7 +283,11 @@ export type DynamicPropPose = {
 	readonly quatMjWxyz: readonly [number, number, number, number];
 };
 
-export type AchievementSuitability = "all" | "v1-v2-compact" | "v3-heavyweight";
+export type AchievementSuitability =
+	| "all"
+	| "v1-v2-compact"
+	| "v3-heavyweight"
+	| "future-extreme";
 
 export type LevelAchievementView = {
 	readonly id: string;
@@ -312,6 +316,9 @@ export type LevelInteractiveState = {
 	readonly achievements: readonly LevelAchievementView[];
 	readonly unlockedCount: number;
 	readonly totalCount: number;
+	readonly humansRescuedCount: number;
+	readonly humansTotalCount: number;
+	readonly rescuedSurvivorIds: readonly string[];
 	readonly destroyButtonPressed: boolean;
 	readonly plantWatered: boolean;
 	readonly waterSpillActive: boolean;

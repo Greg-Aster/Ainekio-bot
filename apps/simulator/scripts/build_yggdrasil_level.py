@@ -178,28 +178,30 @@ class _SceneBuilder:
         opacity: float = 1.0,
         flat_shading: bool = True,
         solid: bool = True,
+        visual: bool = True,
     ) -> None:
         pid = self._uid(name)
         q = quat if quat is not None else _euler_xyz_to_quat_xyzw(*(rot or [0.0, 0.0, 0.0]))
-        entry: dict[str, Any] = {
-            "id": pid,
-            "shape": "cylinder",
-            "pos": _r(pos),
-            "quat": _r(q, 5),
-            "scale": [1, 1, 1],
-            "args": _r([r_top, r_bot, height, segments]),
-            "color": color,
-            "metalness": round(metalness, 3),
-            "roughness": round(roughness, 3),
-        }
-        if emissive:
-            entry["emissive"] = emissive
-            entry["emissiveIntensity"] = round(emissive_intensity, 3)
-        if opacity < 0.999:
-            entry["opacity"] = round(opacity, 3)
-        if flat_shading:
-            entry["flatShading"] = True
-        self.primitives.append(entry)
+        if visual and opacity > 0.01:
+            entry: dict[str, Any] = {
+                "id": pid,
+                "shape": "cylinder",
+                "pos": _r(pos),
+                "quat": _r(q, 5),
+                "scale": [1, 1, 1],
+                "args": _r([r_top, r_bot, height, segments]),
+                "color": color,
+                "metalness": round(metalness, 3),
+                "roughness": round(roughness, 3),
+            }
+            if emissive:
+                entry["emissive"] = emissive
+                entry["emissiveIntensity"] = round(emissive_intensity, 3)
+            if opacity < 0.999:
+                entry["opacity"] = round(opacity, 3)
+            if flat_shading:
+                entry["flatShading"] = True
+            self.primitives.append(entry)
         if solid:
             rad = max(r_top, r_bot)
             self.colliders.append(
