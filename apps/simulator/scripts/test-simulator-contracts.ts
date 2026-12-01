@@ -31,12 +31,6 @@ import {
 	versionedAssetUrl,
 } from "../src/sim/contracts";
 import {
-	type GamepadLike,
-	GamepadPoller,
-	computeGamepadWalkSpeed,
-	detectGamepadProfile,
-} from "../src/sim/gamepadInput";
-import {
 	SIMULATOR_DOCS_URL,
 	SIMULATOR_GITHUB_BOT_URL,
 	SIMULATOR_GITHUB_ENGINE_URL,
@@ -1501,69 +1495,6 @@ function testSimulatorHudWorkspaceContracts(): void {
 	assert.equal(poseIconForMotion("wave_fr"), "pose-wave");
 }
 
-function testGamepadPs4AndStandardMapping(): void {
-	const makeButtons = (
-		pressedIndices: readonly number[],
-		analogValues: Readonly<Record<number, number>> = {},
-	) =>
-		Array.from({ length: 17 }, (_, idx) => ({
-			pressed: pressedIndices.includes(idx),
-			value: analogValues[idx] ?? (pressedIndices.includes(idx) ? 1 : 0),
-		}));
-
-	// 1. Standard W3C DualShock 4 (Chrome / Safari / Edge on laptop over USB or Bluetooth)
-	const ds4Standard: GamepadLike = {
-		index: 0,
-		id: "Sony Interactive Entertainment Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)",
-		connected: true,
-		mapping: "standard",
-		axes: [0.05, -1.0, 0.8, 0.0], // tiny drift on LX (< deadzone), full forward LY, right stick yaw RX
-		buttons: makeButtons([0, 7], { 7: 0.5 }), // Cross (Stand) + half R2 throttle
-	};
-	const prof = detectGamepadProfile(ds4Standard);
-	assert.equal(prof.brand, "ps4");
-	assert.equal(prof.shortLabel, "PS4");
-	assert.equal(prof.displayName, "PS4 DualShock 4");
-
-	const poller = new GamepadPoller();
-	const f1 = poller.poll([ds4Standard]);
-	assert.ok(f1);
-	assert.ok(Math.abs(f1.leftX) < 0.08);
-	assert.ok(f1.leftY < -0.98);
-	assert.ok(f1.rightX > 0.7);
-	assert.equal(f1.r2, 0.5);
-	assert.deepEqual(f1.justPressed, ["south"]);
-
-	// Holding Cross on next frame does NOT re-fire rising-edge justPressed
-	const f2 = poller.poll([ds4Standard]);
-	assert.ok(f2);
-	assert.deepEqual(f2.justPressed, []);
-
-	// 2. Raw Linux / Firefox DualShock 4 HID (mapping === "", axes[2]/axes[5] resting at -1 triggers, axes[3]/axes[4] = Right Stick!)
-	const ds4RawHid: GamepadLike = {
-		index: 1,
-		id: "054c-09cc-Sony Interactive Entertainment Wireless Controller",
-		connected: true,
-		mapping: "",
-		axes: [0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, -1.0], // Resting triggers (-1) must NOT spin camera; hatY=-1 = D-Pad Up!
-		buttons: makeButtons([]),
-	};
-	const fRaw = poller.poll([null, ds4RawHid]);
-	assert.ok(fRaw);
-	assert.equal(fRaw.profile.brand, "ps4");
-	assert.equal(fRaw.rightX, 0);
-	assert.equal(fRaw.rightY, 0);
-	assert.equal(fRaw.l2, 0);
-	assert.equal(fRaw.r2, 0);
-	assert.deepEqual(fRaw.justPressed, ["dpadUp"]);
-
-	// 3. Speed modulation with L2 precision brake & R2 sprint boost
-	assert.equal(computeGamepadWalkSpeed(100, 0, 0, false), 100);
-	assert.ok(computeGamepadWalkSpeed(100, 1.0, 0, false) <= 55);
-	assert.ok(computeGamepadWalkSpeed(100, 0, 1.0, false) >= 170);
-	assert.equal(computeGamepadWalkSpeed(100, 0, 1.0, true), 100);
-}
-
 testCoordinateTransforms();
 testOrbitCameraLookUpAndContinuity();
 testProtocolBinaryCodecs();
@@ -1575,7 +1506,6 @@ testBodyControlLaunchAndPairingContracts();
 testVersionedAssetUrls();
 testLevelInteractionsAndAchievements();
 testSimulatorHudWorkspaceContracts();
-testGamepadPs4AndStandardMapping();
 console.log(
 	"All simulator.ainek.io contract, asset, multiplayer, Body Control launch/pairing, Neural Gait, Neural Pose, and PoseManifold parity checks passed.",
 );

@@ -41,8 +41,6 @@ export class SimulatorViewport {
 	#orbitYaw = 0.72;
 	#orbitPitch = 0.36;
 	#orbitDistance = 0.92;
-	#followYawOffset = 0;
-	#followPitchOffset = 0;
 
 	#dragging = false;
 	#panMode = false;
@@ -116,8 +114,6 @@ export class SimulatorViewport {
 
 	async loadLevel(level: LevelDefinition): Promise<void> {
 		await this.#levelBuilder.loadLevel(level);
-		this.#followYawOffset = 0;
-		this.#followPitchOffset = 0;
 		this.#setOrbitFromVectors(
 			new THREE.Vector3(
 				level.defaultCameraPos[0],
@@ -152,32 +148,10 @@ export class SimulatorViewport {
 	}
 
 	focusRobot(): void {
-		this.#followYawOffset = 0;
-		this.#followPitchOffset = 0;
 		const pos = this.#robotRig.getWorldPosition();
 		this.#orbitTarget.set(pos.x, Math.max(0.12, pos.y + 0.06), pos.z);
 		this.#orbitDistance = 0.85;
 		this.#syncOrbitCamera();
-	}
-
-	rotateCameraByAxes(rightX: number, rightY: number, dtSec: number): void {
-		if (Math.abs(rightX) < 0.01 && Math.abs(rightY) < 0.01) {
-			return;
-		}
-		if (this.#cameraMode === "orbit") {
-			this.#orbitYaw -= rightX * 2.15 * dtSec;
-			this.#orbitPitch = Math.max(
-				ORBIT_PITCH_MIN_RAD,
-				Math.min(ORBIT_PITCH_MAX_RAD, this.#orbitPitch + rightY * 1.45 * dtSec),
-			);
-			this.#syncOrbitCamera();
-		} else if (this.#cameraMode === "follow") {
-			this.#followYawOffset -= rightX * 2.15 * dtSec;
-			this.#followPitchOffset = Math.max(
-				-0.25,
-				Math.min(0.72, this.#followPitchOffset + rightY * 1.35 * dtSec),
-			);
-		}
 	}
 
 	applyRobotPose(pose: VirtualRobotPoseInput): void {
@@ -266,19 +240,10 @@ export class SimulatorViewport {
 			} else {
 				flatFwd.normalize();
 			}
-			if (Math.abs(this.#followYawOffset) > 1e-4) {
-				const cosY = Math.cos(this.#followYawOffset);
-				const sinY = Math.sin(this.#followYawOffset);
-				const rx = flatFwd.x * cosY + flatFwd.z * sinY;
-				const rz = -flatFwd.x * sinY + flatFwd.z * cosY;
-				flatFwd.set(rx, 0, rz);
-			}
-			const dist = 0.72 * Math.cos(this.#followPitchOffset * 0.55);
-			const heightOff = 0.34 + Math.sin(this.#followPitchOffset) * 0.48;
 			const desiredPos = new THREE.Vector3(
-				robotPos.x - flatFwd.x * dist + flatFwd.z * 0.16,
-				Math.max(0.16, robotPos.y + heightOff),
-				robotPos.z - flatFwd.z * dist - flatFwd.x * 0.16,
+				robotPos.x - flatFwd.x * 0.72 + flatFwd.z * 0.16,
+				Math.max(0.26, robotPos.y + 0.34),
+				robotPos.z - flatFwd.z * 0.72 - flatFwd.x * 0.16,
 			);
 			const alpha = 1 - Math.exp(-dt * 6.5);
 			this.#camera.position.lerp(desiredPos, alpha);
