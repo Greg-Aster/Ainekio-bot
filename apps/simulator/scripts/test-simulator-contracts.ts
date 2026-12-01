@@ -1259,18 +1259,17 @@ function testSimulatorHudWorkspaceContracts(): void {
 	assert.ok(DEFAULT_MUSIC_VOLUME <= 0.25);
 	assert.equal(DEFAULT_AMBIENCE_VOLUME, 0.45);
 	assert.equal(DEFAULT_SFX_VOLUME, 0.8);
-	// UI click/back/select sounds must stay subtle & short (never 1.36s loud portal swooshes)
-	for (const uiSfx of ["select", "soft", "open", "back", "sweep"] as const) {
-		const def = WORLD_SFX_CATALOG[uiSfx];
-		assert.ok(def.volume <= 0.22, `UI SFX ${uiSfx} too loud (${def.volume})`);
+	// All catalog SFX (UI clicks & world prop cues) must stay subtle & bounded
+	for (const [sfxId, def] of Object.entries(WORLD_SFX_CATALOG)) {
+		assert.ok(def.volume <= 0.16, `SFX ${sfxId} too loud (${def.volume})`);
 		assert.ok(
-			def.maxDurationS && def.maxDurationS <= 0.26,
-			`UI SFX ${uiSfx} missing short maxDurationS`,
+			def.maxDurationS && def.maxDurationS <= 0.6,
+			`SFX ${sfxId} missing bounded maxDurationS`,
 		);
 		assert.notEqual(
 			def.src,
 			"/audio/sfx/interface-back.mp3",
-			`UI SFX ${uiSfx} must not use 1.36s loud interface-back.mp3`,
+			`SFX ${sfxId} must not use 1.36s loud interface-back.mp3`,
 		);
 	}
 	const audioEngine = new WorldAudioEngine();

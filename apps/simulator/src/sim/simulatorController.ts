@@ -514,7 +514,7 @@ export class AinekioSimulatorController {
 			this.#bcRehandshakeOnRobotReady = true;
 		}
 		this.#clearActiveWalk();
-		this.#worldAudio.playSfx("portal-activate");
+		this.#worldAudio.playSfx("soft");
 		this.#lastCommandLog = `Loading ${desc.name} on demand...`;
 		this.#emitSnapshot();
 
@@ -558,7 +558,7 @@ export class AinekioSimulatorController {
 		}
 		this.#interactions.setContext(this.#levelId, this.#robotModel);
 		this.#clearActiveWalk();
-		this.#worldAudio.playSfx("portal-activate");
+		this.#worldAudio.playSfx("sweep");
 		this.#worldAudio.setLevelAudio(summary.audio);
 		this.#lastCommandLog = `Loading ${summary.name} on demand...`;
 		this.#emitSnapshot();
@@ -606,7 +606,7 @@ export class AinekioSimulatorController {
 		if (displayName !== undefined) {
 			this.#multiplayer.setDisplayName(displayName);
 		}
-		this.#worldAudio.playSfx("portal-activate");
+		this.#worldAudio.playSfx("soft");
 		await this.#multiplayer.hostRoom(roomName);
 		if (this.#multiplayerSnapshot.status === "connected") {
 			this.#worldAudio.playSystemSfx("link-up");
@@ -623,7 +623,7 @@ export class AinekioSimulatorController {
 		if (displayName !== undefined) {
 			this.#multiplayer.setDisplayName(displayName);
 		}
-		this.#worldAudio.playSfx("portal-activate");
+		this.#worldAudio.playSfx("soft");
 		await this.#multiplayer.joinRoom(roomName);
 		if (this.#multiplayerSnapshot.status === "connected") {
 			this.#worldAudio.playSystemSfx("link-up");
@@ -814,12 +814,10 @@ export class AinekioSimulatorController {
 			return;
 		}
 		this.#clearActiveWalk();
-		if (name === "stand") {
-			this.#worldAudio.playSfx("portal-awaken");
-		} else if (name === "neutral" || name === "sit" || name === "lay") {
-			this.#worldAudio.playSfx("select");
+		if (name === "neutral" || name === "sit" || name === "lay") {
+			this.#worldAudio.playSfx("soft");
 		} else {
-			this.#worldAudio.playSfx("portal-reveal");
+			this.#worldAudio.playSfx("select");
 		}
 		if (
 			this.#engineMode === "neural" &&
@@ -1059,7 +1057,7 @@ export class AinekioSimulatorController {
 		this.#interactions.resetRunState();
 		this.#viewport.syncInteractiveVisuals(this.#interactions.snapshot());
 		this.#clearActiveWalk();
-		this.#worldAudio.playSfx("portal-awaken");
+		this.#worldAudio.playSfx("soft");
 		this.#postWorker({
 			type: "reset-pose",
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),

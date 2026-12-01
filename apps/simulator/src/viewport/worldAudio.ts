@@ -46,66 +46,70 @@ export type SystemSfxId =
 export const WORLD_SFX_CATALOG: Record<WorldSfxId, SfxDef> = {
 	select: {
 		src: "/audio/sfx/interface-click-tone.mp3",
-		volume: 0.2,
-		rate: 1.06,
-		rateJitter: 0.03,
-		cooldownMs: 55,
-		maxDurationS: 0.14,
-	},
-	soft: {
-		src: "/audio/sfx/interface-click-tone.mp3",
 		volume: 0.14,
+		rate: 1.05,
 		rateJitter: 0.03,
 		cooldownMs: 55,
 		maxDurationS: 0.12,
 	},
+	soft: {
+		src: "/audio/sfx/interface-click-tone.mp3",
+		volume: 0.1,
+		rateJitter: 0.03,
+		cooldownMs: 55,
+		maxDurationS: 0.1,
+	},
 	open: {
 		src: "/audio/sfx/interface-open.mp3",
-		volume: 0.18,
+		volume: 0.09,
 		rateJitter: 0.03,
 		cooldownMs: 110,
-		maxDurationS: 0.24,
+		maxDurationS: 0.2,
 	},
 	back: {
 		src: "/audio/sfx/interface-click-tone.mp3",
-		volume: 0.15,
-		rate: 0.88,
+		volume: 0.11,
+		rate: 0.9,
 		rateJitter: 0.03,
 		cooldownMs: 90,
-		maxDurationS: 0.14,
+		maxDurationS: 0.12,
 	},
 	sweep: {
 		src: "/audio/sfx/interface-sweep.mp3",
-		volume: 0.16,
+		volume: 0.08,
 		rate: 1.05,
 		rateJitter: 0.04,
 		cooldownMs: 100,
-		maxDurationS: 0.22,
+		maxDurationS: 0.2,
 	},
 	"portal-activate": {
 		src: "/audio/sfx/portal-activate.mp3",
-		volume: 0.26,
+		volume: 0.1,
 		rateJitter: 0.02,
 		cooldownMs: 380,
+		maxDurationS: 0.55,
 	},
 	"portal-awaken": {
 		src: "/audio/sfx/portal-awaken.mp3",
-		volume: 0.24,
+		volume: 0.14,
 		rateJitter: 0.02,
 		cooldownMs: 420,
+		maxDurationS: 0.55,
 	},
 	"portal-impact": {
 		src: "/audio/sfx/portal-impact.mp3",
-		volume: 0.3,
-		rate: 0.88,
+		volume: 0.11,
+		rate: 0.9,
 		rateJitter: 0.05,
 		cooldownMs: 180,
+		maxDurationS: 0.5,
 	},
 	"portal-reveal": {
 		src: "/audio/sfx/portal-reveal.mp3",
-		volume: 0.24,
+		volume: 0.11,
 		rateJitter: 0.03,
 		cooldownMs: 200,
+		maxDurationS: 0.5,
 	},
 };
 
@@ -565,16 +569,16 @@ export class WorldAudioEngine {
 		const now = ctx.currentTime;
 		const osc = ctx.createOscillator();
 		const gain = ctx.createGain();
-		osc.type = "triangle";
-		osc.frequency.setValueAtTime(pinned ? 520 : 760, now);
-		osc.frequency.exponentialRampToValueAtTime(pinned ? 210 : 1080, now + 0.06);
+		osc.type = "sine";
+		osc.frequency.setValueAtTime(pinned ? 460 : 620, now);
+		osc.frequency.exponentialRampToValueAtTime(pinned ? 240 : 820, now + 0.05);
 		gain.gain.setValueAtTime(0.0001, now);
-		gain.gain.linearRampToValueAtTime(0.22, now + 0.006);
-		gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+		gain.gain.linearRampToValueAtTime(0.08, now + 0.005);
+		gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
 		osc.connect(gain);
 		gain.connect(this.#sfxMasterGain);
 		osc.start(now);
-		osc.stop(now + 0.075);
+		osc.stop(now + 0.065);
 	}
 
 	dispose(): void {
@@ -786,7 +790,7 @@ export class WorldAudioEngine {
 				filter.type = "lowpass";
 				filter.frequency.value = 310;
 				filter.Q.value = 0.8;
-				noiseGain.gain.value = 0.16;
+				noiseGain.gain.value = 0.14;
 				lfo.frequency.value = 0.07;
 				lfoDepth.gain.value = 45;
 
@@ -795,7 +799,7 @@ export class WorldAudioEngine {
 				const humGain = ctx.createGain();
 				hum.type = "sine";
 				hum.frequency.value = 118;
-				humGain.gain.value = 0.018;
+				humGain.gain.value = 0.012;
 				hum.connect(humGain);
 				humGain.connect(rigGain);
 				hum.start(now);
@@ -806,27 +810,27 @@ export class WorldAudioEngine {
 				filter.type = "bandpass";
 				filter.frequency.value = 440;
 				filter.Q.value = 1.65;
-				noiseGain.gain.value = 0.34;
+				noiseGain.gain.value = 0.2;
 				lfo.frequency.value = 0.12;
-				lfoDepth.gain.value = 210;
+				lfoDepth.gain.value = 180;
 				break;
 			}
 			case "moor-wind": {
 				filter.type = "bandpass";
 				filter.frequency.value = 290;
-				filter.Q.value = 2.8;
-				noiseGain.gain.value = 0.36;
+				filter.Q.value = 2.4;
+				noiseGain.gain.value = 0.22;
 				lfo.frequency.value = 0.09;
-				lfoDepth.gain.value = 140;
+				lfoDepth.gain.value = 120;
 				break;
 			}
 			case "ruins-fire": {
 				filter.type = "lowpass";
 				filter.frequency.value = 420;
 				filter.Q.value = 0.9;
-				noiseGain.gain.value = 0.28;
+				noiseGain.gain.value = 0.18;
 				lfo.frequency.value = 0.15;
-				lfoDepth.gain.value = 110;
+				lfoDepth.gain.value = 95;
 
 				// Gentle distant fire-crackle impulses
 				const crackleTimer = window.setInterval(() => {
@@ -838,10 +842,10 @@ export class WorldAudioEngine {
 					) {
 						return;
 					}
-					if (Math.random() < 0.65) {
+					if (Math.random() < 0.6) {
 						this.#playFireCracklePop(ctx, rigGain);
 					}
-				}, 220);
+				}, 260);
 				extraTimers.push(crackleTimer);
 				break;
 			}
@@ -849,15 +853,15 @@ export class WorldAudioEngine {
 				filter.type = "lowpass";
 				filter.frequency.value = 240;
 				filter.Q.value = 1.2;
-				noiseGain.gain.value = 0.22;
+				noiseGain.gain.value = 0.16;
 				lfo.frequency.value = 0.06;
-				lfoDepth.gain.value = 50;
+				lfoDepth.gain.value = 45;
 
 				const drone = ctx.createOscillator();
 				const droneGain = ctx.createGain();
 				drone.type = "triangle";
 				drone.frequency.value = 62;
-				droneGain.gain.value = 0.032;
+				droneGain.gain.value = 0.02;
 				drone.connect(droneGain);
 				droneGain.connect(rigGain);
 				drone.start(now);
@@ -868,15 +872,15 @@ export class WorldAudioEngine {
 				filter.type = "bandpass";
 				filter.frequency.value = 620;
 				filter.Q.value = 2.0;
-				noiseGain.gain.value = 0.16;
+				noiseGain.gain.value = 0.14;
 				lfo.frequency.value = 0.08;
-				lfoDepth.gain.value = 120;
+				lfoDepth.gain.value = 110;
 
 				const pad = ctx.createOscillator();
 				const padGain = ctx.createGain();
 				pad.type = "sine";
 				pad.frequency.value = 264;
-				padGain.gain.value = 0.014;
+				padGain.gain.value = 0.01;
 				pad.connect(padGain);
 				padGain.connect(rigGain);
 				pad.start(now);
@@ -888,9 +892,9 @@ export class WorldAudioEngine {
 				filter.type = "bandpass";
 				filter.frequency.value = 520;
 				filter.Q.value = 1.25;
-				noiseGain.gain.value = 0.28;
+				noiseGain.gain.value = 0.18;
 				lfo.frequency.value = 0.11;
-				lfoDepth.gain.value = 180;
+				lfoDepth.gain.value = 150;
 				break;
 			}
 		}
@@ -922,13 +926,13 @@ export class WorldAudioEngine {
 
 		const bp = ctx.createBiquadFilter();
 		bp.type = "bandpass";
-		bp.frequency.value = 1600 + Math.random() * 2200;
-		bp.Q.value = 3.2;
+		bp.frequency.value = 1500 + Math.random() * 1800;
+		bp.Q.value = 2.8;
 
 		const g = ctx.createGain();
-		const peak = 0.06 + Math.random() * 0.1;
+		const peak = 0.024 + Math.random() * 0.036;
 		g.gain.setValueAtTime(peak, now);
-		g.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+		g.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
 
 		src.connect(bp);
 		bp.connect(g);
@@ -1010,107 +1014,107 @@ export class WorldAudioEngine {
 		const modelWeight =
 			robotModel === "v3" ? 1.18 : robotModel === "v1" ? 0.88 : 1.0;
 
-		// 1a. Low chassis weight thud (78-210 Hz, natural 24ms resonator decay)
+		// 1a. Subtle chassis weight thud (76-190 Hz, gentle 20ms resonator decay)
 		const thudOsc = ctx.createOscillator();
 		const thudGain = ctx.createGain();
 		thudOsc.type = "triangle";
-		thudOsc.frequency.setValueAtTime(210 * modelPitch * jitter, t0);
-		thudOsc.frequency.exponentialRampToValueAtTime(78 * modelPitch, t0 + 0.068);
+		thudOsc.frequency.setValueAtTime(190 * modelPitch * jitter, t0);
+		thudOsc.frequency.exponentialRampToValueAtTime(76 * modelPitch, t0 + 0.058);
 
-		const thudPeak = clamp01(0.42 * modelWeight * velScale);
+		const thudPeak = clamp01(0.088 * modelWeight * velScale);
 		thudGain.gain.setValueAtTime(0.0001, t0);
-		thudGain.gain.linearRampToValueAtTime(thudPeak, t0 + 0.0025);
-		thudGain.gain.setTargetAtTime(0.0001, t0 + 0.0025, 0.024);
+		thudGain.gain.linearRampToValueAtTime(thudPeak, t0 + 0.003);
+		thudGain.gain.setTargetAtTime(0.0001, t0 + 0.003, 0.02);
 		thudOsc.connect(thudGain);
 		thudGain.connect(outNode);
 		thudOsc.start(t0);
-		thudOsc.stop(t0 + 0.095);
+		thudOsc.stop(t0 + 0.085);
 
-		// 1b. Polymer sole / deck mid-body knock (170-520 Hz) — clearly audible on
-		// laptop, monitor, and phone speakers that roll off below 150 Hz.
+		// 1b. Light polymer sole tap (160-395 Hz) — audible on laptop & monitor
+		// speakers while remaining gentle and unobtrusive during continuous walking.
 		const knockOsc = ctx.createOscillator();
 		const knockGain = ctx.createGain();
 		knockOsc.type = "sine";
 		const knockTop =
-			(surface === "meadow" ? 340 : surface === "stone" ? 520 : 475) *
+			(surface === "meadow" ? 290 : surface === "stone" ? 415 : 385) *
 			modelPitch *
 			jitter;
 		knockOsc.frequency.setValueAtTime(knockTop, t0);
 		knockOsc.frequency.exponentialRampToValueAtTime(
-			170 * modelPitch,
-			t0 + 0.042,
+			160 * modelPitch,
+			t0 + 0.036,
 		);
 
 		const knockPeak = clamp01(
-			(surface === "meadow" ? 0.3 : 0.44) * modelWeight * velScale,
+			(surface === "meadow" ? 0.058 : 0.082) * modelWeight * velScale,
 		);
 		knockGain.gain.setValueAtTime(0.0001, t0);
-		knockGain.gain.linearRampToValueAtTime(knockPeak, t0 + 0.002);
-		knockGain.gain.setTargetAtTime(0.0001, t0 + 0.002, 0.016);
+		knockGain.gain.linearRampToValueAtTime(knockPeak, t0 + 0.0025);
+		knockGain.gain.setTargetAtTime(0.0001, t0 + 0.0025, 0.014);
 		knockOsc.connect(knockGain);
 		knockGain.connect(outNode);
 		knockOsc.start(t0);
-		knockOsc.stop(t0 + 0.075);
+		knockOsc.stop(t0 + 0.068);
 
-		// 2. Surface contact transient (metal deck clack / stone tap / rubble crunch / meadow brush)
+		// 2. Soft surface contact texture (metal deck / stone / rubble / meadow)
 		const noiseSrc = ctx.createBufferSource();
 		noiseSrc.buffer = this.#ensureStepNoiseBuffer(ctx);
 		noiseSrc.playbackRate.value = modelPitch * jitter;
 
 		const filter = ctx.createBiquadFilter();
-		let texPeak = 0.65 * velScale;
-		let texTau = 0.018;
+		let texPeak = 0.115 * velScale;
+		let texTau = 0.015;
 		if (surface === "meadow") {
 			filter.type = "lowpass";
-			filter.frequency.value = 880 * jitter;
-			filter.Q.value = 0.85;
-			texPeak = 0.38 * velScale;
-			texTau = 0.022;
+			filter.frequency.value = 760 * jitter;
+			filter.Q.value = 0.8;
+			texPeak = 0.075 * velScale;
+			texTau = 0.018;
 		} else if (surface === "stone") {
 			filter.type = "bandpass";
-			filter.frequency.value = 1050 * jitter;
+			filter.frequency.value = 960 * jitter;
 			filter.Q.value = 1.05;
-			texPeak = 0.64 * velScale;
-			texTau = 0.016;
+			texPeak = 0.118 * velScale;
+			texTau = 0.014;
 		} else if (surface === "rubble") {
 			filter.type = "bandpass";
-			filter.frequency.value = 1320 * jitter;
+			filter.frequency.value = 1120 * jitter;
 			filter.Q.value = 0.9;
-			texPeak = 0.68 * velScale;
-			texTau = 0.024;
+			texPeak = 0.13 * velScale;
+			texTau = 0.019;
 		} else {
 			// metal lab deck
 			filter.type = "bandpass";
-			filter.frequency.value = 1260 * jitter;
-			filter.Q.value = 1.1;
-			texPeak = 0.62 * velScale;
-			texTau = 0.017;
+			filter.frequency.value = 1040 * jitter;
+			filter.Q.value = 1.05;
+			texPeak = 0.112 * velScale;
+			texTau = 0.015;
 		}
 
 		const texGain = ctx.createGain();
 		texGain.gain.setValueAtTime(0.0001, t0);
-		texGain.gain.linearRampToValueAtTime(clamp01(texPeak), t0 + 0.002);
-		texGain.gain.setTargetAtTime(0.0001, t0 + 0.002, texTau);
+		texGain.gain.linearRampToValueAtTime(clamp01(texPeak), t0 + 0.0025);
+		texGain.gain.setTargetAtTime(0.0001, t0 + 0.0025, texTau);
 		noiseSrc.connect(filter);
 		filter.connect(texGain);
 		texGain.connect(outNode);
 		noiseSrc.start(t0);
-		noiseSrc.stop(t0 + 0.085);
+		noiseSrc.stop(t0 + 0.075);
 
-		// 3. Subtle damped linkage / servo articulation cue
+		// 3. Whisper-quiet linkage articulation cue
 		const servoOsc = ctx.createOscillator();
 		const servoGain = ctx.createGain();
-		servoOsc.type = "triangle";
-		const servoBase = (footIndex < 2 ? 320 : 355) * modelPitch * jitter;
+		servoOsc.type = "sine";
+		const servoBase = (footIndex < 2 ? 300 : 330) * modelPitch * jitter;
 		servoOsc.frequency.setValueAtTime(servoBase, t0);
-		servoOsc.frequency.linearRampToValueAtTime(servoBase * 1.14, t0 + 0.032);
+		servoOsc.frequency.linearRampToValueAtTime(servoBase * 1.1, t0 + 0.028);
 		servoGain.gain.setValueAtTime(0.0001, t0);
-		servoGain.gain.linearRampToValueAtTime(0.055 * velScale, t0 + 0.004);
-		servoGain.gain.setTargetAtTime(0.0001, t0 + 0.004, 0.011);
+		servoGain.gain.linearRampToValueAtTime(0.014 * velScale, t0 + 0.004);
+		servoGain.gain.setTargetAtTime(0.0001, t0 + 0.004, 0.01);
 		servoOsc.connect(servoGain);
 		servoGain.connect(outNode);
 		servoOsc.start(t0);
-		servoOsc.stop(t0 + 0.048);
+		servoOsc.stop(t0 + 0.044);
 	}
 
 	#synthesizeSystemSfx(ctx: AudioContext, id: SystemSfxId): void {
@@ -1150,64 +1154,64 @@ export class WorldAudioEngine {
 
 		switch (id) {
 			case "message-in":
-				// Crisp, unmistakable two-note crystalline message ping (E5 -> B5 + octave shimmer)
-				tone("sine", 659.25, 659.25, 0, 0.14, 0.34);
-				tone("triangle", 1318.5, 1318.5, 0, 0.09, 0.09);
-				tone("sine", 987.77, 987.77, 0.075, 0.24, 0.38);
-				tone("sine", 1975.5, 1975.5, 0.075, 0.16, 0.1);
+				// Warm, polite two-note chime (D5 -> A5) balanced with room mix
+				tone("sine", 587.33, 587.33, 0, 0.13, 0.12);
+				tone("sine", 880.0, 880.0, 0.072, 0.2, 0.135);
+				tone("sine", 1760.0, 1760.0, 0.072, 0.12, 0.024);
 				break;
 			case "message-out":
-				// Clean subtle outgoing pop
-				tone("sine", 440, 587.33, 0, 0.085, 0.22);
+				// Subtle soft outgoing pop
+				tone("sine", 420, 523.25, 0, 0.075, 0.075);
 				break;
 			case "mic-on":
-				tone("sine", 523.25, 783.99, 0, 0.1, 0.26);
+				tone("sine", 493.88, 659.25, 0, 0.09, 0.095);
 				break;
 			case "mic-off":
-				tone("sine", 783.99, 523.25, 0, 0.1, 0.24);
+				tone("sine", 659.25, 493.88, 0, 0.09, 0.085);
 				break;
 			case "snap": {
-				// Mechanical camera shutter double-click
+				// Subtle mechanical camera shutter click
 				const noise = ctx.createBufferSource();
 				noise.buffer = this.#ensureStepNoiseBuffer(ctx);
-				noise.playbackRate.value = 1.9;
-				const hp = ctx.createBiquadFilter();
-				hp.type = "highpass";
-				hp.frequency.value = 1800;
+				noise.playbackRate.value = 1.8;
+				const bp = ctx.createBiquadFilter();
+				bp.type = "bandpass";
+				bp.frequency.value = 2100;
+				bp.Q.value = 1.4;
 				const g = ctx.createGain();
-				g.gain.setValueAtTime(0.26, now);
-				g.gain.exponentialRampToValueAtTime(0.0001, now + 0.042);
-				noise.connect(hp);
-				hp.connect(g);
+				g.gain.setValueAtTime(0.11, now);
+				g.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+				noise.connect(bp);
+				bp.connect(g);
 				g.connect(dest);
 				noise.start(now);
-				noise.stop(now + 0.048);
-				tone("triangle", 1400, 920, 0.045, 0.05, 0.18);
+				noise.stop(now + 0.04);
+				tone("sine", 1120, 780, 0.036, 0.04, 0.065);
 				break;
 			}
 			case "link-up":
-				tone("sine", 523.25, 523.25, 0, 0.09, 0.24);
-				tone("sine", 659.25, 659.25, 0.065, 0.09, 0.26);
-				tone("sine", 1046.5, 1046.5, 0.13, 0.2, 0.3);
+				tone("sine", 523.25, 523.25, 0, 0.085, 0.09);
+				tone("sine", 659.25, 659.25, 0.065, 0.085, 0.1);
+				tone("sine", 783.99, 783.99, 0.13, 0.17, 0.115);
 				break;
 			case "link-down":
-				tone("sine", 783.99, 783.99, 0, 0.09, 0.24);
-				tone("sine", 523.25, 392.0, 0.075, 0.18, 0.26);
+				tone("sine", 659.25, 659.25, 0, 0.085, 0.09);
+				tone("sine", 493.88, 392.0, 0.07, 0.16, 0.095);
 				break;
 			case "estop":
-				// Clean, damped mechanical power-down thump (no harsh sawtooth buzz)
-				tone("triangle", 260, 95, 0, 0.14, 0.2);
-				tone("sine", 180, 72, 0.04, 0.14, 0.18);
+				// Soft damped mechanical relay drop
+				tone("triangle", 230, 88, 0, 0.12, 0.1);
+				tone("sine", 165, 68, 0.035, 0.12, 0.085);
 				break;
 			case "achievement":
-				tone("sine", 523.25, 523.25, 0, 0.12, 0.28);
-				tone("sine", 659.25, 659.25, 0.08, 0.12, 0.3);
-				tone("sine", 783.99, 783.99, 0.16, 0.14, 0.32);
-				tone("sine", 1046.5, 1046.5, 0.24, 0.32, 0.36);
+				tone("sine", 523.25, 523.25, 0, 0.11, 0.1);
+				tone("sine", 659.25, 659.25, 0.075, 0.11, 0.11);
+				tone("sine", 783.99, 783.99, 0.15, 0.13, 0.12);
+				tone("sine", 1046.5, 1046.5, 0.225, 0.26, 0.13);
 				break;
 			case "short-circuit":
-				tone("sawtooth", 760, 140, 0, 0.2, 0.24);
-				tone("triangle", 480, 95, 0.05, 0.22, 0.18);
+				tone("triangle", 580, 130, 0, 0.18, 0.12);
+				tone("sine", 390, 92, 0.045, 0.18, 0.095);
 				this.#playFireCracklePop(ctx, dest);
 				break;
 		}
@@ -1222,30 +1226,30 @@ export class WorldAudioEngine {
 		const osc = ctx.createOscillator();
 		const g = ctx.createGain();
 		osc.type = "sine";
-		let f0 = 640;
-		let f1 = 760;
-		let dur = 0.032;
-		let peak = 0.07;
+		let f0 = 580;
+		let f1 = 680;
+		let dur = 0.028;
+		let peak = 0.045;
 		if (id === "open" || id === "portal-reveal") {
-			f0 = 520;
-			f1 = 780;
-			dur = 0.05;
-			peak = 0.09;
-		} else if (id === "back") {
-			f0 = 620;
-			f1 = 480;
-			dur = 0.04;
-			peak = 0.07;
-		} else if (id === "sweep") {
 			f0 = 480;
-			f1 = 680;
-			dur = 0.04;
-			peak = 0.06;
+			f1 = 690;
+			dur = 0.042;
+			peak = 0.055;
+		} else if (id === "back") {
+			f0 = 560;
+			f1 = 450;
+			dur = 0.034;
+			peak = 0.045;
+		} else if (id === "sweep") {
+			f0 = 440;
+			f1 = 600;
+			dur = 0.036;
+			peak = 0.04;
 		} else if (id === "portal-impact") {
-			f0 = 190;
-			f1 = 62;
-			dur = 0.085;
-			peak = 0.2;
+			f0 = 175;
+			f1 = 64;
+			dur = 0.075;
+			peak = 0.1;
 		}
 		osc.frequency.setValueAtTime(f0, now);
 		osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
