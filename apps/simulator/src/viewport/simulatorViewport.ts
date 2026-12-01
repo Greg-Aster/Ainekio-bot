@@ -36,11 +36,15 @@ export class SimulatorViewport {
 	readonly #remotePeers: RemotePeerManager;
 	readonly #resizeObserver: ResizeObserver;
 
-	#cameraMode: SimulatorCameraMode = "orbit";
+	#cameraMode: SimulatorCameraMode = "follow";
+	#activeModelId: RobotModelId = "v2";
 	#orbitTarget = new THREE.Vector3(0, 0.14, 0.12);
 	#orbitYaw = 0.72;
 	#orbitPitch = 0.36;
 	#orbitDistance = 0.92;
+	#followYawOffset = 0;
+	#followPitchOffset = 0;
+	#followDistance = 0.72;
 
 	#dragging = false;
 	#panMode = false;
@@ -82,12 +86,7 @@ export class SimulatorViewport {
 
 		this.#scene = new THREE.Scene();
 		const aspect = width / height;
-		this.#camera = new THREE.PerspectiveCamera(
-			aspect < 0.78 ? 56 : 48,
-			aspect,
-			0.015,
-			260,
-		);
+		this.#camera = new THREE.PerspectiveCamera(50, aspect, 0.015, 260);
 
 		this.#levelBuilder = new LevelSceneBuilder(this.#scene);
 		this.#robotRig = new ThreeVirtualRobotV2Rig(this.#scene, this.#renderer);
@@ -104,6 +103,8 @@ export class SimulatorViewport {
 		modelUrl = "/assets/robots/ainekio-v2.glb",
 		modelId: RobotModelId = "v2",
 	): Promise<void> {
+		this.#activeModelId = modelId;
+		this.#followDistance = modelId === "v3" ? 0.96 : 0.72;
 		await this.#robotRig.load(modelUrl, modelId);
 		if (modelId === "v3" && this.#orbitDistance < 0.95) {
 			this.#orbitDistance = 1.15;
@@ -114,6 +115,9 @@ export class SimulatorViewport {
 
 	async loadLevel(level: LevelDefinition): Promise<void> {
 		await this.#levelBuilder.loadLevel(level);
+		this.#followYawOffset = 0;
+		this.#followPitchOffset = 0;
+		this.#followDistance = this.#activeModelId === "v3" ? 0.96 : 0.72;
 		this.#setOrbitFromVectors(
 			new THREE.Vector3(
 				level.defaultCameraPos[0],
@@ -148,10 +152,35 @@ export class SimulatorViewport {
 	}
 
 	focusRobot(): void {
+		this.#followYawOffset = 0;
+		this.#followPitchOffset = 0;
+		this.#followDistance = this.#activeModelId === "v3" ? 0.96 : 0.72;
 		const pos = this.#robotRig.getWorldPosition();
 		this.#orbitTarget.set(pos.x, Math.max(0.12, pos.y + 0.06), pos.z);
 		this.#orbitDistance = 0.85;
-		this.#syncOrbitCamera();
+		if (this.#cameraMode === "orbit") {
+			this.#syncOrbitCamera();
+		}
+	}
+
+	rotateCameraByAxes(rightX: number, rightY: number, dtSec: number): void {
+		if (Math.abs(rightX) < 0.01 && Math.abs(rightY) < 0.01) {
+			return;
+		}
+		if (this.#cameraMode === "orbit") {
+			this.#orbitYaw -= rightX * 2.15 * dtSec;
+			this.#orbitPitch = Math.max(
+				ORBIT_PITCH_MIN_RAD,
+				Math.min(ORBIT_PITCH_MAX_RAD, this.#orbitPitch + rightY * 1.45 * dtSec),
+			);
+			this.#syncOrbitCamera();
+		} else if (this.#cameraMode === "follow") {
+			this.#followYawOffset -= rightX * 2.15 * dtSec;
+			this.#followPitchOffset = Math.max(
+				-0.25,
+				Math.min(0.72, this.#followPitchOffset + rightY * 1.35 * dtSec),
+			);
+		}
 	}
 
 	applyRobotPose(pose: VirtualRobotPoseInput): void {
@@ -200,7 +229,12 @@ export class SimulatorViewport {
 			ORBIT_PITCH_MIN_RAD,
 			Math.min(ORBIT_PITCH_MAX_RAD, Math.atan2(offset.y, horiz)),
 		);
-		this.#syncOrbitCamera();
+		if (this.#cameraMode === "orbit") {
+			this.#syncOrbitCamera();
+		} else if (this.#cameraMode === "follow" && !this.#robotRig.loaded) {
+			this.#camera.position.set(0.16, 0.4, -0.72);
+			this.#camera.lookAt(0, 0.14, 0.14);
+		}
 	}
 
 	#syncOrbitCamera(): void {
@@ -240,10 +274,22 @@ export class SimulatorViewport {
 			} else {
 				flatFwd.normalize();
 			}
+			if (Math.abs(this.#followYawOffset) > 1e-4) {
+				const cosY = Math.cos(this.#followYawOffset);
+				const sinY = Math.sin(this.#followYawOffset);
+				const rx = flatFwd.x * cosY + flatFwd.z * sinY;
+				const rz = -flatFwd.x * sinY + flatFwd.z * cosY;
+				flatFwd.set(rx, 0, rz);
+			}
+			const dist =
+				this.#followDistance * Math.cos(this.#followPitchOffset * 0.55);
+			const heightOff =
+				0.34 * (this.#followDistance / 0.72) +
+				Math.sin(this.#followPitchOffset) * (0.65 * this.#followDistance);
 			const desiredPos = new THREE.Vector3(
-				robotPos.x - flatFwd.x * 0.72 + flatFwd.z * 0.16,
-				Math.max(0.26, robotPos.y + 0.34),
-				robotPos.z - flatFwd.z * 0.72 - flatFwd.x * 0.16,
+				robotPos.x - flatFwd.x * dist + flatFwd.z * 0.16,
+				Math.max(0.16, robotPos.y + heightOff),
+				robotPos.z - flatFwd.z * dist - flatFwd.x * 0.16,
 			);
 			const alpha = 1 - Math.exp(-dt * 6.5);
 			this.#camera.position.lerp(desiredPos, alpha);
@@ -350,7 +396,7 @@ export class SimulatorViewport {
 	}
 
 	#onPointerDown = (event: PointerEvent) => {
-		if (this.#cameraMode !== "orbit") {
+		if (this.#cameraMode !== "orbit" && this.#cameraMode !== "follow") {
 			return;
 		}
 		this.#activePointers.set(event.pointerId, {
@@ -385,7 +431,10 @@ export class SimulatorViewport {
 	};
 
 	#onPointerMove = (event: PointerEvent) => {
-		if (!this.#dragging || this.#cameraMode !== "orbit") {
+		if (
+			!this.#dragging ||
+			(this.#cameraMode !== "orbit" && this.#cameraMode !== "follow")
+		) {
 			return;
 		}
 		if (this.#activePointers.has(event.pointerId)) {
@@ -406,14 +455,21 @@ export class SimulatorViewport {
 				const midY = (a.y + b.y) * 0.5;
 				if (this.#pinchLastDist > 0) {
 					const ratio = this.#pinchLastDist / dist;
-					this.#orbitDistance = Math.max(
-						0.22,
-						Math.min(28, this.#orbitDistance * ratio),
-					);
-					this.#panOrbitBy(
-						midX - this.#pinchLastMidX,
-						midY - this.#pinchLastMidY,
-					);
+					if (this.#cameraMode === "follow") {
+						this.#followDistance = Math.max(
+							0.32,
+							Math.min(4.5, this.#followDistance * ratio),
+						);
+					} else {
+						this.#orbitDistance = Math.max(
+							0.22,
+							Math.min(28, this.#orbitDistance * ratio),
+						);
+						this.#panOrbitBy(
+							midX - this.#pinchLastMidX,
+							midY - this.#pinchLastMidY,
+						);
+					}
 				}
 				this.#pinchLastDist = dist;
 				this.#pinchLastMidX = midX;
@@ -427,7 +483,13 @@ export class SimulatorViewport {
 		this.#lastPointerX = event.clientX;
 		this.#lastPointerY = event.clientY;
 
-		if (this.#panMode) {
+		if (this.#cameraMode === "follow") {
+			this.#followYawOffset -= dx * 0.0065;
+			this.#followPitchOffset = Math.max(
+				-0.25,
+				Math.min(0.72, this.#followPitchOffset + dy * 0.0065),
+			);
+		} else if (this.#panMode) {
 			this.#panOrbitBy(dx, dy);
 		} else {
 			this.#orbitYaw -= dx * 0.0065;
@@ -467,11 +529,18 @@ export class SimulatorViewport {
 	};
 
 	#onWheel = (event: WheelEvent) => {
-		if (this.#cameraMode !== "orbit") {
+		if (this.#cameraMode !== "orbit" && this.#cameraMode !== "follow") {
 			return;
 		}
 		event.preventDefault();
 		const factor = event.deltaY > 0 ? 1.1 : 0.91;
+		if (this.#cameraMode === "follow") {
+			this.#followDistance = Math.max(
+				0.32,
+				Math.min(4.5, this.#followDistance * factor),
+			);
+			return;
+		}
 		this.#orbitDistance = Math.max(
 			0.22,
 			Math.min(28, this.#orbitDistance * factor),

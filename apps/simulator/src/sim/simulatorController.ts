@@ -219,7 +219,7 @@ export class AinekioSimulatorController {
 	#loadingMessage = "Booting MuJoCo WASM + ESP32-P4 firmware...";
 	#robotModel: RobotModelId = "v2";
 	#levelId: SimulatorLevelId = "v2_lab";
-	#cameraMode: SimulatorCameraMode = "orbit";
+	#cameraMode: SimulatorCameraMode = "follow";
 	#engineMode: LocomotionEngineMode = "neural";
 	#neuralGaitModelId = "microduck-v20-studya-p4";
 	#neuralPoseModelId = "neural-pose-v8-calibrated";
@@ -759,6 +759,10 @@ export class AinekioSimulatorController {
 	focusRobot(): void {
 		this.#worldAudio.playSfx("soft");
 		this.#viewport.focusRobot();
+	}
+
+	rotateCameraFromGamepad(rightX: number, rightY: number, dtSec: number): void {
+		this.#viewport.rotateCameraByAxes(rightX, rightY, dtSec);
 	}
 
 	unlockAudio(): void {

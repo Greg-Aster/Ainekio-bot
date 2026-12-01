@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-ainekio-simulator-${{ github.ref }}
+  group: deploy-ainekio-simulator-production
   cancel-in-progress: false
 
 env:

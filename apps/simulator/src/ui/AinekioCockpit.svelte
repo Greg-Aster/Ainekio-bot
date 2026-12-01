@@ -19,6 +19,12 @@ import {
 	normalizeBodyControlUrl,
 } from "../sim/contracts";
 import {
+	GamepadPoller,
+	type GamepadProfile,
+	computeGamepadWalkSpeed,
+	pulseGamepadRumble,
+} from "../sim/gamepadInput";
+import {
 	SIMULATOR_DOCS_URL,
 	SIMULATOR_GITHUB_BOT_URL,
 	SIMULATOR_GITHUB_ENGINE_URL,
@@ -87,13 +93,15 @@ const ui = $state<{
 	joyX: number;
 	joyY: number;
 	joyDragging: boolean;
+	gamepadProfile: GamepadProfile | null;
+	gamepadToast: string;
 }>({
 	snapshot: {
 		ready: false,
 		loadingMessage: "Initializing MuJoCo WASM + Neural Gait & Neural Pose...",
 		robotModel: "v2",
 		levelId: "v2_lab",
-		cameraMode: "orbit",
+		cameraMode: "follow",
 		engineMode: "neural",
 		neuralGaitModelId: "microduck-v20-studya-p4",
 		neuralPoseModelId: "neural-pose-v8-calibrated",
@@ -175,6 +183,8 @@ const ui = $state<{
 	joyX: 0,
 	joyY: 0,
 	joyDragging: false,
+	gamepadProfile: null,
+	gamepadToast: "",
 });
 
 let viewportEl: HTMLDivElement | undefined;
@@ -378,7 +388,20 @@ onMount(() => {
 	const ctrl = new AinekioSimulatorController(viewportEl, {
 		onSnapshot: (snap) => {
 			const prevLen = ui.snapshot.commsMessages.length;
+			const prevBannerId = ui.snapshot.interactions.activeBanner?.id;
+			const nextBanner = snap.interactions.activeBanner;
 			ui.snapshot = snap;
+			if (nextBanner && nextBanner.id !== prevBannerId && ui.gamepadProfile) {
+				const pads =
+					typeof navigator.getGamepads === "function"
+						? navigator.getGamepads()
+						: null;
+				if (nextBanner.kind === "hazard") {
+					pulseGamepadRumble(pads, 250, 0.72, 0.55);
+				} else if (nextBanner.kind === "achievement") {
+					pulseGamepadRumble(pads, 125, 0.36, 0.2);
+				}
+			}
 			if (ui.showMultiplayerMenu) {
 				ui.mpSeenChatCount = snap.multiplayer.chatMessages.length;
 			}
@@ -537,7 +560,198 @@ onMount(() => {
 	window.addEventListener("blur", onWindowBlur);
 	document.addEventListener("visibilitychange", onVisibilityChange);
 
+	// ---- Native HTML5 Gamepad (PS4 DualShock 4 / PS5 DualSense / Xbox / Switch) Loop ----
+	const gamepadPoller = new GamepadPoller();
+	let gamepadDriving = false;
+	let lastGamepadWalkMs = 0;
+	let lastGamepadTickMs = performance.now();
+	let gamepadToastTimer: number | undefined;
+	let gamepadRafId = 0;
+
+	const showGamepadToast = (msg: string) => {
+		ui.gamepadToast = msg;
+		if (gamepadToastTimer !== undefined) {
+			window.clearTimeout(gamepadToastTimer);
+		}
+		gamepadToastTimer = window.setTimeout(() => {
+			ui.gamepadToast = "";
+			gamepadToastTimer = undefined;
+		}, 5800);
+	};
+
+	const onGamepadDisconnected = () => {
+		const pads =
+			typeof navigator.getGamepads === "function"
+				? navigator.getGamepads()
+				: null;
+		const stillHasPad = Boolean(pads?.some((p) => p?.connected));
+		if (!stillHasPad) {
+			const prevName = ui.gamepadProfile?.displayName ?? "Controller";
+			ui.gamepadProfile = null;
+			gamepadPoller.reset();
+			if (gamepadDriving) {
+				gamepadDriving = false;
+				if (!ui.joyDragging && !keyboardDriving) {
+					ui.joyX = 0;
+					ui.joyY = 0;
+				}
+				ctrl.sendStop(false);
+			}
+			showGamepadToast(`${prevName} disconnected`);
+		}
+	};
+	window.addEventListener("gamepaddisconnected", onGamepadDisconnected);
+
+	const tickGamepad = (nowMs: number) => {
+		const dtSec = Math.min(
+			0.1,
+			Math.max(0.001, (nowMs - lastGamepadTickMs) / 1000),
+		);
+		lastGamepadTickMs = nowMs;
+
+		const pads =
+			typeof navigator.getGamepads === "function"
+				? navigator.getGamepads()
+				: null;
+		const frame = gamepadPoller.poll(pads);
+
+		if (!frame) {
+			if (ui.gamepadProfile !== null) {
+				ui.gamepadProfile = null;
+			}
+			if (gamepadDriving) {
+				gamepadDriving = false;
+				if (!ui.joyDragging && !keyboardDriving) {
+					ui.joyX = 0;
+					ui.joyY = 0;
+				}
+				ctrl.sendStop(false);
+			}
+			gamepadRafId = window.requestAnimationFrame(tickGamepad);
+			return;
+		}
+
+		if (
+			ui.gamepadProfile?.index !== frame.profile.index ||
+			ui.gamepadProfile?.rawId !== frame.profile.rawId
+		) {
+			ui.gamepadProfile = frame.profile;
+			pulseGamepadRumble(pads, 85, 0.25, 0.15);
+			showGamepadToast(
+				`${frame.profile.displayName} active · Left Stick: Drive · Right Stick: Camera · ✕ Stand · ○ Sit · □ Wave · △ Cam`,
+			);
+		}
+
+		// Right Stick smoothly orbits / looks around in Follow & Orbit modes
+		if (Math.abs(frame.rightX) > 0.01 || Math.abs(frame.rightY) > 0.01) {
+			ctrl.rotateCameraFromGamepad(frame.rightX, frame.rightY, dtSec);
+		}
+
+		if (ui.snapshot.ready && !ui.showConnectModal) {
+			for (const btn of frame.justPressed) {
+				if (btn === "south") {
+					ctrl.sendClipOrPosture("stand");
+				} else if (btn === "east") {
+					if (gamepadDriving) {
+						gamepadDriving = false;
+						ui.joyX = 0;
+						ui.joyY = 0;
+						ctrl.sendStop(true);
+					} else {
+						ctrl.sendClipOrPosture("sit");
+					}
+				} else if (btn === "west") {
+					ctrl.sendClipOrPosture("wave");
+				} else if (btn === "north") {
+					const order: readonly SimulatorCameraMode[] = [
+						"follow",
+						"orbit",
+						"robot-pov",
+					];
+					const idx = order.indexOf(ui.snapshot.cameraMode);
+					const nextCam = order[(idx + 1) % order.length] ?? "follow";
+					setCamera(nextCam);
+				} else if (btn === "r3") {
+					ctrl.focusRobot();
+				} else if (btn === "options") {
+					ctrl.resetPose();
+				} else if (btn === "share") {
+					const models: readonly RobotModelId[] = ["v1", "v2", "v3"];
+					const mIdx = models.indexOf(ui.snapshot.robotModel);
+					const nextModel = models[(mIdx + 1) % models.length] ?? "v2";
+					void ctrl.setRobotModel(nextModel);
+				} else if (btn === "dpadLeft" || btn === "dpadRight") {
+					const gaits: readonly WalkGaitMode[] = ["walk", "trot", "crab"];
+					const gIdx = gaits.indexOf(ui.gait);
+					const step = btn === "dpadRight" ? 1 : gaits.length - 1;
+					ui.gait = gaits[(gIdx + step) % gaits.length] ?? "walk";
+					ctrl.playUiSfx("soft");
+				} else if (btn === "dpadUp") {
+					ctrl.sendClipOrPosture("dance");
+				} else if (btn === "dpadDown") {
+					ctrl.sendClipOrPosture("bow");
+				}
+			}
+
+			const bumperLat =
+				(frame.pressed.l1 ? 100 : 0) + (frame.pressed.r1 ? -100 : 0);
+			const stickMag = Math.hypot(frame.leftX, frame.leftY);
+			if (stickMag > 0.01 || bumperLat !== 0) {
+				if (!ui.joyDragging) {
+					ui.joyX = frame.leftX;
+					ui.joyY = frame.leftY;
+				}
+				if (!gamepadDriving || nowMs - lastGamepadWalkMs >= 80) {
+					lastGamepadWalkMs = nowMs;
+					const fwd = Math.round(-frame.leftY * 100);
+					const steer = Math.round(-frame.leftX * 100);
+					const forceCrab =
+						ui.gait === "crab" ||
+						(bumperLat !== 0 && ui.snapshot.engineMode !== "neural");
+					const gait: WalkGaitMode = forceCrab ? "crab" : ui.gait;
+					const speed = computeGamepadWalkSpeed(
+						ui.speed,
+						frame.l2,
+						frame.r2,
+						gait === "crab",
+					);
+					const lateral =
+						ui.gait === "crab"
+							? bumperLat !== 0
+								? bumperLat
+								: steer
+							: bumperLat;
+					const turn =
+						ui.gait === "crab" ? (bumperLat !== 0 ? steer : 0) : steer;
+					ctrl.sendWalkCommand({
+						forward: fwd,
+						turn,
+						lateral,
+						speed,
+						gait,
+					});
+				}
+				gamepadDriving = true;
+			} else if (gamepadDriving) {
+				gamepadDriving = false;
+				if (!ui.joyDragging && !keyboardDriving) {
+					ui.joyX = 0;
+					ui.joyY = 0;
+				}
+				ctrl.sendStop(false);
+			}
+		}
+
+		gamepadRafId = window.requestAnimationFrame(tickGamepad);
+	};
+	gamepadRafId = window.requestAnimationFrame(tickGamepad);
+
 	return () => {
+		window.cancelAnimationFrame(gamepadRafId);
+		if (gamepadToastTimer !== undefined) {
+			window.clearTimeout(gamepadToastTimer);
+		}
+		window.removeEventListener("gamepaddisconnected", onGamepadDisconnected);
 		unsubHud();
 		mobileQuery.removeEventListener("change", syncMobileLayout);
 		releaseAllKeyboardDrive(false);
@@ -1531,6 +1745,22 @@ const bodyControlStatusText = $derived(
 							<span>{bodyControlStatusText}</span>
 						</span>
 					</button>
+					<div class="menu-gamepad-card" data-testid="menu-gamepad-status">
+						<div class="menu-gamepad-head">
+							<span class="status-pip" class:live={ui.gamepadProfile !== null}></span>
+							<HudIcon name="gamepad" size={14} />
+							<strong>
+								{ui.gamepadProfile
+									? `${ui.gamepadProfile.displayName} Active`
+									: "PS4 / PS5 / Xbox Controller Ready"}
+							</strong>
+						</div>
+						<div class="menu-gamepad-sub">
+							{ui.gamepadProfile
+								? "L-Stick Drive · R-Stick Cam · L1/R1 Strafe · L2/R2 Speed · ✕ Stand · ○ Sit · □ Wave · △ Cam · Options Reset"
+								: "Connect via USB or Bluetooth & press any button to drive."}
+						</div>
+					</div>
 				</div>
 
 				<div class="menu-section">
@@ -1587,6 +1817,31 @@ const bodyControlStatusText = $derived(
 			</div>
 		{/if}
 	</header>
+
+	<!-- Live Gamepad Connection Notification -->
+	{#if ui.gamepadToast && !ui.snapshot.interactions.activeBanner}
+		<div
+			class="interaction-toast"
+			data-kind="info"
+			data-testid="gamepad-toast"
+			role="status"
+			aria-live="polite"
+		>
+			<span class="toast-icon" aria-hidden="true">🎮</span>
+			<div class="toast-body">
+				<div class="toast-title">Gamepad Controller</div>
+				<div class="toast-msg">{ui.gamepadToast}</div>
+			</div>
+			<button
+				type="button"
+				class="toast-close"
+				aria-label="Dismiss controller notice"
+				onclick={() => (ui.gamepadToast = "")}
+			>
+				<HudIcon name="close" size={14} />
+			</button>
+		</div>
+	{/if}
 
 	<!-- Live Achievement / Joke / Short-Circuit Hazard Toast Banner -->
 	{#if ui.snapshot.interactions.activeBanner}
@@ -1988,6 +2243,15 @@ const bodyControlStatusText = $derived(
 								<span>DRIVE</span>
 							</span>
 							<div class="panel-header-right">
+								{#if ui.gamepadProfile}
+									<span
+										class="tag ok"
+										data-testid="gamepad-badge"
+										title={`${ui.gamepadProfile.displayName} connected — L-Stick: Drive · R-Stick: Camera · L1/R1: Strafe · L2/R2: Speed · ✕ Stand · ○ Sit · □ Wave · △ Camera · Options: Reset`}
+									>
+										🎮 {ui.gamepadProfile.shortLabel}
+									</span>
+								{/if}
 								<span
 									class="tag"
 									class:ok={isNeuralEngine}
@@ -5269,5 +5533,25 @@ const bodyControlStatusText = $derived(
 		font-size: 11.5px;
 		font-style: italic;
 		color: #fde68a;
+	}
+	.menu-gamepad-card {
+		margin-top: 4px;
+		padding: 7px 9px;
+		border-radius: 8px;
+		background: rgba(15, 23, 42, 0.65);
+		border: 1px solid rgba(148, 163, 184, 0.18);
+	}
+	.menu-gamepad-head {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 11.5px;
+		color: #e2e8f0;
+	}
+	.menu-gamepad-sub {
+		margin-top: 3px;
+		font-size: 10.5px;
+		line-height: 1.35;
+		color: #94a3b8;
 	}
 </style>
