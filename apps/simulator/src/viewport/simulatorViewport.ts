@@ -9,7 +9,9 @@
 import * as THREE from "three";
 import type { MultiplayerRemotePlayer } from "../multiplayer/index.js";
 import {
+	type DynamicPropPose,
 	type LevelDefinition,
+	type LevelInteractiveState,
 	ORBIT_PITCH_MAX_RAD,
 	ORBIT_PITCH_MIN_RAD,
 	type RobotModelId,
@@ -154,6 +156,17 @@ export class SimulatorViewport {
 
 	applyRobotPose(pose: VirtualRobotPoseInput): void {
 		this.#robotRig.applyPose(pose);
+	}
+
+	applyDynamicPropPoses(poses: readonly DynamicPropPose[] | undefined): void {
+		this.#levelBuilder.applyDynamicPropPoses(poses);
+	}
+
+	syncInteractiveVisuals(state: LevelInteractiveState): void {
+		this.#levelBuilder.syncInteractiveVisuals(
+			state,
+			this.#robotRig.getWorldPosition(),
+		);
 	}
 
 	syncRemotePeers(

@@ -1,4 +1,8 @@
 <script lang="ts">
+import type {
+	HudWorkspaceController,
+	HudWorkspaceSnapshot,
+} from "@ainekio/engine/modules/ui";
 import { onMount } from "svelte";
 import {
 	type LocomotionEngineMode,
@@ -14,30 +18,64 @@ import {
 	getRobotModelDescriptor,
 	normalizeBodyControlUrl,
 } from "../sim/contracts";
+import {
+	SIMULATOR_DOCS_URL,
+	SIMULATOR_GITHUB_BOT_URL,
+	SIMULATOR_GITHUB_ENGINE_URL,
+	SIMULATOR_HUD_PANELS,
+	SIMULATOR_HUD_PRESETS,
+	type SimulatorPanelId,
+	createSimulatorHudWorkspace,
+	faceIconForExpression,
+	poseIconForMotion,
+} from "../sim/hudLayout";
 import { SIMULATOR_LEVELS } from "../sim/levels";
 import {
 	AinekioSimulatorController,
 	type WalkGaitMode,
 } from "../sim/simulatorController";
+import HudIcon from "./HudIcon.svelte";
 import MultiplayerMenu from "./MultiplayerMenu.svelte";
 
 type MobileTab = "drive" | "poses" | "servos" | "sandbox" | "none";
 
+const defaultHudSnap: HudWorkspaceSnapshot<SimulatorPanelId> = {
+	hudVisible: true,
+	showLabels: false,
+	labelMode: "icons",
+	menuOpen: false,
+	openPanels: {
+		drive: true,
+		poses: true,
+		vision: false,
+		telemetry: false,
+		sandbox: false,
+		comms: true,
+	},
+	unreadCounts: {
+		drive: 0,
+		poses: 0,
+		vision: 0,
+		telemetry: 0,
+		sandbox: 0,
+		comms: 0,
+	},
+	activePresetId: "default",
+};
+
 const ui = $state<{
 	snapshot: SimulatorUiSnapshot;
+	hud: HudWorkspaceSnapshot<SimulatorPanelId>;
 	gait: WalkGaitMode;
 	speed: number;
 	balanceEnabled: boolean;
-	hudVisible: boolean;
 	isMobile: boolean;
 	mobileTab: MobileTab;
-	rightTab: "telemetry" | "sandbox";
 	showConnectModal: boolean;
+	showAchievementsModal: boolean;
 	showAudioMenu: boolean;
 	showMultiplayerMenu: boolean;
-	showCommsFeed: boolean;
 	mpSeenChatCount: number;
-	commsSeenCount: number;
 	commsInput: string;
 	bcUrl: string;
 	bcRobotId: string;
@@ -73,8 +111,9 @@ const ui = $state<{
 			enabled: true,
 			unlocked: false,
 			playing: false,
-			musicVolume: 0.55,
-			sfxVolume: 0.7,
+			musicVolume: 0.16,
+			ambienceVolume: 0.45,
+			sfxVolume: 0.8,
 			footstepsEnabled: true,
 			activeTrackLabel: "Portal Deck",
 		},
@@ -87,6 +126,15 @@ const ui = $state<{
 			remotePlayers: [],
 			chatMessages: [],
 			logs: [],
+		},
+		interactions: {
+			achievements: [],
+			unlockedCount: 0,
+			totalCount: 0,
+			destroyButtonPressed: false,
+			plantWatered: false,
+			waterSpillActive: false,
+			shortCircuitActive: false,
 		},
 		commsMessages: [],
 		lastCommandLog: "Booting simulator...",
@@ -102,19 +150,17 @@ const ui = $state<{
 			"dance",
 		],
 	},
+	hud: defaultHudSnap,
 	gait: "walk",
 	speed: 100,
 	balanceEnabled: true,
-	hudVisible: true,
 	isMobile: false,
 	mobileTab: "drive",
-	rightTab: "telemetry",
 	showConnectModal: false,
+	showAchievementsModal: false,
 	showAudioMenu: false,
 	showMultiplayerMenu: false,
-	showCommsFeed: true,
 	mpSeenChatCount: 0,
-	commsSeenCount: 0,
 	commsInput: "",
 	bcUrl: "ws://127.0.0.1:8790/robot",
 	bcRobotId: "ainekio-v2-sim",
@@ -132,6 +178,7 @@ let viewportEl: HTMLDivElement | undefined;
 let faceCanvasEl: HTMLCanvasElement | undefined;
 let joystickEl: HTMLDivElement | undefined;
 let controller: AinekioSimulatorController | undefined;
+let hudWorkspace: HudWorkspaceController<SimulatorPanelId> | undefined;
 let lastWalkDispatchMs = 0;
 
 const ROBOT_DRIVE_CODES = new Set([
@@ -160,7 +207,6 @@ function clearKeyboardLeaseTimer(): void {
 function dispatchKeyboardDrive(): void {
 	if (
 		!ui.snapshot.ready ||
-		ui.snapshot.control.mode !== "standalone" ||
 		ui.snapshot.cameraMode === "orbit" ||
 		ui.joyDragging
 	) {
@@ -273,10 +319,46 @@ function paintFaceToHud(width: number, height: number, rgba: Uint8Array): void {
 	ctx.putImageData(img, 0, 0);
 }
 
+function repaintCachedFace(): void {
+	requestAnimationFrame(() => {
+		const cached = controller?.getLastFaceFrame();
+		if (cached) {
+			paintFaceToHud(cached.width, cached.height, cached.rgba);
+		}
+	});
+}
+
+function scrollCommsToBottom(): void {
+	requestAnimationFrame(() => {
+		const el = document.querySelector<HTMLElement>(
+			'[data-testid="comms-messages"]',
+		);
+		if (el) {
+			el.scrollTop = el.scrollHeight;
+		}
+	});
+}
+
 onMount(() => {
 	if (!viewportEl) {
 		return;
 	}
+
+	const workspace = createSimulatorHudWorkspace();
+	hudWorkspace = workspace;
+	ui.hud = workspace.snapshot();
+	const unsubHud = workspace.subscribe((nextHud) => {
+		const wasVisionOpen = ui.hud.hudVisible && ui.hud.openPanels.vision;
+		const wasCommsOpen = ui.hud.hudVisible && ui.hud.openPanels.comms;
+		ui.hud = nextHud;
+		if (!wasVisionOpen && nextHud.hudVisible && nextHud.openPanels.vision) {
+			repaintCachedFace();
+		}
+		if (!wasCommsOpen && nextHud.hudVisible && nextHud.openPanels.comms) {
+			scrollCommsToBottom();
+		}
+	});
+
 	const mobileQuery = window.matchMedia(
 		"(max-width: 900px), ((max-height: 520px) and (pointer: coarse))",
 	);
@@ -284,12 +366,7 @@ onMount(() => {
 		const nextMobile = mobileQuery.matches;
 		if (ui.isMobile !== nextMobile) {
 			ui.isMobile = nextMobile;
-			requestAnimationFrame(() => {
-				const cached = controller?.getLastFaceFrame();
-				if (cached) {
-					paintFaceToHud(cached.width, cached.height, cached.rgba);
-				}
-			});
+			repaintCachedFace();
 		}
 	};
 	ui.isMobile = mobileQuery.matches;
@@ -302,11 +379,13 @@ onMount(() => {
 			if (ui.showMultiplayerMenu) {
 				ui.mpSeenChatCount = snap.multiplayer.chatMessages.length;
 			}
-			if (ui.showCommsFeed) {
-				ui.commsSeenCount = snap.commsMessages.length;
-				if (snap.commsMessages.length > prevLen) {
-					scrollCommsToBottom();
-				}
+			workspace.notifyActivity("comms", snap.commsMessages.length);
+			if (
+				ui.hud.hudVisible &&
+				ui.hud.openPanels.comms &&
+				snap.commsMessages.length > prevLen
+			) {
+				scrollCommsToBottom();
 			}
 		},
 		onFaceRgba: (w, h, rgba) => {
@@ -327,12 +406,16 @@ onMount(() => {
 		window as unknown as {
 			__ainekioSim?: {
 				getSnapshot: () => SimulatorUiSnapshot;
+				getHudSnapshot: () => HudWorkspaceSnapshot<SimulatorPanelId>;
 				controller: AinekioSimulatorController;
+				hud: HudWorkspaceController<SimulatorPanelId>;
 			};
 		}
 	).__ainekioSim = {
 		getSnapshot: () => $state.snapshot(ui.snapshot),
+		getHudSnapshot: () => $state.snapshot(ui.hud),
 		controller: ctrl,
+		hud: workspace,
 	};
 
 	void ctrl.start();
@@ -350,7 +433,33 @@ onMount(() => {
 		);
 	};
 
+	const onDocumentPointerDown = (event: PointerEvent) => {
+		const target = event.target as HTMLElement | null;
+		if (!target) {
+			return;
+		}
+		if (ui.hud.menuOpen && !target.closest(".hamburger-wrap")) {
+			workspace.setMenuOpen(false);
+		}
+		if (ui.showAudioMenu && !target.closest(".audio-control")) {
+			ui.showAudioMenu = false;
+		}
+		if (ui.showMultiplayerMenu && !target.closest(".mp-control, .mp-popover")) {
+			ui.showMultiplayerMenu = false;
+		}
+	};
+
 	const onWindowKeyDown = (event: KeyboardEvent) => {
+		if (event.key === "Escape") {
+			if (ui.hud.menuOpen) {
+				workspace.setMenuOpen(false);
+			}
+			ui.showAudioMenu = false;
+			ui.showMultiplayerMenu = false;
+			ui.showConnectModal = false;
+			ui.showAchievementsModal = false;
+			return;
+		}
 		if (
 			event.metaKey ||
 			event.ctrlKey ||
@@ -393,44 +502,55 @@ onMount(() => {
 		}
 	};
 
-	const onFirstAudioGesture = (event: Event) => {
+	const onAudioUnlockGesture = (event: Event) => {
 		const target = event.target as HTMLElement | null;
-		// Let the Audio toggle button handle its own first-click unlock so
-		// pointerdown + click never unlocks and immediately mutes in one click.
 		if (target?.closest?.('[data-testid="audio-toggle"]')) {
 			return;
 		}
-		ctrl.unlockAudio();
+		if (
+			!ui.snapshot.audio.unlocked ||
+			(ui.snapshot.audio.enabled && !ui.snapshot.audio.playing)
+		) {
+			ctrl.unlockAudio();
+		}
 	};
 
-	window.addEventListener("pointerdown", onFirstAudioGesture, {
-		capture: true,
-		passive: true,
-	});
-	window.addEventListener("keydown", onFirstAudioGesture, {
-		capture: true,
-		passive: true,
-	});
+	const gestureEvents = [
+		"pointerdown",
+		"pointerup",
+		"click",
+		"keydown",
+		"touchend",
+	] as const;
+	for (const evName of gestureEvents) {
+		window.addEventListener(evName, onAudioUnlockGesture, {
+			capture: true,
+			passive: true,
+		});
+	}
+	document.addEventListener("pointerdown", onDocumentPointerDown);
 	window.addEventListener("keydown", onWindowKeyDown);
 	window.addEventListener("keyup", onWindowKeyUp);
 	window.addEventListener("blur", onWindowBlur);
 	document.addEventListener("visibilitychange", onVisibilityChange);
 
 	return () => {
+		unsubHud();
 		mobileQuery.removeEventListener("change", syncMobileLayout);
 		releaseAllKeyboardDrive(false);
-		window.removeEventListener("pointerdown", onFirstAudioGesture, {
-			capture: true,
-		});
-		window.removeEventListener("keydown", onFirstAudioGesture, {
-			capture: true,
-		});
+		for (const evName of gestureEvents) {
+			window.removeEventListener(evName, onAudioUnlockGesture, {
+				capture: true,
+			});
+		}
+		document.removeEventListener("pointerdown", onDocumentPointerDown);
 		window.removeEventListener("keydown", onWindowKeyDown);
 		window.removeEventListener("keyup", onWindowKeyUp);
 		window.removeEventListener("blur", onWindowBlur);
 		document.removeEventListener("visibilitychange", onVisibilityChange);
 		ctrl.dispose();
 		controller = undefined;
+		hudWorkspace = undefined;
 	};
 });
 
@@ -450,38 +570,34 @@ function handleLevelChange(event: Event): void {
 	void controller?.setLevel(value);
 }
 
+function toggleHamburgerMenu(): void {
+	const next = !ui.hud.menuOpen;
+	hudWorkspace?.setMenuOpen(next);
+	if (next) {
+		ui.showAudioMenu = false;
+		ui.showMultiplayerMenu = false;
+	}
+}
+
 function toggleMultiplayerMenu(): void {
 	ui.showMultiplayerMenu = !ui.showMultiplayerMenu;
 	if (ui.showMultiplayerMenu) {
 		ui.showAudioMenu = false;
+		hudWorkspace?.setMenuOpen(false);
 		ui.mpSeenChatCount = ui.snapshot.multiplayer.chatMessages.length;
 	}
 }
 
-const mpUnreadChat = $derived(
-	Math.max(0, ui.snapshot.multiplayer.chatMessages.length - ui.mpSeenChatCount),
-);
-const commsUnreadCount = $derived(
-	Math.max(0, ui.snapshot.commsMessages.length - ui.commsSeenCount),
-);
+function togglePanel(panelId: SimulatorPanelId): void {
+	hudWorkspace?.togglePanel(panelId);
+}
 
-function scrollCommsToBottom(): void {
-	requestAnimationFrame(() => {
-		const el = document.querySelector<HTMLElement>(
-			'[data-testid="comms-messages"]',
-		);
-		if (el) {
-			el.scrollTop = el.scrollHeight;
-		}
-	});
+function closePanel(panelId: SimulatorPanelId): void {
+	hudWorkspace?.setPanelOpen(panelId, false);
 }
 
 function toggleCommsFeed(): void {
-	ui.showCommsFeed = !ui.showCommsFeed;
-	if (ui.showCommsFeed) {
-		ui.commsSeenCount = ui.snapshot.commsMessages.length;
-		scrollCommsToBottom();
-	}
+	hudWorkspace?.togglePanel("comms");
 }
 
 function handleCommsSubmit(event: Event): void {
@@ -493,6 +609,11 @@ function handleCommsSubmit(event: Event): void {
 	controller?.sendCommsText(text);
 	ui.commsInput = "";
 }
+
+const mpUnreadChat = $derived(
+	Math.max(0, ui.snapshot.multiplayer.chatMessages.length - ui.mpSeenChatCount),
+);
+const commsUnreadCount = $derived(ui.hud.unreadCounts.comms ?? 0);
 const mpPeerTotal = $derived(
 	Math.max(
 		ui.snapshot.multiplayer.connectedPeers.length,
@@ -568,7 +689,7 @@ function updateJoystickPointer(event: PointerEvent, force = false): void {
 }
 
 function onJoystickDown(event: PointerEvent): void {
-	if (ui.snapshot.control.mode !== "standalone" || !ui.snapshot.ready) {
+	if (!ui.snapshot.ready) {
 		return;
 	}
 	ui.joyDragging = true;
@@ -657,15 +778,7 @@ function handleDisconnectBodyControl(): void {
 }
 
 function toggleHud(): void {
-	ui.hudVisible = !ui.hudVisible;
-	if (ui.hudVisible) {
-		requestAnimationFrame(() => {
-			const cached = controller?.getLastFaceFrame();
-			if (cached) {
-				paintFaceToHud(cached.width, cached.height, cached.rgba);
-			}
-		});
-	}
+	hudWorkspace?.toggleHudVisible();
 }
 
 function setMobileTab(tab: MobileTab): void {
@@ -675,12 +788,7 @@ function setMobileTab(tab: MobileTab): void {
 	}
 	ui.mobileTab = tab;
 	if (tab === "poses") {
-		requestAnimationFrame(() => {
-			const cached = controller?.getLastFaceFrame();
-			if (cached) {
-				paintFaceToHud(cached.width, cached.height, cached.rgba);
-			}
-		});
+		repaintCachedFace();
 	}
 }
 
@@ -703,9 +811,24 @@ function servoBarPct(deg: number | undefined): number {
 }
 
 const activeRobot = $derived(getRobotModelDescriptor(ui.snapshot.robotModel));
-const isStandalone = $derived(ui.snapshot.control.mode === "standalone");
 const isNeuralEngine = $derived(ui.snapshot.engineMode === "neural");
 const telemetry = $derived(ui.snapshot.state);
+const showLabels = $derived(ui.hud.showLabels);
+const leftDockHasOpenPanels = $derived(
+	ui.hud.openPanels.vision ||
+		ui.hud.openPanels.drive ||
+		ui.hud.openPanels.poses,
+);
+const rightDockHasOpenPanels = $derived(
+	ui.hud.openPanels.telemetry || ui.hud.openPanels.sandbox,
+);
+const mobileCameraIcon = $derived(
+	ui.snapshot.cameraMode === "orbit"
+		? "orbit"
+		: ui.snapshot.cameraMode === "follow"
+			? "follow"
+			: "pov",
+);
 const mobileCameraLabel = $derived(
 	ui.snapshot.cameraMode === "orbit"
 		? "Orbit"
@@ -722,9 +845,18 @@ const clipButtons = $derived(
 const neuralMotionButtons = $derived(
 	ui.snapshot.neuralMotions.filter((m) => m.id !== "stand"),
 );
+const bodyControlStatusText = $derived(
+	ui.snapshot.control.connected
+		? `Body Control: ${ui.snapshot.control.robotId}`
+		: ui.snapshot.control.reconnecting
+			? "Reconnecting Body Control..."
+			: ui.snapshot.control.mode === "body-control"
+				? "Connecting Body Control..."
+				: "Standalone · Connect Body Control",
+);
 </script>
 
-<div class="sim-root">
+<div class="sim-root" data-label-mode={ui.hud.labelMode}>
 	<!-- Full-viewport Three.js WebGL Stage -->
 	<div class="viewport-host" bind:this={viewportEl}></div>
 
@@ -736,7 +868,7 @@ const neuralMotionButtons = $derived(
 				<h1>AINEKIO {activeRobot.shortName} SIMULATOR</h1>
 				<p>{ui.snapshot.loadingMessage || "Booting MuJoCo WASM + ESP32-P4 Firmware..."}</p>
 				<div class="loading-sub">
-					500 Hz MuJoCo Physics · 50 Hz Compiled C Firmware · 100% Static Web
+					500 Hz MuJoCo Physics · 50 Hz Compiled C Firmware · @ainekio/engine
 				</div>
 				{#if ui.snapshot.lastError}
 					<div class="error-banner">{ui.snapshot.lastError}</div>
@@ -748,21 +880,26 @@ const neuralMotionButtons = $derived(
 	<!-- Top Navigation Bar -->
 	<header class="top-bar" class:mobile={ui.isMobile}>
 		{#if !ui.isMobile}
-			<div class="brand-group">
+			<div
+				class="brand-group"
+				title={`MuJoCo 500 Hz · ${activeRobot.jointCount}-Servo · ${isNeuralEngine ? "Neural Gait + Pose" : "Legacy Native"}${telemetry ? ` · ${telemetry.stepMs.toFixed(2)} ms/step` : ""}`}
+			>
 				<span class="brand-dot" class:online={ui.snapshot.ready}></span>
 				<div>
-					<div class="brand-title">AINEKIO {activeRobot.shortName} SIMULATOR</div>
-					<div class="brand-sub">
-						MuJoCo 500 Hz · {activeRobot.jointCount}-Servo · {isNeuralEngine ? "Neural Gait + Pose" : "Legacy Native"}
-						{#if telemetry}
-							· {telemetry.stepMs.toFixed(2)} ms/step
-						{/if}
-					</div>
+					<div class="brand-title">AINEKIO {activeRobot.shortName}</div>
+					{#if showLabels}
+						<div class="brand-sub">
+							500 Hz · {activeRobot.jointCount}J · {isNeuralEngine ? "Neural" : "Native"}
+							{#if telemetry}
+								· {telemetry.stepMs.toFixed(1)} ms
+							{/if}
+						</div>
+					{/if}
 				</div>
 			</div>
 
-			<div class="top-controls">
-				<label class="level-picker robot-picker">
+			<div class="top-selectors">
+				<label class="level-picker robot-picker" title="Select Robot Model">
 					<span class="sr-only">Robot Model</span>
 					<select
 						data-testid="robot-select"
@@ -771,13 +908,13 @@ const neuralMotionButtons = $derived(
 					>
 						{#each ROBOT_MODEL_CATALOG as robot}
 							<option value={robot.id} disabled={!robot.ready}>
-								{robot.name}
+								{showLabels ? robot.name : `Ainekio ${robot.shortName}`}
 							</option>
 						{/each}
 					</select>
 				</label>
 
-				<label class="level-picker">
+				<label class="level-picker" title="Select World / Proving Ground">
 					<span class="sr-only">Arena Level</span>
 					<select
 						data-testid="level-select"
@@ -789,41 +926,89 @@ const neuralMotionButtons = $derived(
 						{/each}
 					</select>
 				</label>
+			</div>
 
+			<div class="top-controls">
+				<!-- Camera Mode Icon Strip -->
 				<div class="segmented" role="group" aria-label="Camera View">
 					<button
 						type="button"
+						class="seg-icon-btn"
 						data-testid="cam-orbit"
 						class:active={ui.snapshot.cameraMode === "orbit"}
+						title="Orbit / Free Fly Camera"
+						aria-label="Orbit Camera"
 						onclick={() => setCamera("orbit")}
 					>
-						Orbit
+						<HudIcon name="orbit" size={15} />
+						{#if showLabels}<span>Orbit</span>{/if}
 					</button>
 					<button
 						type="button"
+						class="seg-icon-btn"
 						data-testid="cam-follow"
 						class:active={ui.snapshot.cameraMode === "follow"}
+						title={`Follow Ainekio ${activeRobot.shortName} (WASD drives robot)`}
+						aria-label={`Follow ${activeRobot.shortName}`}
 						onclick={() => setCamera("follow")}
 					>
-						Follow {activeRobot.shortName}
+						<HudIcon name="follow" size={15} />
+						{#if showLabels}<span>Follow</span>{/if}
 					</button>
 					<button
 						type="button"
+						class="seg-icon-btn"
 						data-testid="cam-pov"
 						class:active={ui.snapshot.cameraMode === "robot-pov"}
+						title="Robot Chin Camera POV (WASD drives robot)"
+						aria-label="Robot POV"
 						onclick={() => setCamera("robot-pov")}
 					>
-						Robot POV
+						<HudIcon name="pov" size={15} />
+						{#if showLabels}<span>POV</span>{/if}
 					</button>
 					<button
 						type="button"
-						title={`Recenter orbit camera on Ainekio ${activeRobot.shortName}`}
+						class="seg-icon-btn"
+						title={`Recenter camera on Ainekio ${activeRobot.shortName}`}
+						aria-label="Focus Robot"
 						onclick={() => controller?.focusRobot()}
 					>
-						Focus
+						<HudIcon name="focus" size={15} />
+						{#if showLabels}<span>Focus</span>{/if}
 					</button>
 				</div>
 
+				<!-- Workspace Window Toggles -->
+				<div class="segmented window-strip" role="group" aria-label="Workspace Windows">
+					{#each SIMULATOR_HUD_PANELS as panel (panel.id)}
+						{@const isOpen = ui.hud.hudVisible && ui.hud.openPanels[panel.id]}
+						{@const unread = panel.id === "comms" ? commsUnreadCount : 0}
+						{@const isRecording = panel.id === "sandbox" && Boolean(telemetry?.recording.active)}
+						<button
+							type="button"
+							class="seg-icon-btn win-btn"
+							class:active={isOpen}
+							class:recording={isRecording}
+							data-testid={panel.id === "comms" ? "top-comms-btn" : `win-toggle-${panel.id}`}
+							title={`${isOpen ? "Hide" : "Show"} ${panel.title} — ${panel.description ?? ""}`}
+							aria-label={`Toggle ${panel.title}`}
+							aria-pressed={isOpen}
+							onclick={() => togglePanel(panel.id)}
+						>
+							<HudIcon name={panel.icon} size={15} />
+							{#if showLabels}<span>{panel.title.split(" ")[0]}</span>{/if}
+							{#if unread > 0 && !isOpen}
+								<span class="mini-badge">{unread}</span>
+							{/if}
+							{#if isRecording}
+								<span class="rec-pip" title="50 Hz RL recording active"></span>
+							{/if}
+						</button>
+					{/each}
+				</div>
+
+				<!-- Audio + Mixer -->
 				<div class="audio-control">
 					<button
 						type="button"
@@ -836,41 +1021,44 @@ const neuralMotionButtons = $derived(
 								? `Mute audio (${ui.snapshot.audio.activeTrackLabel || "Soundscape"})`
 								: "Click to enable level music & sound effects"
 							: "Unmute level music & sound effects"}
+						aria-label="Toggle Audio"
 						onclick={handleAudioToggle}
 					>
-						<span class="audio-icon" aria-hidden="true">
-							{#if !ui.snapshot.audio.enabled}
-								🔇
-							{:else if ui.snapshot.audio.unlocked}
-								🔊
-							{:else}
-								♪
-							{/if}
-						</span>
-						<span class="audio-label">
-							{#if !ui.snapshot.audio.enabled}
-								Muted
-							{:else if ui.snapshot.audio.unlocked}
-								{ui.snapshot.audio.activeTrackLabel || "Audio"}
-							{:else}
-								Audio
-							{/if}
-						</span>
+						{#if !ui.snapshot.audio.enabled}
+							<HudIcon name="volume-mute" size={15} />
+						{:else if ui.snapshot.audio.unlocked}
+							<HudIcon name="volume" size={15} />
+						{:else}
+							<HudIcon name="music" size={15} />
+						{/if}
+						{#if showLabels}
+							<span class="audio-label">
+								{#if !ui.snapshot.audio.enabled}
+									Muted
+								{:else if ui.snapshot.audio.unlocked}
+									{ui.snapshot.audio.activeTrackLabel || "Audio"}
+								{:else}
+									Audio
+								{/if}
+							</span>
+						{/if}
 					</button>
 					<button
 						type="button"
 						class="audio-caret"
 						data-testid="audio-mixer-btn"
 						title="Audio mixer (music, SFX, footsteps)"
+						aria-label="Audio Mixer"
 						aria-expanded={ui.showAudioMenu}
 						onclick={() => {
 							ui.showAudioMenu = !ui.showAudioMenu;
 							if (ui.showAudioMenu) {
 								ui.showMultiplayerMenu = false;
+								hudWorkspace?.setMenuOpen(false);
 							}
 						}}
 					>
-						▾
+						<HudIcon name="chevron-down" size={12} />
 					</button>
 					{#if ui.showAudioMenu}
 						<div
@@ -882,7 +1070,7 @@ const neuralMotionButtons = $derived(
 							<div class="audio-pop-head">
 								<span>WORLD AUDIO &amp; SFX</span>
 								<span class="audio-now-playing">
-									♪ {ui.snapshot.audio.activeTrackLabel || "Silent"}
+									{ui.snapshot.audio.activeTrackLabel || "Silent"}
 								</span>
 							</div>
 							<label class="audio-slider-row">
@@ -894,6 +1082,19 @@ const neuralMotionButtons = $derived(
 									value={Math.round(ui.snapshot.audio.musicVolume * 100)}
 									oninput={(e) =>
 										controller?.setMusicVolume(
+											Number((e.currentTarget as HTMLInputElement).value) / 100,
+										)}
+								/>
+							</label>
+							<label class="audio-slider-row">
+								<span>Ambience {Math.round(ui.snapshot.audio.ambienceVolume * 100)}%</span>
+								<input
+									type="range"
+									min="0"
+									max="100"
+									value={Math.round(ui.snapshot.audio.ambienceVolume * 100)}
+									oninput={(e) =>
+										controller?.setAmbienceVolume(
 											Number((e.currentTarget as HTMLInputElement).value) / 100,
 										)}
 								/>
@@ -926,32 +1127,52 @@ const neuralMotionButtons = $derived(
 					{/if}
 				</div>
 
+				<!-- Microphone Push-to-Talk -->
+				<button
+					type="button"
+					class="icon-pill-btn"
+					class:listening={ui.snapshot.micActive}
+					data-testid="top-talk-btn"
+					title={ui.snapshot.micSupported
+						? ui.snapshot.micActive
+							? "Finish speaking & send to Ainekio OS"
+							: "Tap to speak directly to Ainekio OS"
+						: "Browser microphone requires https:// or http://127.0.0.1 (typed chat works everywhere)"}
+					aria-label="Tap to Talk"
+					onclick={() => void controller?.toggleMicrophone()}
+				>
+					<HudIcon name={ui.snapshot.micActive ? "mic-active" : "mic"} size={15} />
+					{#if showLabels || ui.snapshot.micActive}
+						<span>{ui.snapshot.micActive ? "Send" : "Talk"}</span>
+					{/if}
+				</button>
+
+				<!-- Multiplayer Rooms -->
 				{#if ui.snapshot.multiplayer.enabled}
 					<div class="mp-control">
 						<button
 							type="button"
-							class="mp-menu-btn"
+							class="icon-pill-btn"
 							class:connected={ui.snapshot.multiplayer.status === "connected"}
 							class:connecting={ui.snapshot.multiplayer.status === "connecting"}
 							data-testid="multiplayer-menu-btn"
 							aria-expanded={ui.showMultiplayerMenu}
-							title="Multiplayer rooms (Create or Join a P2P room)"
+							title={ui.snapshot.multiplayer.status === "connected"
+								? `Multiplayer Room: ${ui.snapshot.multiplayer.roomName} (${mpPeerTotal} online)`
+								: "Multiplayer rooms (Create or Join a P2P room)"}
+							aria-label="Multiplayer Rooms"
 							onclick={toggleMultiplayerMenu}
 						>
-							<span class="mp-dot" aria-hidden="true"></span>
+							<span class="status-pip" class:live={ui.snapshot.multiplayer.status === "connected"}></span>
+							<HudIcon name="users" size={15} />
 							{#if ui.snapshot.multiplayer.status === "connected"}
-								<span class="mp-btn-label">
-									{ui.snapshot.multiplayer.roomName} · {mpPeerTotal}
-								</span>
-							{:else if ui.snapshot.multiplayer.status === "connecting"}
-								<span class="mp-btn-label">Joining…</span>
-							{:else}
-								<span class="mp-btn-label">Multiplayer</span>
+								<span class="mp-peer-count">{mpPeerTotal}</span>
+							{:else if showLabels}
+								<span>Rooms</span>
 							{/if}
 							{#if mpUnreadChat > 0 && !ui.showMultiplayerMenu}
-								<span class="mp-unread-badge">{mpUnreadChat}</span>
+								<span class="mini-badge">{mpUnreadChat}</span>
 							{/if}
-							<span class="mp-caret" aria-hidden="true">▾</span>
 						</button>
 						{#if ui.showMultiplayerMenu}
 							<MultiplayerMenu
@@ -971,82 +1192,59 @@ const neuralMotionButtons = $derived(
 					</div>
 				{/if}
 
+				<!-- Achievements & Challenges -->
 				<button
 					type="button"
-					class="top-talk-btn"
-					class:listening={ui.snapshot.micActive}
-					data-testid="top-talk-btn"
-					title={ui.snapshot.micSupported
-						? "Tap to speak directly to Ainekio OS (tap again to send)"
-						: "Browser microphone requires https:// or http://127.0.0.1 (typed chat works everywhere)"}
-					onclick={() => void controller?.toggleMicrophone()}
+					class="icon-pill-btn achv-top-btn"
+					class:active={ui.showAchievementsModal}
+					data-testid="top-achievements-btn"
+					title="Optional Level Challenges, Interactive Obstacles &amp; Achievements"
+					aria-label="Achievements"
+					onclick={() => (ui.showAchievementsModal = !ui.showAchievementsModal)}
 				>
-					<span class="talk-dot" aria-hidden="true"></span>
-					{#if ui.snapshot.micActive}
-						<span>Done · Send</span>
-					{:else}
-						<span>🎤 Tap to Talk</span>
-					{/if}
+					<HudIcon name="trophy" size={15} />
+					{#if showLabels}<span>Challenges</span>{/if}
+					<span class="achv-count-pill">
+						{ui.snapshot.interactions.unlockedCount}/{ui.snapshot.interactions.totalCount}
+					</span>
 				</button>
 
+				<!-- External Body Control Status Icon -->
 				<button
 					type="button"
-					class="top-comms-btn"
-					class:active={ui.showCommsFeed}
-					data-testid="top-comms-btn"
-					title="Toggle Ainekio OS &amp; Multiplayer Text Feed"
-					onclick={toggleCommsFeed}
-				>
-					<span>💬 Chat</span>
-					{#if commsUnreadCount > 0 && !ui.showCommsFeed}
-						<span class="mp-unread-badge">{commsUnreadCount}</span>
-					{/if}
-				</button>
-
-				<button
-					type="button"
-					class="connect-pill"
+					class="icon-pill-btn connect-icon-btn"
 					class:connected={ui.snapshot.control.connected}
 					data-testid="open-connect-modal"
+					title={bodyControlStatusText}
+					aria-label={bodyControlStatusText}
 					onclick={() => (ui.showConnectModal = !ui.showConnectModal)}
 				>
-					<span class="pill-dot"></span>
-					{#if ui.snapshot.control.connected}
-						Body Control: {ui.snapshot.control.robotId}
-					{:else if ui.snapshot.control.reconnecting}
-						Reconnecting...
-					{:else if ui.snapshot.control.mode === "body-control"}
-						Connecting...
-					{:else}
-						Standalone · Connect Body Control
+					<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
+					<HudIcon name="plug" size={15} />
+					{#if showLabels}
+						<span>
+							{ui.snapshot.control.connected
+								? ui.snapshot.control.robotId
+								: "Body Control"}
+						</span>
 					{/if}
 				</button>
 
-				<a
-					class="github-star-btn"
-					href="https://github.com/Greg-Aster/Ainekio-bot"
-					target="_blank"
-					rel="noopener noreferrer"
-					data-testid="github-star-link"
-					title="View source &amp; star Greg-Aster/Ainekio-bot on GitHub"
-				>
-					<span class="gh-star" aria-hidden="true">★</span>
-					<span>Star on GitHub</span>
-				</a>
-
-				<a
-					class="docs-site-btn"
-					href="https://ainek.io/"
-					target="_blank"
-					rel="noopener noreferrer"
-					title="Open Ainekio technical docs &amp; build journal (ainek.io)"
-				>
-					<span>Docs</span>
-				</a>
-
-				<button type="button" class="ghost-btn" onclick={toggleHud}>
-					{ui.hudVisible ? "Hide HUD" : "Show Cockpit"}
-				</button>
+				<!-- Top-Right Hamburger Menu -->
+				<div class="hamburger-wrap">
+					<button
+						type="button"
+						class="icon-pill-btn hamburger-btn"
+						class:active={ui.hud.menuOpen}
+						data-testid="hamburger-menu-btn"
+						aria-expanded={ui.hud.menuOpen}
+						aria-label="Workspace, Preferences, Docs &amp; GitHub Menu"
+						title="Workspace Windows, Icon/Label Mode, Docs &amp; Star on GitHub"
+						onclick={toggleHamburgerMenu}
+					>
+						<HudIcon name={ui.hud.menuOpen ? "close" : "menu"} size={17} />
+					</button>
+				</div>
 			</div>
 		{:else}
 			<div class="mobile-top-row">
@@ -1082,12 +1280,13 @@ const neuralMotionButtons = $derived(
 
 				<button
 					type="button"
-					class="mobile-top-btn cam"
+					class="mobile-top-btn icon"
 					data-testid="mobile-cam-cycle"
-					title="Cycle camera view (Orbit / Follow / Robot POV)"
+					title={`Camera: ${mobileCameraLabel} (tap to cycle)`}
+					aria-label={`Cycle Camera (${mobileCameraLabel})`}
 					onclick={cycleCameraMode}
 				>
-					{mobileCameraLabel}
+					<HudIcon name={mobileCameraIcon} size={15} />
 				</button>
 
 				<button
@@ -1098,7 +1297,7 @@ const neuralMotionButtons = $derived(
 					aria-label="Focus Robot"
 					onclick={() => controller?.focusRobot()}
 				>
-					⌖
+					<HudIcon name="focus" size={15} />
 				</button>
 
 				<button
@@ -1111,11 +1310,11 @@ const neuralMotionButtons = $derived(
 					onclick={handleAudioToggle}
 				>
 					{#if !ui.snapshot.audio.enabled}
-						🔇
+						<HudIcon name="volume-mute" size={15} />
 					{:else if ui.snapshot.audio.unlocked}
-						🔊
+						<HudIcon name="volume" size={15} />
 					{:else}
-						♪
+						<HudIcon name="music" size={15} />
 					{/if}
 				</button>
 
@@ -1131,7 +1330,7 @@ const neuralMotionButtons = $derived(
 						aria-label="Multiplayer rooms"
 						onclick={toggleMultiplayerMenu}
 					>
-						👥
+						<HudIcon name="users" size={15} />
 						{#if mpUnreadChat > 0 && !ui.showMultiplayerMenu}
 							<span class="mp-mobile-dot"></span>
 						{/if}
@@ -1147,23 +1346,50 @@ const neuralMotionButtons = $derived(
 					aria-label="Tap to Talk"
 					onclick={() => void controller?.toggleMicrophone()}
 				>
-					{ui.snapshot.micActive ? "●" : "🎤"}
+					<HudIcon name={ui.snapshot.micActive ? "mic-active" : "mic"} size={15} />
 				</button>
 
 				<button
 					type="button"
 					class="mobile-top-btn icon mp-mobile-btn"
-					class:active={ui.showCommsFeed}
+					class:active={ui.hud.openPanels.comms}
 					data-testid="mobile-comms-btn"
-					title="Toggle Text Feed"
-					aria-label="Toggle Text Feed"
+					title="Toggle Comms Feed"
+					aria-label="Toggle Comms Feed"
 					onclick={toggleCommsFeed}
 				>
-					💬
-					{#if commsUnreadCount > 0 && !ui.showCommsFeed}
+					<HudIcon name="chat" size={15} />
+					{#if commsUnreadCount > 0 && !ui.hud.openPanels.comms}
 						<span class="mp-mobile-dot"></span>
 					{/if}
 				</button>
+
+				<button
+					type="button"
+					class="mobile-top-btn icon"
+					class:active={ui.showAchievementsModal}
+					data-testid="mobile-achievements-btn"
+					title="Achievements &amp; Challenges"
+					aria-label="Achievements &amp; Challenges"
+					onclick={() => (ui.showAchievementsModal = !ui.showAchievementsModal)}
+				>
+					<HudIcon name="trophy" size={15} />
+				</button>
+
+				<div class="hamburger-wrap">
+					<button
+						type="button"
+						class="mobile-top-btn icon"
+						class:active={ui.hud.menuOpen}
+						data-testid="hamburger-menu-btn"
+						aria-expanded={ui.hud.menuOpen}
+						aria-label="Menu"
+						title="Menu, Preferences, Docs &amp; GitHub"
+						onclick={toggleHamburgerMenu}
+					>
+						<HudIcon name={ui.hud.menuOpen ? "close" : "menu"} size={16} />
+					</button>
+				</div>
 			</div>
 			{#if ui.showMultiplayerMenu && ui.snapshot.multiplayer.enabled}
 				<MultiplayerMenu
@@ -1181,7 +1407,323 @@ const neuralMotionButtons = $derived(
 				/>
 			{/if}
 		{/if}
+
+		<!-- Top-Right Hamburger Popover Menu (Desktop & Mobile) -->
+		{#if ui.hud.menuOpen}
+			<div
+				class="hamburger-wrap hamburger-popover"
+				class:mobile={ui.isMobile}
+				role="dialog"
+				aria-label="Workspace, Preferences &amp; Project Links"
+				data-testid="hamburger-menu"
+			>
+				<div class="menu-section">
+					<div class="menu-section-head">
+						<HudIcon name="layout" size={13} />
+						<span>INTERFACE &amp; PRESETS</span>
+					</div>
+
+					<button
+						type="button"
+						class="menu-toggle-row"
+						data-testid="toggle-show-labels"
+						aria-pressed={showLabels}
+						onclick={() => hudWorkspace?.toggleShowLabels()}
+					>
+						<span class="menu-row-left">
+							<HudIcon name="labels" size={15} />
+							<span>Show Text Labels</span>
+						</span>
+						<span class="switch-pill" class:on={showLabels}>
+							{showLabels ? "ON" : "ICONS"}
+						</span>
+					</button>
+
+					{#if !ui.isMobile}
+						<button
+							type="button"
+							class="menu-toggle-row"
+							data-testid="toggle-hud-visible"
+							aria-pressed={ui.hud.hudVisible}
+							onclick={toggleHud}
+						>
+							<span class="menu-row-left">
+								<HudIcon name={ui.hud.hudVisible ? "eye" : "eye-off"} size={15} />
+								<span>Floating HUD Windows</span>
+							</span>
+							<span class="switch-pill" class:on={ui.hud.hudVisible}>
+								{ui.hud.hudVisible ? "ON" : "OFF"}
+							</span>
+						</button>
+
+						<div class="preset-strip">
+							{#each SIMULATOR_HUD_PRESETS as preset (preset.id)}
+								<button
+									type="button"
+									class="preset-chip"
+									class:active={ui.hud.activePresetId === preset.id}
+									data-testid={`preset-${preset.id}`}
+									title={preset.description}
+									onclick={() => hudWorkspace?.applyPreset(preset.id)}
+								>
+									{preset.label}
+								</button>
+							{/each}
+							<button
+								type="button"
+								class="preset-chip icon-only"
+								data-testid="reset-hud-layout"
+								title="Reset windows &amp; icon preferences to defaults"
+								aria-label="Reset Layout"
+								onclick={() => hudWorkspace?.resetLayout({ resetPreferences: true })}
+							>
+								<HudIcon name="reset" size={13} />
+							</button>
+						</div>
+					{/if}
+				</div>
+
+				{#if !ui.isMobile}
+					<div class="menu-section">
+						<div class="menu-section-head">
+							<HudIcon name="sliders" size={13} />
+							<span>WINDOWS</span>
+						</div>
+						<div class="menu-window-grid">
+							{#each SIMULATOR_HUD_PANELS as panel (panel.id)}
+								{@const open = ui.hud.hudVisible && ui.hud.openPanels[panel.id]}
+								<button
+									type="button"
+									class="menu-win-item"
+									class:active={open}
+									data-testid={`menu-win-${panel.id}`}
+									title={panel.description}
+									aria-pressed={open}
+									onclick={() => togglePanel(panel.id)}
+								>
+									<HudIcon name={panel.icon} size={14} />
+									<span>{panel.title}</span>
+								</button>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				<div class="menu-section">
+					<div class="menu-section-head">
+						<HudIcon name="plug" size={13} />
+						<span>CONNECTIONS</span>
+					</div>
+					<button
+						type="button"
+						class="menu-link-row"
+						onclick={() => {
+							hudWorkspace?.setMenuOpen(false);
+							ui.showConnectModal = true;
+						}}
+					>
+						<span class="menu-row-left">
+							<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
+							<HudIcon name="plug" size={15} />
+							<span>{bodyControlStatusText}</span>
+						</span>
+					</button>
+				</div>
+
+				<div class="menu-section">
+					<div class="menu-section-head">
+						<HudIcon name="book" size={13} />
+						<span>DOCS &amp; OPEN SOURCE</span>
+					</div>
+
+					<a
+						class="menu-link-row"
+						href={SIMULATOR_DOCS_URL}
+						target="_blank"
+						rel="noopener noreferrer"
+						data-testid="docs-site-link"
+						onclick={() => hudWorkspace?.setMenuOpen(false)}
+					>
+						<span class="menu-row-left">
+							<HudIcon name="book" size={15} />
+							<span>Documentation &amp; Build Journal</span>
+						</span>
+						<HudIcon name="external" size={13} />
+					</a>
+
+					<a
+						class="menu-link-row star-row"
+						href={SIMULATOR_GITHUB_ENGINE_URL}
+						target="_blank"
+						rel="noopener noreferrer"
+						data-testid="github-engine-star-link"
+						onclick={() => hudWorkspace?.setMenuOpen(false)}
+					>
+						<span class="menu-row-left">
+							<HudIcon name="github" size={15} />
+							<span>Star <strong>@ainekio/engine</strong> on GitHub</span>
+						</span>
+						<span class="star-accent"><HudIcon name="star" size={13} /></span>
+					</a>
+
+					<a
+						class="menu-link-row star-row"
+						href={SIMULATOR_GITHUB_BOT_URL}
+						target="_blank"
+						rel="noopener noreferrer"
+						data-testid="github-star-link"
+						onclick={() => hudWorkspace?.setMenuOpen(false)}
+					>
+						<span class="menu-row-left">
+							<HudIcon name="github" size={15} />
+							<span>Star <strong>Ainekio-bot</strong> on GitHub</span>
+						</span>
+						<span class="star-accent"><HudIcon name="star" size={13} /></span>
+					</a>
+				</div>
+			</div>
+		{/if}
 	</header>
+
+	<!-- Live Achievement / Joke / Short-Circuit Hazard Toast Banner -->
+	{#if ui.snapshot.interactions.activeBanner}
+		{@const banner = ui.snapshot.interactions.activeBanner}
+		<div
+			class="interaction-toast"
+			data-kind={banner.kind}
+			data-testid="interaction-toast"
+			role="status"
+			aria-live="polite"
+		>
+			<span class="toast-icon" aria-hidden="true">{banner.icon}</span>
+			<div class="toast-body">
+				<div class="toast-title">{banner.title}</div>
+				<div class="toast-msg">{banner.message}</div>
+			</div>
+			<button
+				type="button"
+				class="toast-close"
+				aria-label="Dismiss notification"
+				onclick={() => controller?.dismissInteractionBanner()}
+			>
+				<HudIcon name="close" size={14} />
+			</button>
+		</div>
+	{/if}
+
+	<!-- Optional Achievements & Interactive Challenges Window -->
+	{#if ui.showAchievementsModal}
+		{@const activeLevel = SIMULATOR_LEVELS.find((l) => l.id === ui.snapshot.levelId)}
+		{@const inter = ui.snapshot.interactions}
+		{@const pct = inter.totalCount > 0 ? Math.round((inter.unlockedCount / inter.totalCount) * 100) : 0}
+		<div
+			class="modal-backdrop achv-backdrop"
+			role="presentation"
+			onclick={() => (ui.showAchievementsModal = false)}
+		>
+			<div
+				class="modal-card achv-card"
+				data-testid="achievements-window"
+				role="dialog"
+				aria-label="Level Achievements &amp; Interactive Challenges"
+				onclick={(e) => e.stopPropagation()}
+			>
+				<div class="modal-header">
+					<div>
+						<h2>
+							<HudIcon name="trophy" size={16} />
+							{activeLevel?.name ?? "Arena"} · Challenges
+						</h2>
+						<div class="achv-sub">
+							Optional real-physics obstacles, movable props &amp; model-specific trials
+						</div>
+					</div>
+					<button
+						type="button"
+						class="close-btn"
+						data-testid="close-achievements-btn"
+						aria-label="Close Achievements"
+						onclick={() => (ui.showAchievementsModal = false)}
+					>
+						<HudIcon name="close" size={16} />
+					</button>
+				</div>
+
+				<div class="achv-progress-bar-row">
+					<div class="achv-progress-track">
+						<div class="achv-progress-fill" style={`width: ${pct}%`}></div>
+					</div>
+					<span class="achv-progress-text">
+						{inter.unlockedCount} / {inter.totalCount} ({pct}%)
+					</span>
+				</div>
+
+				<div class="achv-toolbar">
+					<button
+						type="button"
+						class="btn primary icon-text-btn"
+						data-testid="achv-reset-level-btn"
+						onclick={() => controller?.resetPose()}
+					>
+						<HudIcon name="reset" size={14} />
+						<span>Reset Robot &amp; Level Props</span>
+					</button>
+					{#if inter.unlockedCount > 0}
+						<button
+							type="button"
+							class="btn icon-text-btn"
+							data-testid="achv-clear-saved-btn"
+							onclick={() => controller?.clearSavedAchievements()}
+						>
+							<HudIcon name="clear" size={14} />
+							<span>Clear Saved Badges</span>
+						</button>
+					{/if}
+				</div>
+
+				<div class="achv-list" data-testid="achievements-list">
+					{#each inter.achievements as achv (achv.id)}
+						{@const mismatch =
+							(achv.suitability === "v1-v2-compact" && activeRobot.id === "v3") ||
+							(achv.suitability === "v3-heavyweight" && activeRobot.id !== "v3")}
+						<div
+							class="achv-item"
+							class:unlocked={achv.unlocked}
+							class:mismatch={mismatch && !achv.unlocked}
+							data-testid={`achv-item-${achv.id}`}
+						>
+							<div class="achv-icon" aria-hidden="true">{achv.icon}</div>
+							<div class="achv-content">
+								<div class="achv-title-row">
+									<span class="achv-title">{achv.title}</span>
+									{#if achv.suitabilityLabel}
+										<span
+											class="achv-suit-pill"
+											data-suit={achv.suitability}
+										>
+											{achv.suitabilityLabel}
+										</span>
+									{/if}
+									{#if achv.unlocked}
+										<span class="achv-unlocked-pill">
+											✓ {achv.unlockedByModel?.toUpperCase() ?? "DONE"}
+										</span>
+									{/if}
+								</div>
+								<div class="achv-desc">{achv.description}</div>
+								{#if achv.progressText && !achv.unlocked}
+									<div class="achv-progress-live">{achv.progressText}</div>
+								{/if}
+								{#if achv.jokeQuote && achv.unlocked}
+									<div class="achv-quote">“{achv.jokeQuote}”</div>
+								{/if}
+							</div>
+						</div>
+					{/each}
+				</div>
+			</div>
+		</div>
+	{/if}
 
 	<!-- External Body Control Connection Modal -->
 	{#if ui.showConnectModal}
@@ -1193,19 +1735,23 @@ const neuralMotionButtons = $derived(
 				onclick={(e) => e.stopPropagation()}
 			>
 				<div class="modal-header">
-					<h2>External Body Control Link</h2>
+					<h2>
+						<HudIcon name="plug" size={16} />
+						External Body Control Link
+					</h2>
 					<button
 						type="button"
 						class="close-btn"
+						aria-label="Close"
 						onclick={() => (ui.showConnectModal = false)}
 					>
-						✕
+						<HudIcon name="close" size={16} />
 					</button>
 				</div>
 				<p class="modal-desc">
 					Connect this browser-hosted MuJoCo {activeRobot.shortName} robot directly to your
 					local or remote Ainekio Body Control server over native <code>protocol-v1</code>
-					WebSocket — identical to a physical robot, with no local Python bridge required.
+					WebSocket — while keeping the local Cockpit active simultaneously.
 				</p>
 
 				<div class="field-group">
@@ -1339,530 +1885,622 @@ const neuralMotionButtons = $derived(
 		</div>
 	{/if}
 
-	<!-- Main Floating Cockpit HUD (Desktop) -->
-	{#if !ui.isMobile && ui.hudVisible}
-		<!-- LEFT DOCK: Body Control Cockpit -->
-		<aside class="dock dock-left">
-			<!-- Live Face & OV5647 Chin Camera -->
-			<section class="panel">
-				<div class="panel-header">
-					<span>
-						{#if activeRobot.id === "v1"}
-							OLED FACE &amp; ARDUCAM VISION
-						{:else if activeRobot.id === "v3"}
-							2.8" ILI9341 FACE &amp; ARDUCAM VISION
-						{:else}
-							ST7789 FACE &amp; OV5647 VISION
-						{/if}
-					</span>
-					<span class="tag">{telemetry?.face.name ?? "default"}</span>
-				</div>
-				<div class="media-grid">
-					<div class="face-box">
-						<canvas
-							bind:this={faceCanvasEl}
-							width={SIM_FACE_WIDTH}
-							height={SIM_FACE_HEIGHT}
-							data-testid="face-mirror"
-						></canvas>
-						<span class="media-label">{activeRobot.displayLabel}</span>
-					</div>
-					<div class="cam-box">
-						{#if ui.snapshot.cameraPreviewDataUrl}
-							<img
-								src={ui.snapshot.cameraPreviewDataUrl}
-								alt="OV5647 Robot Chin Camera"
-								data-testid="camera-pip"
-							/>
-						{:else}
-							<div class="cam-placeholder">OV5647 Ready</div>
-						{/if}
-						<button
-							type="button"
-							class="snap-btn"
-							data-testid="btn-snap"
-							onclick={() => void controller?.captureSnapshot()}
-						>
-							Snap
-						</button>
-					</div>
-				</div>
-			</section>
-
-			<!-- Locomotion Cockpit -->
-			<section class="panel" class:dimmed={!isStandalone}>
-				<div class="panel-header">
-					<span>LOCOMOTION COCKPIT</span>
-					{#if !isStandalone}
-						<span class="tag warn">BODY CONTROL OWNED</span>
-					{:else if isNeuralEngine}
-						<span class="tag ok" data-testid="engine-badge">NEURAL GAIT</span>
-					{:else}
-						<span class="tag" data-testid="engine-badge">LEGACY NATIVE</span>
-					{/if}
-				</div>
-
-				<div class="engine-row">
-					<button
-						type="button"
-						class="chip"
-						data-testid="engine-neural"
-						class:active={isNeuralEngine}
-						disabled={!isStandalone}
-						onclick={() => setEngine("neural")}
-					>
-						Neural (Default)
-					</button>
-					<button
-						type="button"
-						class="chip"
-						data-testid="engine-native"
-						class:active={!isNeuralEngine}
-						disabled={!isStandalone}
-						onclick={() => setEngine("native")}
-					>
-						Legacy Native
-					</button>
-					{#if isNeuralEngine}
-						<span class="policy-tag" title="Active MicroDuck neural gait checkpoint">
-							{ui.snapshot.neuralGaitModelId}
-						</span>
-					{/if}
-				</div>
-
-				<div class="gait-row">
-					{#if isNeuralEngine}
-						<button
-							type="button"
-							class="chip"
-							class:active={ui.gait !== "crab"}
-							disabled={!isStandalone}
-							onclick={() => (ui.gait = "walk")}
-						>
-							TURN
-						</button>
-						<button
-							type="button"
-							class="chip"
-							class:active={ui.gait === "crab"}
-							disabled={!isStandalone}
-							onclick={() => (ui.gait = "crab")}
-						>
-							STRAFE
-						</button>
-					{:else}
-						{#each ["walk", "run", "crab"] as g}
-							<button
-								type="button"
-								class="chip"
-								class:active={ui.gait === g}
-								disabled={!isStandalone}
-								onclick={() => (ui.gait = g as WalkGaitMode)}
-							>
-								{g.toUpperCase()}
-							</button>
-						{/each}
-					{/if}
-					<label class="speed-slider">
-						<span>{ui.speed}%</span>
-						<input
-							type="range"
-							min="25"
-							max={ui.gait === "crab" ? 100 : isNeuralEngine ? 150 : 180}
-							step="5"
-							bind:value={ui.speed}
-							disabled={!isStandalone}
-						/>
-					</label>
-				</div>
-
-				<div class="drive-area">
-					<div
-						class="joystick"
-						bind:this={joystickEl}
-						onpointerdown={onJoystickDown}
-						onpointermove={onJoystickMove}
-						onpointerup={onJoystickUp}
-						onpointercancel={onJoystickUp}
-						role="slider"
-						tabindex="0"
-						aria-label="Walk and steer joystick"
-						aria-valuenow={Math.round(-ui.joyY * 100)}
-					>
-						<div class="joy-cross-h"></div>
-						<div class="joy-cross-v"></div>
-						<div
-							class="joy-knob"
-							style={`transform: translate(${ui.joyX * 42}px, ${ui.joyY * 42}px)`}
-						></div>
-						<span class="joy-label top">FWD</span>
-						<span class="joy-label bottom">REV</span>
-						<span class="joy-label left">{ui.gait === "crab" ? "L-CRAB" : "L"}</span>
-						<span class="joy-label right">{ui.gait === "crab" ? "R-CRAB" : "R"}</span>
-					</div>
-
-					<div class="quick-drive">
-						<div class="dpad-row">
-							<button
-								type="button"
-								class="btn sm"
-								data-testid="btn-walk-fwd"
-								disabled={!isStandalone}
-								onclick={() => triggerQuickWalk(85, 0)}
-							>
-								▲ Walk
-							</button>
-						</div>
-						<div class="dpad-row">
-							<button
-								type="button"
-								class="btn sm"
-								disabled={!isStandalone}
-								onclick={() => triggerQuickWalk(0, 85)}
-							>
-								◀ Left
-							</button>
-							<button
-								type="button"
-								class="btn sm stop-btn"
-								data-testid="btn-stop"
-								disabled={!isStandalone}
-								onclick={() => controller?.sendStop(false)}
-							>
-								■ Stop
-							</button>
-							<button
-								type="button"
-								class="btn sm"
-								disabled={!isStandalone}
-								onclick={() => triggerQuickWalk(0, -85)}
-							>
-								Right ▶
-							</button>
-						</div>
-						<div class="dpad-row">
-							<button
-								type="button"
-								class="btn sm"
-								disabled={!isStandalone}
-								onclick={() => triggerQuickWalk(-80, 0)}
-							>
-								▼ Back
-							</button>
-						</div>
-
-						<div class="posture-row">
-							<button
-								type="button"
-								class="btn primary sm"
-								data-testid="btn-stand"
-								disabled={!isStandalone}
-								onclick={() => controller?.sendClipOrPosture("stand")}
-							>
-								Stand
-							</button>
-							<button
-								type="button"
-								class="btn sm"
-								data-testid="btn-neutral"
-								disabled={!isStandalone}
-								onclick={() => controller?.sendClipOrPosture("neutral")}
-							>
-								Neutral
-							</button>
-							<button
-								type="button"
-								class="btn danger sm"
-								data-testid="btn-estop"
-								disabled={!isStandalone}
-								onclick={() => controller?.sendStop(true)}
-							>
-								E-Stop
-							</button>
-						</div>
-					</div>
-				</div>
-			</section>
-
-			<!-- Neural Pose & V2 Motions -->
-			<section class="panel" class:dimmed={!isStandalone}>
-				<div class="panel-header">
-					<span>{isNeuralEngine ? "NEURAL POSE & EMOTES" : "LEGACY FIRMWARE CLIPS"}</span>
-					<button
-						type="button"
-						class="chip mic-chip"
-						class:active={ui.snapshot.micActive}
-						disabled={!ui.snapshot.micSupported}
-						onclick={() => void controller?.toggleMicrophone()}
-					>
-						{ui.snapshot.micActive ? "● Listening" : "🎤 Tap to Talk"}
-					</button>
-				</div>
-				<div class="chip-grid">
-					{#if isNeuralEngine && neuralMotionButtons.length > 0}
-						{#each neuralMotionButtons as motion}
-							<button
-								type="button"
-								class="chip"
-								class:active={telemetry?.neural.activeMotionId === motion.id}
-								data-testid={`clip-${motion.id}`}
-								title={motion.sourceTitle}
-								disabled={!isStandalone}
-								onclick={() => controller?.sendClipOrPosture(motion.id)}
-							>
-								{motion.label}
-							</button>
-						{/each}
-					{:else}
-						{#each clipButtons as clip}
-							<button
-								type="button"
-								class="chip"
-								data-testid={`clip-${clip}`}
-								disabled={!isStandalone}
-								onclick={() => controller?.sendClipOrPosture(clip)}
-							>
-								{clip}
-							</button>
-						{/each}
-					{/if}
-				</div>
-			</section>
-
-			<!-- Face Expressions -->
-			<section class="panel" class:dimmed={!isStandalone}>
-				<div class="panel-header">
-					<span>FACE EXPRESSIONS</span>
-				</div>
-				<div class="chip-grid">
-					{#each V2_FACE_EXPRESSIONS as expr}
-						<button
-							type="button"
-							class="chip"
-							data-testid={`face-${expr}`}
-							class:active={telemetry?.face.name === expr}
-							disabled={!isStandalone}
-							onclick={() => controller?.sendFaceExpression(expr)}
-						>
-							{expr}
-						</button>
-					{/each}
-				</div>
-			</section>
-		</aside>
-
-		<!-- RIGHT DOCK: Telemetry, Servos, Physics Sandbox & RL Recorder -->
-		<aside class="dock dock-right">
-			<div class="tab-bar">
-				<button
-					type="button"
-					class:active={ui.rightTab === "telemetry"}
-					onclick={() => (ui.rightTab = "telemetry")}
-				>
-					Telemetry &amp; Servos
-				</button>
-				<button
-					type="button"
-					data-testid="tab-sandbox"
-					class:active={ui.rightTab === "sandbox"}
-					onclick={() => (ui.rightTab = "sandbox")}
-				>
-					Physics &amp; RL
-				</button>
-			</div>
-
-			{#if ui.rightTab === "telemetry"}
-				<section class="panel">
-					<div class="panel-header">
-						<span>IMU &amp; STATUS</span>
-						<span class="tag" class:ok={telemetry?.armed}>
-							{telemetry?.armed ? "ARMED" : "IDLE"}
-						</span>
-					</div>
-					<div class="metric-grid">
-						<div class="metric">
-							<span>Roll</span>
-							<strong>{formatDeg(telemetry?.imu.rollDeg)}</strong>
-						</div>
-						<div class="metric">
-							<span>Pitch</span>
-							<strong>{formatDeg(telemetry?.imu.pitchDeg)}</strong>
-						</div>
-						<div class="metric">
-							<span>Yaw</span>
-							<strong>{formatDeg(telemetry?.imu.yawDeg)}</strong>
-						</div>
-						<div class="metric">
-							<span>Battery</span>
-							<strong>{telemetry ? `${telemetry.batteryVoltage.toFixed(2)} V` : "--"}</strong>
-						</div>
-					</div>
-					<div class="foot-row">
-						{#each activeRobot.footLabels as label, idx}
-							<div
-								class="foot-pill"
-								class:contact={telemetry?.footContacts[idx] === true}
-							>
-								{label}
-							</div>
-						{/each}
-					</div>
-					{#if telemetry?.neural}
-						<div class="neural-meta" data-testid="neural-telemetry">
-							<span>Policy: <strong>{telemetry.neural.activeRole.toUpperCase()}</strong></span>
-							<span>Infer: <strong>{telemetry.neural.lastInferMs.toFixed(2)} ms</strong></span>
-							<span>Host: <strong>{telemetry.neural.hostSamplesSent}</strong> (NAK {telemetry.neural.hostNakCount})</span>
-						</div>
-					{/if}
-				</section>
-
-				<section class="panel">
-					<div class="panel-header">
-						<span>{activeRobot.jointCount} SERVOS (CLICK TO PIN/JAM)</span>
-						{#if (telemetry?.pinnedJoints.length ?? 0) > 0}
-							<button
-								type="button"
-								class="link-btn"
-								onclick={() => controller?.clearPins()}
-							>
-								Clear ({telemetry?.pinnedJoints.length})
-							</button>
-						{/if}
-					</div>
-					<div class="servo-list">
-						{#each activeRobot.jointLabels as label, idx}
-							{@const deg = telemetry?.jointsDeg[idx] ?? 0}
-							{@const cmdDeg = telemetry?.commandedDeg[idx] ?? 0}
-							{@const pinned = telemetry?.pinnedJoints.includes(idx) ?? false}
-							{@const stalled = ((telemetry?.stalledMask ?? 0) & (1 << idx)) !== 0}
-							<button
-								type="button"
-								class="servo-row"
-								data-testid={`servo-pin-${idx}`}
-								class:pinned
-								class:stalled
-								onclick={() => controller?.toggleJointPin(idx)}
-							>
-								<span class="servo-name">J{idx} {label}</span>
-								<div class="servo-bar">
-									<div
-										class="servo-cmd"
-										style={`left: ${servoBarPct(cmdDeg)}%`}
-									></div>
-									<div
-										class="servo-fill"
-										style={`width: ${servoBarPct(deg)}%`}
-									></div>
-								</div>
-								<span class="servo-val">
-									{pinned ? "PIN" : stalled ? "STALL" : `${deg.toFixed(0)}°`}
+	<!-- Main Configurable Floating Cockpit HUD (Desktop) -->
+	{#if !ui.isMobile && ui.hud.hudVisible}
+		<!-- LEFT DOCK: Vision (optional), Compact Drive, Poses & Expressions -->
+		{#if leftDockHasOpenPanels}
+			<aside class="dock dock-left">
+				{#if ui.hud.openPanels.vision}
+					<section class="panel" data-testid="panel-vision">
+						<div class="panel-header">
+							<span class="panel-title-group">
+								<HudIcon name="vision" size={13} />
+								<span>
+									{#if activeRobot.id === "v1"}
+										OLED &amp; ARDUCAM
+									{:else if activeRobot.id === "v3"}
+										ILI9341 &amp; ARDUCAM
+									{:else}
+										ST7789 &amp; OV5647
+									{/if}
 								</span>
-							</button>
-						{/each}
-					</div>
-				</section>
-			{:else}
-				<section class="panel">
-					<div class="panel-header">
-						<span>PHYSICAL PERTURBATIONS</span>
-					</div>
-					<div class="action-grid">
-						<button
-							type="button"
-							class="btn sm"
-							data-testid="btn-push-x"
-							onclick={() =>
-								controller?.applyWrench([4.5, 0, 0.3], [0, 0.12, 0], 240, "Push +X")}
-						>
-							Push +X
-						</button>
-						<button
-							type="button"
-							class="btn sm"
-							onclick={() =>
-								controller?.applyWrench([0, 4.2, 0.2], [0.15, 0, 0], 240, "Push +Y")}
-						>
-							Push +Y
-						</button>
-						<button
-							type="button"
-							class="btn sm"
-							onclick={() =>
-								controller?.applyWrench([0, -4.2, 0.2], [-0.15, 0, 0], 240, "Push -Y")}
-						>
-							Push -Y
-						</button>
-						<button
-							type="button"
-							class="btn sm"
-							data-testid="btn-shake"
-							onclick={() =>
-								controller?.applyWrench([0, 0, 9.5], [0.22, -0.18, 0.12], 420, "Pick Up & Shake")}
-						>
-							Pick Up &amp; Shake
-						</button>
-						<button
-							type="button"
-							class="btn sm"
-							data-testid="btn-reset-pose"
-							onclick={() => controller?.resetPose()}
-						>
-							Reset Pose
-						</button>
-						<button
-							type="button"
-							class="btn sm"
-							class:primary={ui.balanceEnabled}
-							disabled={!isStandalone}
-							onclick={toggleBalance}
-						>
-							Self-Level: {ui.balanceEnabled ? "ON" : "OFF"}
-						</button>
-					</div>
-				</section>
+							</span>
+							<div class="panel-header-right">
+								<span class="tag">{telemetry?.face.name ?? "default"}</span>
+								<button
+									type="button"
+									class="panel-close-btn"
+									title="Hide Face &amp; Chin Camera window"
+									aria-label="Close Face &amp; Chin Camera"
+									onclick={() => closePanel("vision")}
+								>
+									<HudIcon name="close" size={12} />
+								</button>
+							</div>
+						</div>
+						<div class="media-grid">
+							<div class="face-box">
+								<canvas
+									bind:this={faceCanvasEl}
+									width={SIM_FACE_WIDTH}
+									height={SIM_FACE_HEIGHT}
+									data-testid="face-mirror"
+								></canvas>
+								<span class="media-label">{activeRobot.displayLabel}</span>
+							</div>
+							<div class="cam-box">
+								{#if ui.snapshot.cameraPreviewDataUrl}
+									<img
+										src={ui.snapshot.cameraPreviewDataUrl}
+										alt="Robot Chin Camera"
+										data-testid="camera-pip"
+									/>
+								{:else}
+									<div class="cam-placeholder">Chin Cam Ready</div>
+								{/if}
+								<button
+									type="button"
+									class="snap-btn"
+									data-testid="btn-snap"
+									title="Capture chin camera snapshot"
+									aria-label="Capture Snapshot"
+									onclick={() => void controller?.captureSnapshot()}
+								>
+									<HudIcon name="camera" size={12} />
+									{#if showLabels}<span>Snap</span>{/if}
+								</button>
+							</div>
+						</div>
+					</section>
+				{/if}
 
-				<section class="panel">
-					<div class="panel-header">
-						<span>50 HZ RL ROLLOUT RECORDER</span>
-						{#if telemetry?.recording.active}
-							<span class="tag warn">REC {telemetry.recording.steps}</span>
+				{#if ui.hud.openPanels.drive}
+					<section class="panel" data-testid="panel-drive">
+						<div class="panel-header">
+							<span class="panel-title-group">
+								<HudIcon name="gamepad" size={13} />
+								<span>DRIVE</span>
+							</span>
+							<div class="panel-header-right">
+								<span
+									class="tag"
+									class:ok={isNeuralEngine}
+									data-testid="engine-badge"
+									title={isNeuralEngine
+										? `Neural Gait (${ui.snapshot.neuralGaitModelId})`
+										: "Legacy Native Firmware Gait"}
+								>
+									{isNeuralEngine ? "NEURAL" : "NATIVE"}
+								</span>
+								<button
+									type="button"
+									class="panel-close-btn"
+									title="Hide Drive Pad window"
+									aria-label="Close Drive Pad"
+									onclick={() => closePanel("drive")}
+								>
+									<HudIcon name="close" size={12} />
+								</button>
+							</div>
+						</div>
+
+						<div class="drive-toolbar">
+							<div class="segmented mini-seg" role="group" aria-label="Locomotion Engine">
+								<button
+									type="button"
+									class="seg-icon-btn"
+									data-testid="engine-neural"
+									class:active={isNeuralEngine}
+									title={`Neural Gait + Pose (${ui.snapshot.neuralGaitModelId})`}
+									aria-label="Neural Engine"
+									onclick={() => setEngine("neural")}
+								>
+									<HudIcon name="cpu" size={13} />
+									{#if showLabels}<span>Neural</span>{/if}
+								</button>
+								<button
+									type="button"
+									class="seg-icon-btn"
+									data-testid="engine-native"
+									class:active={!isNeuralEngine}
+									title="Legacy Native Firmware Gait"
+									aria-label="Legacy Native Engine"
+									onclick={() => setEngine("native")}
+								>
+									<HudIcon name="cog" size={13} />
+									{#if showLabels}<span>Native</span>{/if}
+								</button>
+							</div>
+
+							<div class="segmented mini-seg" role="group" aria-label="Steering Mode">
+								{#if isNeuralEngine}
+									<button
+										type="button"
+										class="seg-icon-btn"
+										class:active={ui.gait !== "crab"}
+										title="Turn / Yaw Steer Mode"
+										aria-label="Turn Mode"
+										onclick={() => (ui.gait = "walk")}
+									>
+										<HudIcon name="turn" size={13} />
+										{#if showLabels}<span>Turn</span>{/if}
+									</button>
+									<button
+										type="button"
+										class="seg-icon-btn"
+										class:active={ui.gait === "crab"}
+										title="Lateral Crab Strafe Mode"
+										aria-label="Strafe Mode"
+										onclick={() => (ui.gait = "crab")}
+									>
+										<HudIcon name="strafe" size={13} />
+										{#if showLabels}<span>Strafe</span>{/if}
+									</button>
+								{:else}
+									{#each ["walk", "run", "crab"] as g}
+										<button
+											type="button"
+											class="seg-icon-btn"
+											class:active={ui.gait === g}
+											title={`${g.toUpperCase()} gait`}
+											onclick={() => (ui.gait = g as WalkGaitMode)}
+										>
+											<span>{g === "crab" ? "CRB" : g === "run" ? "RUN" : "WLK"}</span>
+										</button>
+									{/each}
+								{/if}
+							</div>
+
+							<label class="speed-slider" title={`Target speed: ${ui.speed}%`}>
+								<span>{ui.speed}%</span>
+								<input
+									type="range"
+									min="25"
+									max={ui.gait === "crab" ? 100 : isNeuralEngine ? 150 : 180}
+									step="5"
+									bind:value={ui.speed}
+								/>
+							</label>
+						</div>
+
+						<div class="drive-area">
+							<div
+								class="joystick"
+								bind:this={joystickEl}
+								onpointerdown={onJoystickDown}
+								onpointermove={onJoystickMove}
+								onpointerup={onJoystickUp}
+								onpointercancel={onJoystickUp}
+								role="slider"
+								tabindex="0"
+								aria-label="Walk and steer joystick"
+								aria-valuenow={Math.round(-ui.joyY * 100)}
+							>
+								<div class="joy-cross-h"></div>
+								<div class="joy-cross-v"></div>
+								<div
+									class="joy-knob"
+									style={`transform: translate(${ui.joyX * 38}px, ${ui.joyY * 38}px)`}
+								></div>
+								<span class="joy-label top">▲</span>
+								<span class="joy-label bottom">▼</span>
+								<span class="joy-label left">◀</span>
+								<span class="joy-label right">▶</span>
+							</div>
+
+							<div class="quick-drive">
+								<div class="dpad-row">
+									<button
+										type="button"
+										class="btn sm icon-drive-btn"
+										data-testid="btn-walk-fwd"
+										title="Walk Forward"
+										aria-label="Walk Forward"
+										onclick={() => triggerQuickWalk(85, 0)}
+									>
+										<HudIcon name="arrow-up" size={14} />
+										{#if showLabels}<span>Walk</span>{/if}
+									</button>
+								</div>
+								<div class="dpad-row">
+									<button
+										type="button"
+										class="btn sm icon-drive-btn"
+										title={ui.gait === "crab" ? "Strafe Left" : "Turn Left"}
+										aria-label="Left"
+										onclick={() => triggerQuickWalk(0, 85)}
+									>
+										<HudIcon name="arrow-left" size={14} />
+										{#if showLabels}<span>Left</span>{/if}
+									</button>
+									<button
+										type="button"
+										class="btn sm stop-btn icon-drive-btn"
+										data-testid="btn-stop"
+										title="Stop Motion"
+										aria-label="Stop"
+										onclick={() => controller?.sendStop(false)}
+									>
+										<HudIcon name="stop" size={13} />
+										{#if showLabels}<span>Stop</span>{/if}
+									</button>
+									<button
+										type="button"
+										class="btn sm icon-drive-btn"
+										title={ui.gait === "crab" ? "Strafe Right" : "Turn Right"}
+										aria-label="Right"
+										onclick={() => triggerQuickWalk(0, -85)}
+									>
+										<HudIcon name="arrow-right" size={14} />
+										{#if showLabels}<span>Right</span>{/if}
+									</button>
+								</div>
+								<div class="dpad-row">
+									<button
+										type="button"
+										class="btn sm icon-drive-btn"
+										title="Walk Backward"
+										aria-label="Walk Backward"
+										onclick={() => triggerQuickWalk(-80, 0)}
+									>
+										<HudIcon name="arrow-down" size={14} />
+										{#if showLabels}<span>Back</span>{/if}
+									</button>
+								</div>
+
+								<div class="posture-row">
+									<button
+										type="button"
+										class="btn primary sm icon-drive-btn"
+										data-testid="btn-stand"
+										title="Stand Upright"
+										aria-label="Stand"
+										onclick={() => controller?.sendClipOrPosture("stand")}
+									>
+										<HudIcon name="pose-stand" size={14} />
+										{#if showLabels}<span>Stand</span>{/if}
+									</button>
+									<button
+										type="button"
+										class="btn sm icon-drive-btn"
+										data-testid="btn-neutral"
+										title="Neutral Calibration Stance"
+										aria-label="Neutral"
+										onclick={() => controller?.sendClipOrPosture("neutral")}
+									>
+										<HudIcon name="pose-neutral" size={14} />
+										{#if showLabels}<span>Neutral</span>{/if}
+									</button>
+									<button
+										type="button"
+										class="btn danger sm icon-drive-btn"
+										data-testid="btn-estop"
+										title="Emergency Stop &amp; Detach Servos"
+										aria-label="E-Stop"
+										onclick={() => controller?.sendStop(true)}
+									>
+										<HudIcon name="estop" size={14} />
+										{#if showLabels}<span>E-Stop</span>{/if}
+									</button>
+								</div>
+							</div>
+						</div>
+					</section>
+				{/if}
+
+				{#if ui.hud.openPanels.poses}
+					<section class="panel" data-testid="panel-poses">
+						<div class="panel-header">
+							<span class="panel-title-group">
+								<HudIcon name="sparkles" size={13} />
+								<span>{isNeuralEngine ? "POSES & EXPRESSIONS" : "CLIPS & EXPRESSIONS"}</span>
+							</span>
+							<div class="panel-header-right">
+								<span class="tag">{telemetry?.face.name ?? "default"}</span>
+								<button
+									type="button"
+									class="panel-close-btn"
+									title="Hide Poses &amp; Expressions window"
+									aria-label="Close Poses &amp; Expressions"
+									onclick={() => closePanel("poses")}
+								>
+									<HudIcon name="close" size={12} />
+								</button>
+							</div>
+						</div>
+
+						<div class="icon-tile-grid" class:with-labels={showLabels}>
+							{#if isNeuralEngine && neuralMotionButtons.length > 0}
+								{#each neuralMotionButtons as motion (motion.id)}
+									<button
+										type="button"
+										class="icon-tile"
+										class:active={telemetry?.neural.activeMotionId === motion.id}
+										data-testid={`clip-${motion.id}`}
+										title={`${motion.label} — ${motion.sourceTitle}`}
+										aria-label={motion.label}
+										onclick={() => controller?.sendClipOrPosture(motion.id)}
+									>
+										<HudIcon name={poseIconForMotion(motion.id)} size={15} />
+										{#if showLabels}<span>{motion.label}</span>{/if}
+									</button>
+								{/each}
+							{:else}
+								{#each clipButtons as clip (clip)}
+									<button
+										type="button"
+										class="icon-tile"
+										data-testid={`clip-${clip}`}
+										title={`Pose: ${clip}`}
+										aria-label={clip}
+										onclick={() => controller?.sendClipOrPosture(clip)}
+									>
+										<HudIcon name={poseIconForMotion(clip)} size={15} />
+										{#if showLabels}<span>{clip}</span>{/if}
+									</button>
+								{/each}
+							{/if}
+						</div>
+
+						<div class="sub-divider"></div>
+
+						<div class="icon-tile-grid" class:with-labels={showLabels}>
+							{#each V2_FACE_EXPRESSIONS as expr (expr)}
+								<button
+									type="button"
+									class="icon-tile face-tile"
+									data-testid={`face-${expr}`}
+									class:active={telemetry?.face.name === expr}
+									title={`Visor Expression: ${expr}`}
+									aria-label={`Face: ${expr}`}
+									onclick={() => controller?.sendFaceExpression(expr)}
+								>
+									<HudIcon name={faceIconForExpression(expr)} size={16} />
+									{#if showLabels}<span>{expr}</span>{/if}
+								</button>
+							{/each}
+						</div>
+					</section>
+				{/if}
+			</aside>
+		{/if}
+
+		<!-- RIGHT DOCK: Optional Telemetry/Servos & Physics/RL Windows -->
+		{#if rightDockHasOpenPanels}
+			<aside class="dock dock-right">
+				{#if ui.hud.openPanels.telemetry}
+					<section class="panel" data-testid="panel-telemetry">
+						<div class="panel-header">
+							<span class="panel-title-group">
+								<HudIcon name="sliders" size={13} />
+								<span>TELEMETRY &amp; {activeRobot.jointCount} SERVOS</span>
+							</span>
+							<div class="panel-header-right">
+								<span class="tag" class:ok={telemetry?.armed}>
+									{telemetry?.armed ? "ARMED" : "IDLE"}
+								</span>
+								{#if (telemetry?.pinnedJoints.length ?? 0) > 0}
+									<button
+										type="button"
+										class="link-btn"
+										title="Release all pinned/jammed joints"
+										onclick={() => controller?.clearPins()}
+									>
+										Unpin ({telemetry?.pinnedJoints.length})
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="panel-close-btn"
+									title="Hide Telemetry &amp; Servos window"
+									aria-label="Close Telemetry &amp; Servos"
+									onclick={() => closePanel("telemetry")}
+								>
+									<HudIcon name="close" size={12} />
+								</button>
+							</div>
+						</div>
+
+						<div class="metric-grid">
+							<div class="metric">
+								<span>Roll</span>
+								<strong>{formatDeg(telemetry?.imu.rollDeg)}</strong>
+							</div>
+							<div class="metric">
+								<span>Pitch</span>
+								<strong>{formatDeg(telemetry?.imu.pitchDeg)}</strong>
+							</div>
+							<div class="metric">
+								<span>Yaw</span>
+								<strong>{formatDeg(telemetry?.imu.yawDeg)}</strong>
+							</div>
+							<div class="metric">
+								<span>Batt</span>
+								<strong>{telemetry ? `${telemetry.batteryVoltage.toFixed(2)} V` : "--"}</strong>
+							</div>
+						</div>
+
+						<div class="foot-row">
+							{#each activeRobot.footLabels as label, idx}
+								<div
+									class="foot-pill"
+									class:contact={telemetry?.footContacts[idx] === true}
+									title={`Foot contact: ${label}`}
+								>
+									{label}
+								</div>
+							{/each}
+						</div>
+
+						{#if telemetry?.neural}
+							<div class="neural-meta" data-testid="neural-telemetry">
+								<span><strong>{telemetry.neural.activeRole.toUpperCase()}</strong></span>
+								<span><strong>{telemetry.neural.lastInferMs.toFixed(2)} ms</strong></span>
+								<span>TX <strong>{telemetry.neural.hostSamplesSent}</strong> · NAK {telemetry.neural.hostNakCount}</span>
+							</div>
 						{/if}
-					</div>
-					<p class="small-note">
-						Captures 50 Hz MuJoCo state, IMU, {activeRobot.jointCount}-joint commanded/measured angles,
-						foot contacts, and downloads as <code>.jsonl</code> for offline training.
-					</p>
-					<input
-						class="text-input"
-						type="text"
-						bind:value={ui.rolloutLabel}
-						placeholder="rollout_name"
-					/>
-					<div class="record-row">
-						{#if telemetry?.recording.active}
+
+						<div class="servo-list">
+							{#each activeRobot.jointLabels as label, idx}
+								{@const deg = telemetry?.jointsDeg[idx] ?? 0}
+								{@const cmdDeg = telemetry?.commandedDeg[idx] ?? 0}
+								{@const pinned = telemetry?.pinnedJoints.includes(idx) ?? false}
+								{@const stalled = ((telemetry?.stalledMask ?? 0) & (1 << idx)) !== 0}
+								<button
+									type="button"
+									class="servo-row"
+									data-testid={`servo-pin-${idx}`}
+									title={`Click to ${pinned ? "unpin" : "pin/jam"} J${idx} ${label} (cmd ${cmdDeg.toFixed(1)}°, meas ${deg.toFixed(1)}°)`}
+									class:pinned
+									class:stalled
+									onclick={() => controller?.toggleJointPin(idx)}
+								>
+									<span class="servo-name">J{idx} {label}</span>
+									<div class="servo-bar">
+										<div
+											class="servo-cmd"
+											style={`left: ${servoBarPct(cmdDeg)}%`}
+										></div>
+										<div
+											class="servo-fill"
+											style={`width: ${servoBarPct(deg)}%`}
+										></div>
+									</div>
+									<span class="servo-val">
+										{pinned ? "PIN" : stalled ? "STALL" : `${deg.toFixed(0)}°`}
+									</span>
+								</button>
+							{/each}
+						</div>
+					</section>
+				{/if}
+
+				{#if ui.hud.openPanels.sandbox}
+					<section class="panel" data-testid="panel-sandbox">
+						<div class="panel-header">
+							<span class="panel-title-group">
+								<HudIcon name="flask" size={13} />
+								<span>PHYSICS &amp; 50 HZ RL</span>
+							</span>
+							<div class="panel-header-right">
+								{#if telemetry?.recording.active}
+									<span class="tag warn">REC {telemetry.recording.steps}</span>
+								{/if}
+								<button
+									type="button"
+									class="panel-close-btn"
+									title="Hide Physics &amp; RL Recorder window"
+									aria-label="Close Physics &amp; RL Recorder"
+									onclick={() => closePanel("sandbox")}
+								>
+									<HudIcon name="close" size={12} />
+								</button>
+							</div>
+						</div>
+
+						<div class="action-grid">
 							<button
 								type="button"
-								class="btn danger sm"
-								onclick={() => controller?.stopRecording()}
+								class="btn sm icon-text-btn"
+								data-testid="btn-push-x"
+								title="Apply forward +X impulse wrench"
+								onclick={() =>
+									controller?.applyWrench([4.5, 0, 0.3], [0, 0.12, 0], 240, "Push +X")}
 							>
-								■ Stop &amp; Download .jsonl ({telemetry.recording.steps})
+								<HudIcon name="push" size={13} />
+								<span>+X</span>
 							</button>
-						{:else}
 							<button
 								type="button"
-								class="btn primary sm"
-								onclick={() => controller?.startRecording(ui.rolloutLabel)}
+								class="btn sm icon-text-btn"
+								title="Apply lateral +Y impulse wrench"
+								onclick={() =>
+									controller?.applyWrench([0, 4.2, 0.2], [0, 0.15, 0], 240, "Push +Y")}
 							>
-								● Start 50 Hz Recording
+								<HudIcon name="push" size={13} />
+								<span>+Y</span>
 							</button>
-						{/if}
-					</div>
-				</section>
-			{/if}
-		</aside>
+							<button
+								type="button"
+								class="btn sm icon-text-btn"
+								title="Apply lateral -Y impulse wrench"
+								onclick={() =>
+									controller?.applyWrench([0, -4.2, 0.2], [-0.15, 0, 0], 240, "Push -Y")}
+							>
+								<HudIcon name="push" size={13} />
+								<span>-Y</span>
+							</button>
+							<button
+								type="button"
+								class="btn sm icon-text-btn"
+								data-testid="btn-shake"
+								title="Lift and shake robot body"
+								onclick={() =>
+									controller?.applyWrench([0, 0, 9.5], [0.22, -0.18, 0.12], 420, "Pick Up & Shake")}
+							>
+								<HudIcon name="shake-wrench" size={13} />
+								<span>Shake</span>
+							</button>
+							<button
+								type="button"
+								class="btn sm icon-text-btn"
+								data-testid="btn-reset-pose"
+								title="Reset robot pose &amp; level props"
+								onclick={() => controller?.resetPose()}
+							>
+								<HudIcon name="reset" size={13} />
+								<span>Reset</span>
+							</button>
+							<button
+								type="button"
+								class="btn sm icon-text-btn"
+								class:primary={ui.balanceEnabled}
+								title="Toggle IMU self-leveling balance controller"
+								onclick={toggleBalance}
+							>
+								<HudIcon name="balance" size={13} />
+								<span>{ui.balanceEnabled ? "Level ON" : "Level OFF"}</span>
+							</button>
+						</div>
+
+						<div class="sub-divider"></div>
+
+						<input
+							class="text-input"
+							type="text"
+							bind:value={ui.rolloutLabel}
+							placeholder="rollout_name"
+							title="50 Hz .jsonl rollout filename prefix"
+						/>
+						<div class="record-row">
+							{#if telemetry?.recording.active}
+								<button
+									type="button"
+									class="btn danger sm icon-text-btn"
+									onclick={() => controller?.stopRecording()}
+								>
+									<HudIcon name="stop" size={13} />
+									<span>Save .jsonl ({telemetry.recording.steps})</span>
+								</button>
+							{:else}
+								<button
+									type="button"
+									class="btn primary sm icon-text-btn"
+									onclick={() => controller?.startRecording(ui.rolloutLabel)}
+								>
+									<HudIcon name="record" size={12} />
+									<span>Record 50 Hz .jsonl</span>
+								</button>
+							{/if}
+						</div>
+					</section>
+				{/if}
+			</aside>
+		{/if}
 	{/if}
 
-	{#if ui.showCommsFeed}
+	<!-- Comms / Chat Feed (Auto-opens on unread or manual click) -->
+	{#if (ui.isMobile || ui.hud.hudVisible) && ui.hud.openPanels.comms}
 		<aside
 			class="comms-hud"
 			class:mobile={ui.isMobile}
@@ -1876,14 +2514,15 @@ const neuralMotionButtons = $derived(
 						class:online={ui.snapshot.control.connected ||
 							ui.snapshot.multiplayer.status === "connected"}
 					></span>
-					<strong>COMMS FEED</strong>
+					<HudIcon name="chat" size={13} />
+					<strong>COMMS</strong>
 					<span class="comms-sub">
 						{#if ui.snapshot.control.connected && ui.snapshot.multiplayer.status === "connected"}
 							Ainekio OS + {ui.snapshot.multiplayer.roomName}
 						{:else if ui.snapshot.control.connected}
-							Linked to Ainekio OS
+							Ainekio OS
 						{:else if ui.snapshot.multiplayer.status === "connected"}
-							Room: {ui.snapshot.multiplayer.roomName}
+							{ui.snapshot.multiplayer.roomName}
 						{:else}
 							Standalone
 						{/if}
@@ -1894,18 +2533,21 @@ const neuralMotionButtons = $derived(
 						<button
 							type="button"
 							class="comms-mini-btn"
+							title="Clear chat history"
+							aria-label="Clear chat"
 							onclick={() => controller?.clearCommsMessages()}
 						>
-							Clear
+							<HudIcon name="clear" size={12} />
 						</button>
 					{/if}
 					<button
 						type="button"
 						class="comms-mini-btn"
+						title="Minimize Comms Feed"
 						aria-label="Minimize chat feed"
-						onclick={toggleCommsFeed}
+						onclick={() => closePanel("comms")}
 					>
-						✕
+						<HudIcon name="close" size={12} />
 					</button>
 				</div>
 			</div>
@@ -1914,7 +2556,7 @@ const neuralMotionButtons = $derived(
 				{#if ui.snapshot.commsMessages.length === 0}
 					<p class="comms-empty">
 						{#if ui.snapshot.control.connected}
-							Type a message or click <strong>Tap to Talk</strong> — Ainekio OS replies appear here.
+							Type a message or tap the mic — Ainekio OS replies appear here.
 						{:else if ui.snapshot.multiplayer.status === "connected"}
 							Connected to room <strong>{ui.snapshot.multiplayer.roomName}</strong>. Say hello!
 						{:else}
@@ -1925,7 +2567,7 @@ const neuralMotionButtons = $derived(
 					{#each ui.snapshot.commsMessages as msg (msg.id)}
 						<div class="comms-line" data-role={msg.role}>
 							<span class="comms-sender" data-role={msg.role}>
-								{#if msg.channel === "voice"}🎤 {/if}{msg.sender}:
+								{msg.sender}:
 							</span>
 							<span class="comms-text">{msg.text}</span>
 						</div>
@@ -1941,9 +2583,10 @@ const neuralMotionButtons = $derived(
 					title={ui.snapshot.micActive
 						? "Tap to finish speaking and send"
 						: "Tap to Talk"}
+					aria-label="Tap to Talk"
 					onclick={() => void controller?.toggleMicrophone()}
 				>
-					{ui.snapshot.micActive ? "●" : "🎤"}
+					<HudIcon name={ui.snapshot.micActive ? "mic-active" : "mic"} size={14} />
 				</button>
 				<input
 					type="text"
@@ -1959,31 +2602,40 @@ const neuralMotionButtons = $derived(
 					type="submit"
 					class="comms-send-btn"
 					data-testid="comms-send"
+					title="Send Message"
+					aria-label="Send Message"
 					disabled={ui.commsInput.trim().length === 0}
 				>
-					Send
+					<HudIcon name="send" size={13} />
+					{#if showLabels}<span>Send</span>{/if}
 				</button>
 			</form>
 		</aside>
 	{/if}
 
-	<!-- Bottom Status Ticker (Desktop) -->
-	{#if !ui.isMobile}
-		<footer class="bottom-bar">
+	<!-- Compact Bottom Status Pill (Desktop) -->
+	{#if !ui.isMobile && ui.hud.hudVisible}
+		<footer
+			class="bottom-pill"
+			title={ui.snapshot.cameraMode === "orbit"
+				? "Orbit: Drag · Pan: Shift+Drag · Zoom: Wheel · Fly: WASD / Arrows / QE"
+				: "Drive Robot: WASD / Arrow Keys · Strafe: Q/E · Stop: Release"}
+		>
 			<span class="status-log" data-testid="status-log">{ui.snapshot.lastCommandLog}</span>
-			<span class="controls-hint">
-				{#if ui.snapshot.cameraMode === "orbit"}
-					Orbit / Look Up: Drag · Pan: Shift+Drag · Zoom: Wheel · Fly: WASD / Arrows / QE
-				{:else}
-					Drive Robot: WASD / Arrow Keys · Strafe: Q/E · Stop: Release
-				{/if}
-			</span>
+			{#if showLabels}
+				<span class="controls-hint">
+					{#if ui.snapshot.cameraMode === "orbit"}
+						Drag Orbit · Shift+Drag Pan · WASD Fly
+					{:else}
+						WASD / Arrows Drive · Q/E Strafe
+					{/if}
+				</span>
+			{/if}
 		</footer>
 	{/if}
 
 	<!-- Dedicated Mobile Layout HUD -->
 	{#if ui.isMobile}
-		<!-- Floating Transparent Thumb Drive Pad -->
 		{#if ui.mobileTab === "drive"}
 			<div class="mobile-drive-pad" data-testid="mobile-drive-pad">
 				<div
@@ -2004,64 +2656,70 @@ const neuralMotionButtons = $derived(
 						class="joy-knob mobile-joy-knob"
 						style={`transform: translate(${ui.joyX * 34}px, ${ui.joyY * 34}px)`}
 					></div>
-					<span class="joy-label top">FWD</span>
-					<span class="joy-label bottom">REV</span>
-					<span class="joy-label left">{ui.gait === "crab" ? "L-C" : "L"}</span>
-					<span class="joy-label right">{ui.gait === "crab" ? "R-C" : "R"}</span>
+					<span class="joy-label top">▲</span>
+					<span class="joy-label bottom">▼</span>
+					<span class="joy-label left">◀</span>
+					<span class="joy-label right">▶</span>
 				</div>
 
-				<div class="mobile-quick-actions" class:dimmed={!isStandalone}>
+				<div class="mobile-quick-actions">
 					<button
 						type="button"
 						class="m-act-btn mode"
 						class:active={ui.gait === "crab"}
-						disabled={!isStandalone}
+						title={ui.gait === "crab" ? "Strafe Mode" : "Turn Mode"}
 						onclick={() => (ui.gait = ui.gait === "crab" ? "walk" : "crab")}
 					>
-						{ui.gait === "crab" ? "Strafe" : "Turn"}
+						<HudIcon name={ui.gait === "crab" ? "strafe" : "turn"} size={14} />
+						{#if showLabels}<span>{ui.gait === "crab" ? "Strafe" : "Turn"}</span>{/if}
 					</button>
 					<button
 						type="button"
 						class="m-act-btn primary"
 						data-testid="btn-stand"
-						disabled={!isStandalone}
+						title="Stand"
 						onclick={() => controller?.sendClipOrPosture("stand")}
 					>
-						Stand
+						<HudIcon name="pose-stand" size={14} />
+						{#if showLabels}<span>Stand</span>{/if}
 					</button>
 					<button
 						type="button"
 						class="m-act-btn stop"
 						data-testid="btn-stop"
-						disabled={!isStandalone}
+						title="Stop"
 						onclick={() => controller?.sendStop(false)}
 					>
-						■ Stop
+						<HudIcon name="stop" size={13} />
+						{#if showLabels}<span>Stop</span>{/if}
 					</button>
 					<button
 						type="button"
 						class="m-act-btn"
-						disabled={!isStandalone}
+						title="Sit"
 						onclick={() => controller?.sendClipOrPosture("sit")}
 					>
-						Sit
+						<HudIcon name="pose-sit" size={14} />
+						{#if showLabels}<span>Sit</span>{/if}
 					</button>
 					<button
 						type="button"
 						class="m-act-btn"
-						disabled={!isStandalone}
+						title="Wave"
 						onclick={() => controller?.sendClipOrPosture(waveMotionId)}
 					>
-						Wave
+						<HudIcon name="pose-wave" size={14} />
+						{#if showLabels}<span>Wave</span>{/if}
 					</button>
 					<button
 						type="button"
 						class="m-act-btn danger"
 						data-testid="btn-estop"
-						disabled={!isStandalone}
+						title="Emergency Stop"
 						onclick={() => controller?.sendStop(true)}
 					>
-						E-Stop
+						<HudIcon name="estop" size={14} />
+						{#if showLabels}<span>E-Stop</span>{/if}
 					</button>
 				</div>
 			</div>
@@ -2073,14 +2731,17 @@ const neuralMotionButtons = $derived(
 				<div class="mobile-sheet-head">
 					<div class="mobile-sheet-title">
 						{#if ui.mobileTab === "poses"}
+							<HudIcon name="sparkles" size={13} />
 							<span>POSES, FACE &amp; GAIT</span>
 							<span class="tag ok">{isNeuralEngine ? "NEURAL" : "NATIVE"}</span>
 						{:else if ui.mobileTab === "servos"}
+							<HudIcon name="sliders" size={13} />
 							<span>{activeRobot.shortName} TELEMETRY &amp; {activeRobot.jointCount} SERVOS</span>
 							<span class="tag" class:ok={telemetry?.armed}>
 								{telemetry?.armed ? "ARMED" : "IDLE"}
 							</span>
 						{:else}
+							<HudIcon name="flask" size={13} />
 							<span>SANDBOX, AUDIO &amp; RL</span>
 							{#if telemetry?.recording.active}
 								<span class="tag warn">REC {telemetry.recording.steps}</span>
@@ -2093,42 +2754,41 @@ const neuralMotionButtons = $derived(
 						aria-label="Close panel"
 						onclick={() => setMobileTab("none")}
 					>
-						✕
+						<HudIcon name="close" size={13} />
 					</button>
 				</div>
 
 				<div class="mobile-sheet-body">
 					{#if ui.mobileTab === "poses"}
-						<div class="mobile-engine-strip" class:dimmed={!isStandalone}>
+						<div class="mobile-engine-strip">
 							<button
 								type="button"
 								class="chip m-chip"
 								data-testid="engine-neural"
 								class:active={isNeuralEngine}
-								disabled={!isStandalone}
 								onclick={() => setEngine("neural")}
 							>
-								Neural
+								<HudIcon name="cpu" size={13} />
+								<span>Neural</span>
 							</button>
 							<button
 								type="button"
 								class="chip m-chip"
 								data-testid="engine-native"
 								class:active={!isNeuralEngine}
-								disabled={!isStandalone}
 								onclick={() => setEngine("native")}
 							>
-								Native
+								<HudIcon name="cog" size={13} />
+								<span>Native</span>
 							</button>
 							<label class="mobile-speed-wrap">
-								<span>Speed {ui.speed}%</span>
+								<span>{ui.speed}%</span>
 								<input
 									type="range"
 									min="25"
 									max={ui.gait === "crab" ? 100 : isNeuralEngine ? 150 : 180}
 									step="5"
 									bind:value={ui.speed}
-									disabled={!isStandalone}
 								/>
 							</label>
 						</div>
@@ -2157,79 +2817,69 @@ const neuralMotionButtons = $derived(
 									type="button"
 									class="snap-btn"
 									data-testid="btn-snap"
+									title="Snapshot"
 									onclick={() => void controller?.captureSnapshot()}
 								>
-									Snap
+									<HudIcon name="camera" size={12} />
 								</button>
 							</div>
 						</div>
 
-						<div class="mobile-section-label">
-							<span>{isNeuralEngine ? "NEURAL POSES & EMOTES" : "FIRMWARE CLIPS"}</span>
+						<div class="icon-tile-grid" class:with-labels={showLabels}>
 							<button
 								type="button"
-								class="chip m-chip mic-chip"
-								class:active={ui.snapshot.micActive}
-								disabled={!ui.snapshot.micSupported}
-								onclick={() => void controller?.toggleMicrophone()}
-							>
-								{ui.snapshot.micActive ? "● Listening" : "🎤 Talk"}
-							</button>
-						</div>
-						<div class="chip-grid mobile-chip-grid" class:dimmed={!isStandalone}>
-							<button
-								type="button"
-								class="chip m-chip"
+								class="icon-tile"
 								data-testid="btn-stand"
-								disabled={!isStandalone}
+								title="Stand"
 								onclick={() => controller?.sendClipOrPosture("stand")}
 							>
-								Stand
+								<HudIcon name="pose-stand" size={15} />
+								{#if showLabels}<span>Stand</span>{/if}
 							</button>
 							{#if isNeuralEngine && neuralMotionButtons.length > 0}
-								{#each neuralMotionButtons as motion}
+								{#each neuralMotionButtons as motion (motion.id)}
 									<button
 										type="button"
-										class="chip m-chip"
+										class="icon-tile"
 										class:active={telemetry?.neural.activeMotionId === motion.id}
 										data-testid={`clip-${motion.id}`}
-										title={motion.sourceTitle}
-										disabled={!isStandalone}
+										title={motion.label}
 										onclick={() => controller?.sendClipOrPosture(motion.id)}
 									>
-										{motion.label}
+										<HudIcon name={poseIconForMotion(motion.id)} size={15} />
+										{#if showLabels}<span>{motion.label}</span>{/if}
 									</button>
 								{/each}
 							{:else}
-								{#each clipButtons as clip}
+								{#each clipButtons as clip (clip)}
 									<button
 										type="button"
-										class="chip m-chip"
+										class="icon-tile"
 										data-testid={`clip-${clip}`}
-										disabled={!isStandalone}
+										title={clip}
 										onclick={() => controller?.sendClipOrPosture(clip)}
 									>
-										{clip}
+										<HudIcon name={poseIconForMotion(clip)} size={15} />
+										{#if showLabels}<span>{clip}</span>{/if}
 									</button>
 								{/each}
 							{/if}
 						</div>
 
-						<div class="mobile-section-label">
-							<span>FACE EXPRESSIONS</span>
-							<span class="tag">{telemetry?.face.name ?? "default"}</span>
-						</div>
-						<div class="chip-grid mobile-chip-grid" class:dimmed={!isStandalone}>
-							{#each V2_FACE_EXPRESSIONS as expr}
+						<div class="sub-divider"></div>
+
+						<div class="icon-tile-grid" class:with-labels={showLabels}>
+							{#each V2_FACE_EXPRESSIONS as expr (expr)}
 								<button
 									type="button"
-									class="chip m-chip"
+									class="icon-tile face-tile"
 									data-testid={`face-${expr}`}
 									class:active={telemetry?.face.name === expr}
-									disabled={!isStandalone}
+									title={expr}
 									onclick={() => controller?.sendFaceExpression(expr)}
 								>
-									{expr}
+									<HudIcon name={faceIconForExpression(expr)} size={16} />
+									{#if showLabels}<span>{expr}</span>{/if}
 								</button>
 							{/each}
 						</div>
@@ -2266,24 +2916,11 @@ const neuralMotionButtons = $derived(
 
 						{#if telemetry?.neural}
 							<div class="neural-meta" data-testid="neural-telemetry">
-								<span>Policy: <strong>{telemetry.neural.activeRole.toUpperCase()}</strong></span>
-								<span>Infer: <strong>{telemetry.neural.lastInferMs.toFixed(2)} ms</strong></span>
-								<span>Step: <strong>{telemetry.stepMs.toFixed(2)} ms</strong></span>
+								<span><strong>{telemetry.neural.activeRole.toUpperCase()}</strong></span>
+								<span><strong>{telemetry.neural.lastInferMs.toFixed(2)} ms</strong></span>
+								<span>Step <strong>{telemetry.stepMs.toFixed(2)} ms</strong></span>
 							</div>
 						{/if}
-
-						<div class="mobile-section-label">
-							<span>{activeRobot.jointCount} SERVOS (TAP TO PIN/JAM)</span>
-							{#if (telemetry?.pinnedJoints.length ?? 0) > 0}
-								<button
-									type="button"
-									class="link-btn"
-									onclick={() => controller?.clearPins()}
-								>
-									Clear ({telemetry?.pinnedJoints.length})
-								</button>
-							{/if}
-						</div>
 
 						<div class="servo-list">
 							{#each activeRobot.jointLabels as label, idx}
@@ -2317,69 +2954,65 @@ const neuralMotionButtons = $derived(
 							{/each}
 						</div>
 					{:else}
-						<div class="mobile-section-label">
-							<span>PHYSICAL PERTURBATIONS</span>
-						</div>
 						<div class="action-grid mobile-action-grid">
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								data-testid="btn-push-x"
 								onclick={() =>
 									controller?.applyWrench([4.5, 0, 0.3], [0, 0.12, 0], 240, "Push +X")}
 							>
-								Push +X
+								<HudIcon name="push" size={13} />
+								<span>+X</span>
 							</button>
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								onclick={() =>
-									controller?.applyWrench([0, 4.2, 0.2], [0.15, 0, 0], 240, "Push +Y")}
+									controller?.applyWrench([0, 4.2, 0.2], [0, 0.15, 0], 240, "Push +Y")}
 							>
-								Push +Y
+								<HudIcon name="push" size={13} />
+								<span>+Y</span>
 							</button>
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								onclick={() =>
 									controller?.applyWrench([0, -4.2, 0.2], [-0.15, 0, 0], 240, "Push -Y")}
 							>
-								Push -Y
+								<HudIcon name="push" size={13} />
+								<span>-Y</span>
 							</button>
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								data-testid="btn-shake"
 								onclick={() =>
 									controller?.applyWrench([0, 0, 9.5], [0.22, -0.18, 0.12], 420, "Pick Up & Shake")}
 							>
-								Shake
+								<HudIcon name="shake-wrench" size={13} />
+								<span>Shake</span>
 							</button>
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								data-testid="btn-reset-pose"
 								onclick={() => controller?.resetPose()}
 							>
-								Reset Pose
+								<HudIcon name="reset" size={13} />
+								<span>Reset</span>
 							</button>
 							<button
 								type="button"
-								class="btn m-btn"
+								class="btn m-btn icon-text-btn"
 								class:primary={ui.balanceEnabled}
-								disabled={!isStandalone}
 								onclick={toggleBalance}
 							>
-								Balance: {ui.balanceEnabled ? "ON" : "OFF"}
+								<HudIcon name="balance" size={13} />
+								<span>{ui.balanceEnabled ? "ON" : "OFF"}</span>
 							</button>
 						</div>
 
-						<div class="mobile-section-label">
-							<span>AUDIO MIXER</span>
-							<span class="audio-now-playing">
-								♪ {ui.snapshot.audio.activeTrackLabel || "Silent"}
-							</span>
-						</div>
 						<div class="mobile-audio-box">
 							<label class="audio-slider-row">
 								<span>Music {Math.round(ui.snapshot.audio.musicVolume * 100)}%</span>
@@ -2390,6 +3023,19 @@ const neuralMotionButtons = $derived(
 									value={Math.round(ui.snapshot.audio.musicVolume * 100)}
 									oninput={(e) =>
 										controller?.setMusicVolume(
+											Number((e.currentTarget as HTMLInputElement).value) / 100,
+										)}
+								/>
+							</label>
+							<label class="audio-slider-row">
+								<span>Ambience {Math.round(ui.snapshot.audio.ambienceVolume * 100)}%</span>
+								<input
+									type="range"
+									min="0"
+									max="100"
+									value={Math.round(ui.snapshot.audio.ambienceVolume * 100)}
+									oninput={(e) =>
+										controller?.setAmbienceVolume(
 											Number((e.currentTarget as HTMLInputElement).value) / 100,
 										)}
 								/>
@@ -2420,9 +3066,6 @@ const neuralMotionButtons = $derived(
 							</label>
 						</div>
 
-						<div class="mobile-section-label">
-							<span>BODY CONTROL &amp; 50 HZ RL RECORDER</span>
-						</div>
 						<div class="mobile-connect-row">
 							<button
 								type="button"
@@ -2431,12 +3074,9 @@ const neuralMotionButtons = $derived(
 								data-testid="open-connect-modal"
 								onclick={() => (ui.showConnectModal = true)}
 							>
-								<span class="pill-dot"></span>
-								{#if ui.snapshot.control.connected}
-									Connected: {ui.snapshot.control.robotId}
-								{:else}
-									Connect External Body Control
-								{/if}
+								<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
+								<HudIcon name="plug" size={14} />
+								<span>{bodyControlStatusText}</span>
 							</button>
 						</div>
 
@@ -2450,18 +3090,20 @@ const neuralMotionButtons = $derived(
 							{#if telemetry?.recording.active}
 								<button
 									type="button"
-									class="btn danger m-btn"
+									class="btn danger m-btn icon-text-btn"
 									onclick={() => controller?.stopRecording()}
 								>
-									■ Stop &amp; Download .jsonl ({telemetry.recording.steps})
+									<HudIcon name="stop" size={13} />
+									<span>Save .jsonl ({telemetry.recording.steps})</span>
 								</button>
 							{:else}
 								<button
 									type="button"
-									class="btn primary m-btn"
+									class="btn primary m-btn icon-text-btn"
 									onclick={() => controller?.startRecording(ui.rolloutLabel)}
 								>
-									● Start 50 Hz RL Recording
+									<HudIcon name="record" size={12} />
+									<span>Record 50 Hz .jsonl</span>
 								</button>
 							{/if}
 						</div>
@@ -2481,50 +3123,55 @@ const neuralMotionButtons = $derived(
 				class="mobile-nav-btn"
 				data-testid="mobile-tab-drive"
 				class:active={ui.mobileTab === "drive"}
+				title="Drive"
 				onclick={() => setMobileTab("drive")}
 			>
-				<span class="m-nav-icon" aria-hidden="true">🕹️</span>
-				<span>Drive</span>
+				<HudIcon name="gamepad" size={17} />
+				{#if showLabels}<span>Drive</span>{/if}
 			</button>
 			<button
 				type="button"
 				class="mobile-nav-btn"
 				data-testid="mobile-tab-poses"
 				class:active={ui.mobileTab === "poses"}
+				title="Poses &amp; Expressions"
 				onclick={() => setMobileTab("poses")}
 			>
-				<span class="m-nav-icon" aria-hidden="true">✨</span>
-				<span>Poses</span>
+				<HudIcon name="sparkles" size={17} />
+				{#if showLabels}<span>Poses</span>{/if}
 			</button>
 			<button
 				type="button"
 				class="mobile-nav-btn"
 				data-testid="mobile-tab-servos"
 				class:active={ui.mobileTab === "servos"}
+				title="Telemetry &amp; Servos"
 				onclick={() => setMobileTab("servos")}
 			>
-				<span class="m-nav-icon" aria-hidden="true">⚙️</span>
-				<span>Servos</span>
+				<HudIcon name="sliders" size={17} />
+				{#if showLabels}<span>Servos</span>{/if}
 			</button>
 			<button
 				type="button"
 				class="mobile-nav-btn"
 				data-testid="mobile-tab-sandbox"
 				class:active={ui.mobileTab === "sandbox"}
+				title="Physics Sandbox &amp; RL"
 				onclick={() => setMobileTab("sandbox")}
 			>
-				<span class="m-nav-icon" aria-hidden="true">🧪</span>
-				<span>Sandbox</span>
+				<HudIcon name="flask" size={17} />
+				{#if showLabels}<span>Sandbox</span>{/if}
 			</button>
 			<button
 				type="button"
 				class="mobile-nav-btn"
 				data-testid="mobile-tab-none"
 				class:active={ui.mobileTab === "none"}
+				title="Clean Viewport"
 				onclick={() => setMobileTab("none")}
 			>
-				<span class="m-nav-icon" aria-hidden="true">👁️</span>
-				<span>View</span>
+				<HudIcon name="eye" size={17} />
+				{#if showLabels}<span>View</span>{/if}
 			</button>
 		</nav>
 	{/if}
@@ -2612,14 +3259,13 @@ const neuralMotionButtons = $derived(
 		top: 10px;
 		left: 12px;
 		right: 12px;
-		z-index: 20;
+		z-index: 25;
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		padding: 8px 14px;
+		gap: 10px;
+		padding: 6px 10px;
 		border-radius: 12px;
-		background: rgba(9, 14, 26, 0.82);
+		background: rgba(9, 14, 26, 0.8);
 		border: 1px solid rgba(148, 163, 184, 0.18);
 		backdrop-filter: blur(12px);
 		flex-wrap: wrap;
@@ -2627,81 +3273,57 @@ const neuralMotionButtons = $derived(
 	.brand-group {
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		gap: 8px;
+		padding-left: 2px;
 	}
 	.brand-dot {
-		width: 10px;
-		height: 10px;
+		width: 9px;
+		height: 9px;
 		border-radius: 50%;
 		background: #f59e0b;
 		box-shadow: 0 0 10px rgba(245, 158, 11, 0.7);
+		flex-shrink: 0;
 	}
 	.brand-dot.online {
 		background: #22c55e;
 		box-shadow: 0 0 12px rgba(34, 197, 94, 0.8);
 	}
 	.brand-title {
-		font-size: 13px;
-		font-weight: 700;
+		font-size: 12px;
+		font-weight: 800;
 		letter-spacing: 0.1em;
 		color: #f8fafc;
+		white-space: nowrap;
 	}
 	.brand-sub {
-		font-size: 10px;
+		font-size: 9.5px;
 		color: #94a3b8;
+		white-space: nowrap;
 	}
-	.github-star-btn,
-	.docs-site-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 30px;
-		padding: 0 10px;
-		border-radius: 8px;
-		font-size: 11px;
-		font-weight: 700;
-		text-decoration: none;
-		transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-	}
-	.github-star-btn {
-		border: 1px solid rgba(250, 204, 21, 0.42);
-		background: rgba(250, 204, 21, 0.12);
-		color: #fef08a;
-	}
-	.github-star-btn:hover {
-		background: rgba(250, 204, 21, 0.22);
-		border-color: rgba(250, 204, 21, 0.72);
-		color: #fef9c3;
-	}
-	.github-star-btn .gh-star {
-		color: #facc15;
-		font-size: 12px;
-		line-height: 1;
-	}
-	.docs-site-btn {
-		border: 1px solid rgba(56, 189, 248, 0.3);
-		background: rgba(15, 23, 42, 0.78);
-		color: #bae6fd;
-	}
-	.docs-site-btn:hover {
-		background: rgba(56, 189, 248, 0.16);
-		border-color: rgba(56, 189, 248, 0.55);
-	}
-	.top-controls {
+
+	.top-selectors {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		flex-wrap: wrap;
+		gap: 6px;
 	}
 	.level-picker select {
 		height: 30px;
-		padding: 0 10px;
+		padding: 0 8px;
 		border-radius: 8px;
-		border: 1px solid rgba(148, 163, 184, 0.25);
+		border: 1px solid rgba(148, 163, 184, 0.24);
 		background: rgba(15, 23, 42, 0.92);
 		color: #f1f5f9;
-		font-size: 12px;
+		font-size: 11.5px;
+		font-weight: 600;
 		cursor: pointer;
+	}
+
+	.top-controls {
+		margin-left: auto;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
 	}
 	.segmented {
 		display: inline-flex;
@@ -2710,30 +3332,300 @@ const neuralMotionButtons = $derived(
 		border: 1px solid rgba(148, 163, 184, 0.22);
 		background: rgba(15, 23, 42, 0.75);
 	}
-	.segmented button {
+	.seg-icon-btn {
+		position: relative;
 		height: 30px;
-		padding: 0 10px;
+		min-width: 32px;
+		padding: 0 8px;
 		border: none;
 		background: transparent;
 		color: #cbd5e1;
 		font-size: 11px;
 		font-weight: 600;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		transition: background 0.14s ease, color 0.14s ease;
 	}
-	.segmented button:hover {
+	.seg-icon-btn + .seg-icon-btn {
+		border-left: 1px solid rgba(148, 163, 184, 0.14);
+	}
+	.seg-icon-btn:hover {
 		background: rgba(56, 189, 248, 0.14);
+		color: #f8fafc;
 	}
-	.segmented button.active {
+	.seg-icon-btn.active {
 		background: rgba(14, 165, 233, 0.28);
 		color: #7dd3fc;
 	}
+	.seg-icon-btn.recording {
+		color: #fca5a5;
+	}
+	.mini-seg .seg-icon-btn {
+		height: 25px;
+		min-width: 28px;
+		padding: 0 6px;
+		font-size: 10px;
+	}
+
+	.icon-pill-btn {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		height: 30px;
+		min-width: 32px;
+		padding: 0 9px;
+		border-radius: 8px;
+		border: 1px solid rgba(148, 163, 184, 0.24);
+		background: rgba(15, 23, 42, 0.75);
+		color: #cbd5e1;
+		font-size: 11px;
+		font-weight: 600;
+		cursor: pointer;
+		transition: all 0.14s ease;
+	}
+	.icon-pill-btn:hover {
+		border-color: rgba(56, 189, 248, 0.5);
+		background: rgba(15, 23, 42, 0.94);
+		color: #f8fafc;
+	}
+	.icon-pill-btn.active {
+		border-color: rgba(56, 189, 248, 0.6);
+		background: rgba(14, 116, 144, 0.3);
+		color: #e0f2fe;
+	}
+	.icon-pill-btn.connecting {
+		border-color: rgba(56, 189, 248, 0.45);
+		color: #7dd3fc;
+	}
+	.icon-pill-btn.connected {
+		border-color: rgba(34, 197, 94, 0.52);
+		background: rgba(21, 128, 61, 0.26);
+		color: #bbf7d0;
+	}
+	.icon-pill-btn.listening {
+		border-color: rgba(248, 113, 113, 0.85);
+		background: rgba(153, 27, 27, 0.45);
+		color: #fecaca;
+	}
+	.hamburger-btn {
+		min-width: 34px;
+		padding: 0 8px;
+	}
+
+	.status-pip {
+		width: 6.5px;
+		height: 6.5px;
+		border-radius: 50%;
+		background: #64748b;
+		flex-shrink: 0;
+	}
+	.status-pip.live {
+		background: #22c55e;
+		box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+	}
+	.rec-pip {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #ef4444;
+		box-shadow: 0 0 8px #ef4444;
+	}
+	.mini-badge {
+		min-width: 15px;
+		height: 15px;
+		padding: 0 4px;
+		border-radius: 999px;
+		background: #38bdf8;
+		color: #04121f;
+		font-size: 9.5px;
+		font-weight: 800;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.mp-peer-count {
+		font-size: 10.5px;
+		font-weight: 700;
+	}
+
+	/* Hamburger Menu Dropdown */
+	.hamburger-popover {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		width: min(312px, calc(100vw - 20px));
+		padding: 12px;
+		border-radius: 13px;
+		background: rgba(8, 13, 25, 0.95);
+		border: 1px solid rgba(56, 189, 248, 0.34);
+		box-shadow: 0 22px 50px rgba(0, 0, 0, 0.65);
+		backdrop-filter: blur(16px);
+		display: flex;
+		flex-direction: column;
+		gap: 11px;
+		z-index: 38;
+	}
+	.hamburger-popover.mobile {
+		right: 0;
+		width: min(296px, calc(100vw - 16px));
+	}
+	.menu-section {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.menu-section + .menu-section {
+		padding-top: 9px;
+		border-top: 1px solid rgba(148, 163, 184, 0.14);
+	}
+	.menu-section-head {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 9.5px;
+		font-weight: 800;
+		letter-spacing: 0.09em;
+		color: #94a3b8;
+	}
+	.menu-toggle-row,
+	.menu-link-row {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 7px 9px;
+		border-radius: 8px;
+		border: 1px solid rgba(148, 163, 184, 0.18);
+		background: rgba(15, 23, 42, 0.72);
+		color: #e2e8f0;
+		font-size: 11.5px;
+		font-weight: 600;
+		text-decoration: none;
+		cursor: pointer;
+		text-align: left;
+		transition: background 0.14s ease, border-color 0.14s ease;
+	}
+	.menu-toggle-row:hover,
+	.menu-link-row:hover {
+		background: rgba(30, 41, 59, 0.92);
+		border-color: rgba(56, 189, 248, 0.45);
+	}
+	.menu-row-left {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.menu-row-left span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.switch-pill {
+		padding: 2px 7px;
+		border-radius: 999px;
+		font-size: 9.5px;
+		font-weight: 800;
+		background: rgba(51, 65, 85, 0.75);
+		color: #cbd5e1;
+	}
+	.switch-pill.on {
+		background: rgba(14, 165, 233, 0.32);
+		border: 1px solid rgba(56, 189, 248, 0.55);
+		color: #7dd3fc;
+	}
+	.preset-strip {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.preset-chip {
+		flex: 1;
+		height: 26px;
+		padding: 0 7px;
+		border-radius: 7px;
+		border: 1px solid rgba(148, 163, 184, 0.22);
+		background: rgba(15, 23, 42, 0.78);
+		color: #cbd5e1;
+		font-size: 10.5px;
+		font-weight: 700;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.preset-chip.icon-only {
+		flex: 0 0 28px;
+		padding: 0;
+	}
+	.preset-chip:hover {
+		border-color: rgba(56, 189, 248, 0.48);
+		color: #f8fafc;
+	}
+	.preset-chip.active {
+		background: rgba(14, 165, 233, 0.28);
+		border-color: rgba(56, 189, 248, 0.6);
+		color: #7dd3fc;
+	}
+	.menu-window-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 5px;
+	}
+	.menu-win-item {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 6px 8px;
+		border-radius: 7px;
+		border: 1px solid rgba(148, 163, 184, 0.18);
+		background: rgba(15, 23, 42, 0.68);
+		color: #94a3b8;
+		font-size: 10.8px;
+		font-weight: 600;
+		cursor: pointer;
+		text-align: left;
+	}
+	.menu-win-item span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.menu-win-item:hover {
+		border-color: rgba(56, 189, 248, 0.42);
+		color: #e2e8f0;
+	}
+	.menu-win-item.active {
+		background: rgba(14, 165, 233, 0.22);
+		border-color: rgba(56, 189, 248, 0.52);
+		color: #e0f2fe;
+	}
+	.star-row {
+		border-color: rgba(250, 204, 21, 0.28);
+	}
+	.star-row:hover {
+		border-color: rgba(250, 204, 21, 0.62);
+		background: rgba(250, 204, 21, 0.1);
+	}
+	.star-accent {
+		color: #facc15;
+		display: inline-flex;
+	}
+
+	/* Audio Control & Popover */
 	.audio-control {
 		position: relative;
 		display: inline-flex;
 		align-items: center;
 		border-radius: 8px;
 		border: 1px solid rgba(148, 163, 184, 0.22);
-		background: rgba(15, 23, 42, 0.72);
+		background: rgba(15, 23, 42, 0.75);
 	}
 	.audio-btn,
 	.audio-caret {
@@ -2748,25 +3640,25 @@ const neuralMotionButtons = $derived(
 		gap: 5px;
 	}
 	.audio-btn {
-		padding: 0 8px 0 9px;
+		padding: 0 8px;
 		border-radius: 7px 0 0 7px;
 	}
 	.audio-btn.active {
 		color: #7dd3fc;
-		background: rgba(14, 165, 233, 0.16);
+		background: rgba(14, 165, 233, 0.18);
 	}
 	.audio-btn.muted {
 		color: #94a3b8;
 	}
 	.audio-label {
-		max-width: 112px;
+		max-width: 96px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.audio-caret {
-		padding: 0 7px;
-		border-left: 1px solid rgba(148, 163, 184, 0.18);
+		padding: 0 5px;
+		border-left: 1px solid rgba(148, 163, 184, 0.16);
 		border-radius: 0 7px 7px 0;
 		color: #94a3b8;
 	}
@@ -2788,7 +3680,7 @@ const neuralMotionButtons = $derived(
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		z-index: 30;
+		z-index: 32;
 	}
 	.audio-pop-head {
 		display: flex;
@@ -2824,73 +3716,11 @@ const neuralMotionButtons = $derived(
 		color: #cbd5e1;
 		cursor: pointer;
 	}
+
 	.mp-control {
 		position: relative;
 		display: inline-flex;
 		align-items: center;
-	}
-	.mp-menu-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 30px;
-		padding: 0 10px;
-		border-radius: 8px;
-		border: 1px solid rgba(148, 163, 184, 0.24);
-		background: rgba(15, 23, 42, 0.72);
-		color: #cbd5e1;
-		font-size: 11px;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.mp-menu-btn:hover {
-		background: rgba(56, 189, 248, 0.14);
-		border-color: rgba(56, 189, 248, 0.4);
-	}
-	.mp-menu-btn.connecting {
-		border-color: rgba(56, 189, 248, 0.45);
-		color: #7dd3fc;
-	}
-	.mp-menu-btn.connected {
-		border-color: rgba(34, 197, 94, 0.52);
-		background: rgba(21, 128, 61, 0.28);
-		color: #bbf7d0;
-	}
-	.mp-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: #64748b;
-	}
-	.mp-menu-btn.connecting .mp-dot {
-		background: #38bdf8;
-	}
-	.mp-menu-btn.connected .mp-dot {
-		background: #22c55e;
-		box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
-	}
-	.mp-btn-label {
-		max-width: 124px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.mp-unread-badge {
-		min-width: 16px;
-		height: 16px;
-		padding: 0 4px;
-		border-radius: 999px;
-		background: #0ea5e9;
-		color: #04121f;
-		font-size: 10px;
-		font-weight: 800;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-	}
-	.mp-caret {
-		color: #94a3b8;
-		font-size: 10px;
 	}
 	.mp-mobile-btn {
 		position: relative;
@@ -2912,7 +3742,7 @@ const neuralMotionButtons = $derived(
 		display: inline-flex;
 		align-items: center;
 		gap: 7px;
-		height: 30px;
+		height: 32px;
 		padding: 0 12px;
 		border-radius: 999px;
 		border: 1px solid rgba(56, 189, 248, 0.35);
@@ -2927,27 +3757,12 @@ const neuralMotionButtons = $derived(
 		background: rgba(21, 128, 61, 0.28);
 		color: #bbf7d0;
 	}
-	.pill-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: currentColor;
-	}
-	.ghost-btn {
-		height: 30px;
-		padding: 0 10px;
-		border-radius: 8px;
-		border: 1px solid rgba(148, 163, 184, 0.22);
-		background: rgba(15, 23, 42, 0.7);
-		color: #cbd5e1;
-		font-size: 11px;
-		cursor: pointer;
-	}
 
+	/* Floating Docks & Panels */
 	.dock {
 		position: fixed;
-		top: 64px;
-		bottom: 38px;
+		top: 58px;
+		max-height: calc(100dvh - 100px);
 		z-index: 15;
 		display: flex;
 		flex-direction: column;
@@ -2958,33 +3773,65 @@ const neuralMotionButtons = $derived(
 	}
 	.dock-left {
 		left: 12px;
-		width: 318px;
+		width: 288px;
 	}
 	.dock-right {
 		right: 12px;
-		width: 286px;
+		width: 282px;
 	}
 
 	.panel {
-		padding: 10px 12px;
+		padding: 9px 11px;
 		border-radius: 12px;
-		background: rgba(9, 14, 26, 0.8);
+		background: rgba(9, 14, 26, 0.78);
 		border: 1px solid rgba(148, 163, 184, 0.16);
 		backdrop-filter: blur(12px);
-	}
-	.panel.dimmed {
-		opacity: 0.65;
 	}
 	.panel-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		margin-bottom: 8px;
+		gap: 6px;
+		margin-bottom: 7px;
 		font-size: 10px;
 		font-weight: 700;
-		letter-spacing: 0.09em;
+		letter-spacing: 0.08em;
 		color: #94a3b8;
 	}
+	.panel-title-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.panel-header-right {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.panel-close-btn {
+		width: 20px;
+		height: 20px;
+		padding: 0;
+		border-radius: 5px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: #64748b;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.panel-close-btn:hover {
+		border-color: rgba(148, 163, 184, 0.28);
+		background: rgba(30, 41, 59, 0.75);
+		color: #e2e8f0;
+	}
+	.sub-divider {
+		height: 1px;
+		margin: 7px 0;
+		background: rgba(148, 163, 184, 0.13);
+	}
+
 	.tag {
 		padding: 2px 6px;
 		border-radius: 999px;
@@ -3045,73 +3892,49 @@ const neuralMotionButtons = $derived(
 		position: absolute;
 		bottom: 4px;
 		right: 4px;
-		padding: 2px 7px;
+		padding: 3px 6px;
 		border-radius: 5px;
 		border: 1px solid rgba(56, 189, 248, 0.45);
-		background: rgba(2, 6, 23, 0.8);
+		background: rgba(2, 6, 23, 0.82);
 		color: #7dd3fc;
 		font-size: 10px;
 		font-weight: 600;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 	}
 
-	.gait-row {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		margin-bottom: 10px;
-	}
-	.engine-row {
+	.drive-toolbar {
 		display: flex;
 		align-items: center;
 		gap: 5px;
 		margin-bottom: 8px;
 		flex-wrap: wrap;
 	}
-	.policy-tag {
-		margin-left: auto;
-		font-size: 9px;
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		color: #38bdf8;
-		opacity: 0.85;
-	}
-	.neural-meta {
-		display: flex;
-		justify-content: space-between;
-		gap: 6px;
-		margin-top: 8px;
-		padding-top: 6px;
-		border-top: 1px solid rgba(148, 163, 184, 0.14);
-		font-size: 10px;
-		color: #94a3b8;
-	}
-	.neural-meta strong {
-		color: #e2e8f0;
-		font-weight: 600;
-	}
 	.speed-slider {
 		margin-left: auto;
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		font-size: 10px;
 		color: #94a3b8;
 	}
 	.speed-slider input {
-		width: 72px;
+		width: 62px;
 		accent-color: #38bdf8;
 	}
 
 	.drive-area {
 		display: grid;
-		grid-template-columns: 112px 1fr;
-		gap: 10px;
+		grid-template-columns: 98px 1fr;
+		gap: 8px;
 		align-items: center;
 	}
 	.joystick {
 		position: relative;
-		width: 110px;
-		height: 110px;
+		width: 96px;
+		height: 96px;
 		border-radius: 50%;
 		background: radial-gradient(circle, rgba(30, 41, 59, 0.85), rgba(15, 23, 42, 0.95));
 		border: 1px solid rgba(56, 189, 248, 0.3);
@@ -3140,10 +3963,10 @@ const neuralMotionButtons = $derived(
 		position: absolute;
 		top: 50%;
 		left: 50%;
-		width: 28px;
-		height: 28px;
-		margin-left: -14px;
-		margin-top: -14px;
+		width: 26px;
+		height: 26px;
+		margin-left: -13px;
+		margin-top: -13px;
 		border-radius: 50%;
 		background: linear-gradient(145deg, #38bdf8, #0284c7);
 		border: 2px solid #e0f2fe;
@@ -3158,22 +3981,22 @@ const neuralMotionButtons = $derived(
 		pointer-events: none;
 	}
 	.joy-label.top {
-		top: 5px;
+		top: 4px;
 		left: 50%;
 		transform: translateX(-50%);
 	}
 	.joy-label.bottom {
-		bottom: 5px;
+		bottom: 4px;
 		left: 50%;
 		transform: translateX(-50%);
 	}
 	.joy-label.left {
-		left: 6px;
+		left: 5px;
 		top: 50%;
 		transform: translateY(-50%);
 	}
 	.joy-label.right {
-		right: 6px;
+		right: 5px;
 		top: 50%;
 		transform: translateY(-50%);
 	}
@@ -3181,7 +4004,7 @@ const neuralMotionButtons = $derived(
 	.quick-drive {
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
+		gap: 4px;
 	}
 	.dpad-row,
 	.posture-row {
@@ -3190,7 +4013,54 @@ const neuralMotionButtons = $derived(
 		gap: 4px;
 	}
 	.posture-row {
-		margin-top: 4px;
+		margin-top: 3px;
+	}
+	.icon-drive-btn {
+		min-width: 34px;
+		min-height: 26px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+	}
+
+	/* Icon Tile Grids (Poses & Visor Expressions) */
+	.icon-tile-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+		gap: 4px;
+	}
+	.icon-tile-grid.with-labels {
+		display: flex;
+		flex-wrap: wrap;
+	}
+	.icon-tile {
+		height: 30px;
+		min-width: 32px;
+		padding: 0 6px;
+		border-radius: 7px;
+		border: 1px solid rgba(148, 163, 184, 0.2);
+		background: rgba(15, 23, 42, 0.8);
+		color: #cbd5e1;
+		font-size: 10px;
+		font-weight: 600;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		text-transform: capitalize;
+		transition: all 0.12s ease;
+	}
+	.icon-tile:hover:not(:disabled) {
+		border-color: rgba(56, 189, 248, 0.58);
+		background: rgba(30, 41, 59, 0.94);
+		color: #f8fafc;
+	}
+	.icon-tile.active {
+		background: rgba(14, 165, 233, 0.32);
+		border-color: #38bdf8;
+		color: #e0f2fe;
 	}
 
 	.btn {
@@ -3230,12 +4100,13 @@ const neuralMotionButtons = $derived(
 		border-color: rgba(251, 191, 36, 0.45);
 		color: #fef3c7;
 	}
-
-	.chip-grid {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
+	.icon-text-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
 	}
+
 	.chip {
 		padding: 4px 8px;
 		border-radius: 6px;
@@ -3245,7 +4116,9 @@ const neuralMotionButtons = $derived(
 		font-size: 10px;
 		font-weight: 600;
 		cursor: pointer;
-		text-transform: capitalize;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 	}
 	.chip:hover:not(:disabled) {
 		border-color: rgba(56, 189, 248, 0.55);
@@ -3256,44 +4129,31 @@ const neuralMotionButtons = $derived(
 		border-color: #38bdf8;
 		color: #e0f2fe;
 	}
-	.mic-chip.active {
-		background: rgba(220, 38, 38, 0.35);
-		border-color: #f87171;
-		color: #fecaca;
-	}
 
-	.tab-bar {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 4px;
-		padding: 4px;
-		border-radius: 10px;
-		background: rgba(9, 14, 26, 0.82);
-		border: 1px solid rgba(148, 163, 184, 0.16);
-	}
-	.tab-bar button {
-		padding: 6px;
-		border-radius: 7px;
-		border: none;
-		background: transparent;
+	.neural-meta {
+		display: flex;
+		justify-content: space-between;
+		gap: 6px;
+		margin: 7px 0;
+		padding: 5px 0;
+		border-top: 1px solid rgba(148, 163, 184, 0.14);
+		border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+		font-size: 10px;
 		color: #94a3b8;
-		font-size: 11px;
-		font-weight: 600;
-		cursor: pointer;
 	}
-	.tab-bar button.active {
-		background: rgba(56, 189, 248, 0.22);
-		color: #7dd3fc;
+	.neural-meta strong {
+		color: #e2e8f0;
+		font-weight: 600;
 	}
 
 	.metric-grid {
 		display: grid;
 		grid-template-columns: repeat(2, 1fr);
-		gap: 6px;
-		margin-bottom: 8px;
+		gap: 5px;
+		margin-bottom: 7px;
 	}
 	.metric {
-		padding: 6px 8px;
+		padding: 5px 7px;
 		border-radius: 7px;
 		background: rgba(15, 23, 42, 0.72);
 		border: 1px solid rgba(148, 163, 184, 0.12);
@@ -3314,9 +4174,10 @@ const neuralMotionButtons = $derived(
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);
 		gap: 5px;
+		margin-bottom: 6px;
 	}
 	.foot-pill {
-		padding: 4px 0;
+		padding: 3px 0;
 		border-radius: 6px;
 		text-align: center;
 		font-size: 10px;
@@ -3338,7 +4199,7 @@ const neuralMotionButtons = $derived(
 	}
 	.servo-row {
 		display: grid;
-		grid-template-columns: 82px 1fr 38px;
+		grid-template-columns: 78px 1fr 38px;
 		align-items: center;
 		gap: 6px;
 		padding: 3px 5px;
@@ -3394,18 +4255,12 @@ const neuralMotionButtons = $derived(
 
 	.action-grid {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 6px;
-	}
-	.small-note {
-		margin: 0 0 8px;
-		font-size: 11px;
-		line-height: 1.4;
-		color: #94a3b8;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 5px;
 	}
 	.text-input {
 		width: 100%;
-		margin-bottom: 8px;
+		margin-bottom: 6px;
 		padding: 6px 8px;
 		border-radius: 7px;
 		border: 1px solid rgba(148, 163, 184, 0.25);
@@ -3427,26 +4282,34 @@ const neuralMotionButtons = $derived(
 		cursor: pointer;
 	}
 
-	.bottom-bar {
+	.bottom-pill {
 		position: fixed;
 		left: 12px;
-		right: 12px;
 		bottom: 8px;
-		z-index: 15;
-		display: flex;
-		justify-content: space-between;
+		max-width: min(560px, calc(100vw - 24px));
+		z-index: 14;
+		display: inline-flex;
 		align-items: center;
-		padding: 5px 12px;
-		border-radius: 8px;
-		background: rgba(9, 14, 26, 0.78);
+		gap: 12px;
+		padding: 4px 10px;
+		border-radius: 999px;
+		background: rgba(9, 14, 26, 0.72);
 		border: 1px solid rgba(148, 163, 184, 0.14);
-		font-size: 11px;
+		backdrop-filter: blur(8px);
+		font-size: 10.5px;
 		color: #94a3b8;
 	}
 	.status-log {
 		color: #e2e8f0;
 		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		font-size: 11px;
+		font-size: 10.5px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.controls-hint {
+		white-space: nowrap;
+		color: #64748b;
 	}
 
 	.modal-backdrop {
@@ -3480,13 +4343,18 @@ const neuralMotionButtons = $derived(
 		margin: 0;
 		font-size: 15px;
 		color: #f8fafc;
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
 	}
 	.close-btn {
 		border: none;
 		background: transparent;
 		color: #94a3b8;
-		font-size: 16px;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 	.modal-desc {
 		margin: 0 0 12px;
@@ -3567,13 +4435,13 @@ const neuralMotionButtons = $derived(
 		gap: 0;
 		flex-wrap: nowrap;
 		border-radius: 11px;
-		background: rgba(9, 14, 26, 0.76);
+		background: rgba(9, 14, 26, 0.78);
 	}
 	.mobile-top-row {
 		width: 100%;
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		min-width: 0;
 	}
 	.mobile-top-row .brand-dot {
@@ -3621,9 +4489,8 @@ const neuralMotionButtons = $derived(
 		-webkit-tap-highlight-color: transparent;
 	}
 	.mobile-top-btn.icon {
-		width: 32px;
+		width: 31px;
 		padding: 0;
-		font-size: 14px;
 	}
 	.mobile-top-btn.active {
 		border-color: rgba(56, 189, 248, 0.55);
@@ -3635,7 +4502,7 @@ const neuralMotionButtons = $derived(
 		position: fixed;
 		left: 10px;
 		right: 10px;
-		bottom: calc(64px + env(safe-area-inset-bottom));
+		bottom: calc(58px + env(safe-area-inset-bottom));
 		z-index: 16;
 		display: flex;
 		align-items: flex-end;
@@ -3661,7 +4528,7 @@ const neuralMotionButtons = $derived(
 	.mobile-quick-actions {
 		pointer-events: auto;
 		display: grid;
-		grid-template-columns: repeat(2, minmax(66px, auto));
+		grid-template-columns: repeat(3, minmax(44px, auto));
 		gap: 6px;
 		padding: 7px;
 		border-radius: 14px;
@@ -3670,12 +4537,9 @@ const neuralMotionButtons = $derived(
 		backdrop-filter: blur(8px);
 		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 	}
-	.mobile-quick-actions.dimmed {
-		opacity: 0.6;
-	}
 	.m-act-btn {
 		min-height: 32px;
-		padding: 5px 10px;
+		padding: 5px 9px;
 		border-radius: 8px;
 		border: 1px solid rgba(148, 163, 184, 0.25);
 		background: rgba(30, 41, 59, 0.8);
@@ -3683,10 +4547,11 @@ const neuralMotionButtons = $derived(
 		font-size: 11px;
 		font-weight: 700;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
 		-webkit-tap-highlight-color: transparent;
-	}
-	.m-act-btn:disabled {
-		opacity: 0.45;
 	}
 	.m-act-btn.mode.active {
 		background: rgba(14, 165, 233, 0.34);
@@ -3713,13 +4578,13 @@ const neuralMotionButtons = $derived(
 		position: fixed;
 		left: 8px;
 		right: 8px;
-		bottom: calc(64px + env(safe-area-inset-bottom));
-		max-height: 40dvh;
+		bottom: calc(58px + env(safe-area-inset-bottom));
+		max-height: 42dvh;
 		z-index: 18;
 		display: flex;
 		flex-direction: column;
 		border-radius: 14px;
-		background: rgba(9, 14, 26, 0.86);
+		background: rgba(9, 14, 26, 0.88);
 		border: 1px solid rgba(148, 163, 184, 0.22);
 		backdrop-filter: blur(14px);
 		box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.5);
@@ -3737,7 +4602,7 @@ const neuralMotionButtons = $derived(
 	.mobile-sheet-title {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 7px;
 		font-size: 10px;
 		font-weight: 700;
 		letter-spacing: 0.09em;
@@ -3750,8 +4615,10 @@ const neuralMotionButtons = $derived(
 		border: 1px solid rgba(148, 163, 184, 0.2);
 		background: rgba(30, 41, 59, 0.7);
 		color: #cbd5e1;
-		font-size: 12px;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 	.mobile-sheet-body {
 		flex: 1 1 auto;
@@ -3789,18 +4656,6 @@ const neuralMotionButtons = $derived(
 		width: 100%;
 		aspect-ratio: auto;
 		height: 74px;
-	}
-	.mobile-section-label {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		font-size: 10px;
-		font-weight: 700;
-		letter-spacing: 0.08em;
-		color: #94a3b8;
-	}
-	.mobile-chip-grid {
-		gap: 6px;
 	}
 	.m-chip {
 		min-height: 30px;
@@ -3868,13 +4723,13 @@ const neuralMotionButtons = $derived(
 		display: grid;
 		grid-template-columns: repeat(5, 1fr);
 		gap: 4px;
-		padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+		padding: 5px 8px max(7px, env(safe-area-inset-bottom));
 		background: rgba(9, 14, 26, 0.88);
 		border-top: 1px solid rgba(148, 163, 184, 0.18);
 		backdrop-filter: blur(14px);
 	}
 	.mobile-nav-btn {
-		min-height: 44px;
+		min-height: 40px;
 		padding: 4px 2px;
 		border-radius: 9px;
 		border: 1px solid transparent;
@@ -3889,10 +4744,6 @@ const neuralMotionButtons = $derived(
 		gap: 2px;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
-	}
-	.mobile-nav-btn .m-nav-icon {
-		font-size: 14px;
-		line-height: 1;
 	}
 	.mobile-nav-btn.active {
 		background: rgba(14, 165, 233, 0.24);
@@ -3919,79 +4770,37 @@ const neuralMotionButtons = $derived(
 			padding: 4px 8px max(4px, env(safe-area-inset-bottom));
 		}
 		.mobile-nav-btn {
-			min-height: 36px;
+			min-height: 34px;
 			flex-direction: row;
 			gap: 5px;
 		}
 		.mobile-drive-pad {
-			bottom: calc(48px + env(safe-area-inset-bottom));
+			bottom: calc(46px + env(safe-area-inset-bottom));
 		}
 		.mobile-joystick {
 			width: 88px;
 			height: 88px;
 		}
 		.mobile-sheet {
-			bottom: calc(48px + env(safe-area-inset-bottom));
+			bottom: calc(46px + env(safe-area-inset-bottom));
 			max-height: 56dvh;
 		}
 	}
 
-	/* Top-bar Tap to Talk & Comms Feed HUD */
-	.top-talk-btn,
-	.top-comms-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 30px;
-		padding: 0 11px;
-		border-radius: 999px;
-		border: 1px solid rgba(148, 163, 184, 0.28);
-		background: rgba(15, 23, 42, 0.78);
-		color: #e2e8f0;
-		font-size: 12px;
-		font-weight: 600;
-		cursor: pointer;
-		transition: all 0.15s ease;
-	}
-	.top-talk-btn:hover,
-	.top-comms-btn:hover {
-		border-color: rgba(56, 189, 248, 0.55);
-		background: rgba(15, 23, 42, 0.94);
-	}
-	.top-comms-btn.active {
-		border-color: rgba(56, 189, 248, 0.6);
-		background: rgba(14, 116, 144, 0.28);
-		color: #e0f2fe;
-	}
-	.talk-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: #94a3b8;
-	}
-	.top-talk-btn.listening {
-		border-color: rgba(248, 113, 113, 0.85);
-		background: rgba(153, 27, 27, 0.45);
-		color: #fecaca;
-	}
-	.top-talk-btn.listening .talk-dot {
-		background: #ef4444;
-		box-shadow: 0 0 8px #ef4444;
-	}
-
+	/* Comms Feed HUD */
 	.comms-hud {
 		position: fixed;
 		left: 50%;
-		bottom: 42px;
+		bottom: 38px;
 		transform: translateX(-50%);
-		width: min(460px, calc(100vw - 640px));
-		min-width: 320px;
-		max-height: 240px;
+		width: min(440px, calc(100vw - 600px));
+		min-width: 310px;
+		max-height: 230px;
 		z-index: 28;
 		display: flex;
 		flex-direction: column;
 		border-radius: 14px;
-		background: rgba(8, 13, 24, 0.82);
+		background: rgba(8, 13, 24, 0.84);
 		border: 1px solid rgba(148, 163, 184, 0.22);
 		backdrop-filter: blur(12px);
 		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
@@ -4001,7 +4810,7 @@ const neuralMotionButtons = $derived(
 	.comms-hud.mobile {
 		left: 10px;
 		right: 10px;
-		bottom: calc(64px + env(safe-area-inset-bottom));
+		bottom: calc(58px + env(safe-area-inset-bottom));
 		transform: none;
 		width: auto;
 		min-width: 0;
@@ -4052,13 +4861,17 @@ const neuralMotionButtons = $derived(
 		gap: 4px;
 	}
 	.comms-mini-btn {
-		padding: 2px 7px;
+		width: 22px;
+		height: 22px;
+		padding: 0;
 		border-radius: 6px;
-		border: 1px solid rgba(148, 163, 184, 0.24);
+		border: 1px solid rgba(148, 163, 184, 0.22);
 		background: rgba(15, 23, 42, 0.6);
 		color: #cbd5e1;
-		font-size: 10.5px;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 	.comms-mini-btn:hover {
 		border-color: rgba(56, 189, 248, 0.5);
@@ -4066,8 +4879,8 @@ const neuralMotionButtons = $derived(
 	}
 	.comms-messages {
 		flex: 1;
-		min-height: 74px;
-		max-height: 148px;
+		min-height: 70px;
+		max-height: 144px;
 		overflow-y: auto;
 		padding: 8px 10px;
 		display: flex;
@@ -4121,9 +4934,11 @@ const neuralMotionButtons = $derived(
 		border: 1px solid rgba(148, 163, 184, 0.28);
 		background: rgba(15, 23, 42, 0.85);
 		color: #e2e8f0;
-		font-size: 13px;
 		cursor: pointer;
 		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
 	}
 	.comms-mic-btn.listening {
 		border-color: rgba(248, 113, 113, 0.85);
@@ -4147,7 +4962,8 @@ const neuralMotionButtons = $derived(
 	}
 	.comms-send-btn {
 		height: 28px;
-		padding: 0 11px;
+		min-width: 32px;
+		padding: 0 9px;
 		border-radius: 7px;
 		border: 1px solid rgba(56, 189, 248, 0.55);
 		background: rgba(14, 116, 144, 0.45);
@@ -4155,9 +4971,228 @@ const neuralMotionButtons = $derived(
 		font-size: 12px;
 		font-weight: 600;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
 	}
 	.comms-send-btn:disabled {
 		opacity: 0.45;
 		cursor: default;
+	}
+
+	/* Achievements Pill, Window & Interactive Toast Banner */
+	.achv-top-btn {
+		gap: 5px;
+	}
+	.achv-count-pill {
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: rgba(250, 204, 21, 0.18);
+		border: 1px solid rgba(250, 204, 21, 0.42);
+		color: #fde047;
+		font-size: 10px;
+		font-weight: 700;
+	}
+
+	.interaction-toast {
+		position: fixed;
+		top: 58px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 65;
+		display: flex;
+		align-items: center;
+		gap: 11px;
+		max-width: min(540px, calc(100vw - 24px));
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: rgba(9, 15, 28, 0.92);
+		backdrop-filter: blur(12px);
+		border: 1px solid rgba(56, 189, 248, 0.55);
+		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+		pointer-events: auto;
+	}
+	.interaction-toast[data-kind="achievement"] {
+		border-color: rgba(74, 222, 128, 0.78);
+		box-shadow: 0 12px 34px rgba(22, 163, 74, 0.28);
+	}
+	.interaction-toast[data-kind="joke"] {
+		border-color: rgba(250, 204, 21, 0.8);
+		box-shadow: 0 12px 34px rgba(202, 138, 4, 0.28);
+	}
+	.interaction-toast[data-kind="hazard"] {
+		background: rgba(42, 10, 16, 0.94);
+		border-color: rgba(248, 113, 113, 0.9);
+		box-shadow: 0 12px 36px rgba(220, 38, 38, 0.42);
+	}
+	.toast-icon {
+		font-size: 22px;
+		flex-shrink: 0;
+	}
+	.toast-body {
+		flex: 1;
+		min-width: 0;
+	}
+	.toast-title {
+		font-size: 12.5px;
+		font-weight: 700;
+		color: #f8fafc;
+		margin-bottom: 2px;
+	}
+	.interaction-toast[data-kind="achievement"] .toast-title {
+		color: #86efac;
+	}
+	.interaction-toast[data-kind="joke"] .toast-title {
+		color: #fde047;
+	}
+	.interaction-toast[data-kind="hazard"] .toast-title {
+		color: #fca5a5;
+	}
+	.toast-msg {
+		font-size: 11.8px;
+		color: #cbd5e1;
+		line-height: 1.35;
+	}
+	.toast-close {
+		background: transparent;
+		border: none;
+		color: #94a3b8;
+		cursor: pointer;
+		padding: 4px;
+		display: inline-flex;
+	}
+
+	.achv-backdrop {
+		backdrop-filter: none;
+		background: rgba(2, 6, 23, 0.62);
+	}
+	.achv-card {
+		width: min(640px, calc(100vw - 24px));
+		max-height: min(82vh, 720px);
+		display: flex;
+		flex-direction: column;
+	}
+	.achv-sub {
+		font-size: 11.5px;
+		color: #94a3b8;
+		margin-top: 2px;
+	}
+	.achv-progress-bar-row {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		margin: 10px 0;
+	}
+	.achv-progress-track {
+		flex: 1;
+		height: 8px;
+		border-radius: 999px;
+		background: rgba(30, 41, 59, 0.9);
+		overflow: hidden;
+		border: 1px solid rgba(148, 163, 184, 0.2);
+	}
+	.achv-progress-fill {
+		height: 100%;
+		border-radius: 999px;
+		background: linear-gradient(90deg, #38bdf8, #4ade80);
+		transition: width 0.25s ease;
+	}
+	.achv-progress-text {
+		font-size: 12px;
+		font-weight: 700;
+		color: #e2e8f0;
+		white-space: nowrap;
+	}
+	.achv-toolbar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 10px;
+	}
+	.achv-list {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		overflow-y: auto;
+		padding-right: 4px;
+	}
+	.achv-item {
+		display: flex;
+		align-items: flex-start;
+		gap: 11px;
+		padding: 10px 12px;
+		border-radius: 10px;
+		background: rgba(15, 23, 42, 0.72);
+		border: 1px solid rgba(148, 163, 184, 0.2);
+	}
+	.achv-item.unlocked {
+		background: rgba(14, 44, 34, 0.62);
+		border-color: rgba(74, 222, 128, 0.52);
+	}
+	.achv-item.mismatch {
+		border-color: rgba(251, 146, 60, 0.38);
+	}
+	.achv-icon {
+		font-size: 21px;
+		line-height: 1.2;
+		flex-shrink: 0;
+	}
+	.achv-content {
+		flex: 1;
+		min-width: 0;
+	}
+	.achv-title-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin-bottom: 3px;
+	}
+	.achv-title {
+		font-size: 13px;
+		font-weight: 700;
+		color: #f8fafc;
+	}
+	.achv-suit-pill {
+		padding: 1px 7px;
+		border-radius: 999px;
+		font-size: 10.5px;
+		font-weight: 600;
+		background: rgba(56, 189, 248, 0.16);
+		border: 1px solid rgba(56, 189, 248, 0.45);
+		color: #7dd3fc;
+	}
+	.achv-suit-pill[data-suit="v3-heavyweight"] {
+		background: rgba(245, 158, 11, 0.18);
+		border-color: rgba(245, 158, 11, 0.5);
+		color: #fcd34d;
+	}
+	.achv-unlocked-pill {
+		margin-left: auto;
+		padding: 1px 8px;
+		border-radius: 999px;
+		background: rgba(34, 197, 94, 0.22);
+		border: 1px solid rgba(74, 222, 128, 0.6);
+		color: #86efac;
+		font-size: 10.5px;
+		font-weight: 700;
+	}
+	.achv-desc {
+		font-size: 12px;
+		color: #cbd5e1;
+		line-height: 1.38;
+	}
+	.achv-progress-live {
+		margin-top: 4px;
+		font-size: 11px;
+		font-weight: 600;
+		color: #38bdf8;
+	}
+	.achv-quote {
+		margin-top: 5px;
+		font-size: 11.5px;
+		font-style: italic;
+		color: #fde68a;
 	}
 </style>

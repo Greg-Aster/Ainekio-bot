@@ -55,9 +55,83 @@ locomotion, and chin-camera visual object recognition:
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any
 
+import numpy as np
 from build_yggdrasil_level import _SceneBuilder
+
+LAB_CENTER_X = 0.0
+LAB_CENTER_Z = 5.20
+LAB_HALF_X = 9.60
+LAB_HALF_Z = 9.60
+
+
+def lab_terrain_height(x: float, z: float) -> float:
+    """
+    Continuous indoor-to-outdoor proving ground elevation:
+      - Spawn calibration bay & precision indoor lanes sit flush at 0.000 m.
+      - Zone 5 (NW Outdoor Field Annex: x in [-8.7, -4.1], z in [7.7, 13.7])
+        forms an organic rolling turf/soil berm (+0.195 m peak at (-6.65, 10.75))
+        with natural cross-slope and a shallow -0.045 m dry drainage swale.
+      - Zone 2E East Swale (x in [4.5, 8.1], z in [5.4, 7.0]) adds realistic
+        outdoor camber & drainage dip beneath the cobble ribs.
+      - Curved corner rock berms break up the 90-degree room box silhouette.
+    """
+    h = 0.0
+
+    # NW Outdoor Field-Test Annex: organic rolling mound + creek swale
+    if -8.95 <= x <= -4.05 and 7.55 <= z <= 13.85:
+        bx = min(1.0, (x - (-8.95)) / 0.65, (-4.05 - x) / 0.65)
+        bz = min(1.0, (z - 7.55) / 0.65, (13.85 - z) / 0.65)
+        mask = max(0.0, bx) * max(0.0, bz)
+        mask = mask * mask * (3.0 - 2.0 * mask)
+
+        d_peak = math.hypot((x - (-6.65)) / 1.85, (z - 10.75) / 2.05)
+        mound = 0.205 * math.exp(-(d_peak * d_peak))
+        swale_d = math.hypot((x - (-5.35)) / 0.95, (z - 8.85) / 0.85)
+        swale = -0.048 * math.exp(-(swale_d * swale_d))
+        ripple = 0.022 * math.sin(x * 1.15 + z * 0.85) * math.cos(z * 1.05 - x * 0.45)
+        h += mask * (mound + swale + ripple)
+
+    # East Cobble & Drainage Swale
+    if 4.45 <= x <= 8.15 and 5.35 <= z <= 7.05:
+        ex = math.sin(((x - 4.45) / 3.70) * math.pi)
+        ez = math.sin(((z - 5.35) / 1.70) * math.pi)
+        env = max(0.0, ex * ez)
+        h += env * (-0.032 + 0.024 * math.sin(x * 2.1))
+
+    # Sculpted curved corner berms (NW, SW, SE) to break up flat square corners
+    for cx, cz, peak in ((-9.2, 14.4, 0.42), (-9.2, -4.0, 0.34), (9.2, -4.0, 0.32)):
+        dc = math.hypot(x - cx, z - cz)
+        if dc < 2.2:
+            t = 1.0 - dc / 2.2
+            h += peak * (t * t)
+
+    return float(h)
+
+
+def build_lab_hfield() -> tuple[dict[str, Any], bytes]:
+    nrow = 121
+    ncol = 121
+    xs = np.linspace(LAB_CENTER_X - LAB_HALF_X, LAB_CENTER_X + LAB_HALF_X, nrow, dtype=np.float64)
+    zs = np.linspace(LAB_CENTER_Z - LAB_HALF_Z, LAB_CENTER_Z + LAB_HALF_Z, ncol, dtype=np.float64)
+    grid = np.zeros((nrow, ncol), dtype=np.float64)
+    for r, xv in enumerate(xs):
+        for c, zv in enumerate(zs):
+            grid[r, c] = lab_terrain_height(float(xv), float(zv))
+    grid -= lab_terrain_height(0.0, 0.0)
+    y_min = float(grid.min())
+    y_max = float(grid.max())
+    elev = max(0.25, y_max - y_min)
+    norm = np.clip((grid - y_min) / elev, 0.0, 1.0).astype("<f4")
+    hfield_bytes = struct.pack("<2i", nrow, ncol) + np.ascontiguousarray(norm).tobytes()
+    hfield_spec = {
+        "url": "/sim/levels/v2-lab.hfield.bin",
+        "posMj": [round(LAB_CENTER_Z, 5), round(LAB_CENTER_X, 5), round(y_min, 5)],
+        "sizeMj": [round(LAB_HALF_Z, 5), round(LAB_HALF_X, 5), round(elev, 5), 1.2],
+    }
+    return hfield_spec, hfield_bytes
 
 
 def _add_apriltag_stand(
@@ -122,51 +196,43 @@ def _add_apriltag_stand(
         )
 
 
-def _add_slalom_cone(b: _SceneBuilder, idx: int, x: float, z: float) -> None:
-    """High-visibility orange & reflective white agility slalom cone with exact collider."""
-    b.add_box(
-        f"cone_base_{idx}",
-        [x, 0.012, z],
-        [0.18, 0.024, 0.18],
-        color="#1e293b",
-        metalness=0.2,
-        roughness=0.72,
-        solid=True,
-    )
-    b.add_poly(
-        f"cone_body_{idx}",
-        "cone",
-        [x, 0.16, z],
-        [0.072, 0.28, 12],
-        color="#f97316",
-        emissive="#ea580c",
-        emissive_intensity=0.24,
-        metalness=0.1,
-        roughness=0.45,
-        flat_shading=False,
-    )
-    b.add_box(
-        f"cone_col_{idx}",
-        [x, 0.15, z],
-        [0.11, 0.26, 0.11],
-        solid=True,
-        visual=False,
-    )
-    b.add_cylinder(
-        f"cone_band_{idx}",
-        [x, 0.19, z],
-        0.036,
-        0.052,
-        0.065,
-        segments=12,
-        color="#f8fafc",
-        emissive="#e2e8f0",
-        emissive_intensity=0.35,
-        metalness=0.1,
-        roughness=0.3,
-        flat_shading=False,
-        solid=False,
-    )
+def _make_dynamic_slalom_cone(idx: int, x: float, z: float) -> dict[str, Any]:
+    """6-DOF tippable MuJoCo agility slalom cone with reflective band & weighted base."""
+    return {
+        "id": f"dyn_cone_{idx}",
+        "shape": "cylinder",
+        "pos": [round(x, 4), 0.13, round(z, 4)],
+        "size": [0.075, 0.255],
+        "mass": 0.095,
+        "friction": [0.68, 0.005, 0.002],
+        "damping": 0.025,
+        "color": "#f97316",
+        "emissive": "#ea580c",
+        "emissiveIntensity": 0.22,
+        "metalness": 0.1,
+        "roughness": 0.45,
+        "children": [
+            {
+                "id": f"cone_base_{idx}",
+                "shape": "box",
+                "pos": [0.0, -0.115, 0.0],
+                "args": [0.18, 0.026, 0.18],
+                "color": "#1e293b",
+                "metalness": 0.2,
+                "roughness": 0.72,
+            },
+            {
+                "id": f"cone_band_{idx}",
+                "shape": "cylinder",
+                "pos": [0.0, 0.03, 0.0],
+                "args": [0.077, 0.077, 0.062, 14],
+                "color": "#f8fafc",
+                "emissive": "#e2e8f0",
+                "emissiveIntensity": 0.35,
+                "roughness": 0.3,
+            },
+        ],
+    }
 
 
 def _add_potted_plant(b: _SceneBuilder, tag: str, x: float, z: float, scale: float = 1.0) -> None:
@@ -438,8 +504,10 @@ def _add_server_rack(b: _SceneBuilder, tag: str, x: float, z: float, yaw: float 
         )
 
 
-def build_robotics_lab_level() -> dict[str, Any]:
+def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
     b = _SceneBuilder()
+    dynamic_props: list[dict[str, Any]] = []
+    hfield_spec, hfield_bytes = build_lab_hfield()
 
     # =========================================================================
     # 0. HOME CALIBRATION PAD & DUAL CHARGING BAY (spawn (0,0,0) clear r >= 0.80m)
@@ -643,7 +711,7 @@ def build_robotics_lab_level() -> dict[str, Any]:
         ((-0.34, 3.15), (0.34, 3.68), (-0.34, 4.22), (0.34, 4.75)),
         start=1,
     ):
-        _add_slalom_cone(b, idx, cx, cz)
+        dynamic_props.append(_make_dynamic_slalom_cone(idx, cx, cz))
 
     _add_gate_arch(b, "goal", 0.0, 5.55, width=1.32, height=0.82, accent="#22c55e")
     b.add_poly(
@@ -791,18 +859,48 @@ def build_robotics_lab_level() -> dict[str, Any]:
         )
 
     # Eye-level AprilTags in Zone 3
-    _add_apriltag_stand(b, "01", -1.65, 2.55, yaw=0.55, solid=True)
+    _add_apriltag_stand(b, "01", -0.96, 2.15, yaw=0.65, solid=True)
     _add_apriltag_stand(b, "03", -3.85, 3.95, yaw=0.35, solid=True)
 
-    # Benchmark Geometric & Vision Targets
-    b.add_poly("target_ball_cradle", "torus", [-1.58, 0.025, 1.72], [0.10, 0.022, 8, 22], rot=[math.pi / 2.0, 0.0, 0.0], color="#1e293b", metalness=0.45, roughness=0.5, flat_shading=False)
-    b.add_poly("target_red_ball", "sphere", [-1.58, 0.125, 1.72], [0.115, 18, 14], color="#ef4444", emissive="#b91c1c", emissive_intensity=0.22, roughness=0.32, flat_shading=False)
-    b.add_box("target_red_ball_col", [-1.58, 0.12, 1.72], [0.22, 0.22, 0.22], solid=True, visual=False)
+    # Interactive Soccer Ball & Glowing Goal Loop Court (x = -1.65, z = 1.65 -> 2.95)
+    b.add_poly("target_ball_cradle", "torus", [-1.65, 0.008, 1.65], [0.14, 0.012, 8, 22], rot=[math.pi / 2.0, 0.0, 0.0], color="#38bdf8", emissive="#0284c7", emissive_intensity=0.65, roughness=0.3, flat_shading=False)
+    dynamic_props.append(
+        {
+            "id": "dyn_soccer_ball",
+            "shape": "sphere",
+            "pos": [-1.65, 0.096, 1.65],
+            "size": [0.095],
+            "mass": 0.042,
+            "friction": [0.42, 0.002, 0.0005],
+            "damping": 0.006,
+            "color": "#ef4444",
+            "emissive": "#b91c1c",
+            "emissiveIntensity": 0.25,
+            "roughness": 0.28,
+            "children": [
+                {
+                    "id": "soccer_band",
+                    "shape": "torus",
+                    "pos": [0.0, 0.0, 0.0],
+                    "args": [0.093, 0.009, 8, 20],
+                    "color": "#fde047",
+                    "emissive": "#eab308",
+                    "emissiveIntensity": 0.45,
+                }
+            ],
+        }
+    )
+    # Glowing Vertical Goal Loop Ring + Funnel Guide Curbs at (-1.65, 0.28, 2.95)
+    for side, ox in (("l", -0.34), ("r", 0.34)):
+        b.add_box(f"hoop_post_{side}", [-1.65 + ox, 0.24, 2.95], [0.055, 0.48, 0.065], color="#334155", metalness=0.6, roughness=0.35, solid=True)
+    b.add_poly("hoop_goal_ring", "torus", [-1.65, 0.28, 2.95], [0.27, 0.024, 10, 28], color="#4ade80", emissive="#22c55e", emissive_intensity=1.15, roughness=0.2, flat_shading=False)
+    b.add_ramp("hoop_guide_l", -2.14, 0.02, 2.05, -1.98, 0.02, 2.90, 0.045, thickness=0.04, color="#38bdf8", emissive="#0284c7", emissive_intensity=0.55)
+    b.add_ramp("hoop_guide_r", -1.16, 0.02, 2.05, -1.32, 0.02, 2.90, 0.045, thickness=0.04, color="#38bdf8", emissive="#0284c7", emissive_intensity=0.55)
 
-    b.add_box("target_blue_cube", [-2.58, 0.115, 2.28], [0.23, 0.23, 0.23], rot=[0.0, 0.35, 0.0], color="#2563eb", emissive="#1d4ed8", emissive_intensity=0.2, roughness=0.35, solid=True)
+    b.add_box("target_blue_cube", [-2.68, 0.115, 2.28], [0.23, 0.23, 0.23], rot=[0.0, 0.35, 0.0], color="#2563eb", emissive="#1d4ed8", emissive_intensity=0.2, roughness=0.35, solid=True)
 
-    b.add_cylinder("target_green_cylinder", [-1.82, 0.17, 3.35], 0.105, 0.105, 0.34, segments=16, color="#10b981", emissive="#059669", emissive_intensity=0.22, roughness=0.38, flat_shading=False, solid=True)
-    b.add_poly("target_green_ring", "torus", [-1.82, 0.345, 3.35], [0.105, 0.015, 8, 22], rot=[math.pi / 2.0, 0.0, 0.0], color="#6ee7b7", emissive="#34d399", emissive_intensity=0.9, flat_shading=False)
+    b.add_cylinder("target_green_cylinder", [-2.78, 0.17, 3.35], 0.105, 0.105, 0.34, segments=16, color="#10b981", emissive="#059669", emissive_intensity=0.22, roughness=0.38, flat_shading=False, solid=True)
+    b.add_poly("target_green_ring", "torus", [-2.78, 0.345, 3.35], [0.105, 0.015, 8, 22], rot=[math.pi / 2.0, 0.0, 0.0], color="#6ee7b7", emissive="#34d399", emissive_intensity=0.9, flat_shading=False)
 
     _add_companion_duck(b, -2.85, 1.52, yaw=0.72)
 
@@ -871,10 +969,112 @@ def build_robotics_lab_level() -> dict[str, Any]:
     b.add_cylinder("stopsign_post", [st_x, 0.36, st_z], 0.016, 0.018, 0.68, segments=8, color="#94a3b8", metalness=0.75, solid=True)
     b.add_box("lab_stopsign_face", [st_x, 0.68, st_z], [0.32, 0.32, 0.022], rot=[0.0, 0.62, 0.0], color="#dc2626", emissive="#ffffff", emissive_intensity=0.22, roughness=0.4, solid=False)
 
-    # 5. Teal Watering Can next to the tall potted ficus plant
-    wc_x, wc_z = -7.35, 1.85
-    b.add_cylinder("watering_can_body", [wc_x, 0.11, wc_z], 0.09, 0.10, 0.22, segments=12, color="#14b8a6", metalness=0.35, roughness=0.38, solid=True)
-    b.add_cylinder("watering_can_spout", [wc_x + 0.13, 0.16, wc_z], 0.018, 0.026, 0.22, segments=8, rot=[0.0, 0.0, -0.78], color="#0d9488", metalness=0.35, solid=False)
+    # 5. Interactive Tippable Teal Watering Can next to the tall potted ficus plant (-7.85, 1.25)
+    dynamic_props.append(
+        {
+            "id": "dyn_watering_can",
+            "shape": "cylinder",
+            "pos": [-7.32, 0.112, 1.25],
+            "size": [0.082, 0.22],
+            "mass": 0.068,
+            "friction": [0.62, 0.005, 0.002],
+            "damping": 0.02,
+            "color": "#14b8a6",
+            "metalness": 0.35,
+            "roughness": 0.38,
+            "children": [
+                {
+                    "id": "watering_can_spout",
+                    "shape": "cylinder",
+                    "pos": [-0.125, 0.04, 0.0],
+                    "quat": [0.0, 0.0, 0.38, 0.925],
+                    "args": [0.016, 0.026, 0.22, 8],
+                    "color": "#0d9488",
+                    "metalness": 0.35,
+                    "roughness": 0.38,
+                },
+                {
+                    "id": "watering_can_handle",
+                    "shape": "torus",
+                    "pos": [0.075, 0.03, 0.0],
+                    "args": [0.055, 0.012, 6, 14],
+                    "color": "#0f766e",
+                    "metalness": 0.4,
+                },
+            ],
+        }
+    )
+
+    # =========================================================================
+    # INTERACTIVE CHALLENGES: DOOMSDAY BUTTON, 125mm LIMBO & V3 HEAVY PUSH
+    # =========================================================================
+    # A. "DESTROY ALL HUMANS" Guarded Doomsday Floor Pedal (x = +1.65, z = -0.85)
+    db_x, db_z = 1.65, -0.85
+    b.add_cylinder("destroy_button_plinth", [db_x, 0.006, db_z], 0.32, 0.35, 0.012, segments=20, color="#eab308", emissive="#ca8a04", emissive_intensity=0.25, metalness=0.45, roughness=0.45, solid=True)
+    b.add_poly("destroy_button_ring", "torus", [db_x, 0.014, db_z], [0.24, 0.016, 8, 24], rot=[math.pi / 2.0, 0.0, 0.0], color="#1e293b", metalness=0.6, roughness=0.35, flat_shading=False)
+    b.add_cylinder("destroy_button_plunger", [db_x, 0.025, db_z], 0.19, 0.21, 0.024, segments=20, color="#ef4444", emissive="#dc2626", emissive_intensity=0.45, roughness=0.28, flat_shading=False, solid=False)
+    for side, bx_off in (("l", -0.32), ("r", 0.32)):
+        b.add_cylinder(f"destroy_bollard_{side}", [db_x + bx_off, 0.16, db_z - 0.36], 0.024, 0.028, 0.32, segments=10, color="#facc15", metalness=0.5, solid=True)
+    b.add_box("destroy_sign_frame", [db_x, 0.34, db_z - 0.38], [0.62, 0.38, 0.028], color="#1e293b", metalness=0.55, solid=True)
+    b.add_box("lab_destroy_sign", [db_x, 0.34, db_z - 0.362], [0.58, 0.34, 0.006], color="#ffffff", emissive="#ffffff", emissive_intensity=0.32, solid=False)
+
+    # B. The 125 mm Limbo Test Rack (x = +1.85, z = +6.25 — V1 & V2 fit, V3 bonks!)
+    lx_c, lz_c = 1.85, 6.25
+    for side, ox in (("l", -0.56), ("r", 0.56)):
+        b.add_box(f"limbo_post_{side}", [lx_c + ox, 0.22, lz_c], [0.055, 0.44, 0.08], color="#334155", metalness=0.6, roughness=0.35, solid=True)
+        b.add_box(f"limbo_base_{side}", [lx_c + ox, 0.012, lz_c], [0.16, 0.024, 0.22], color="#1e293b", metalness=0.5, solid=True)
+        # Peg shelf top sits at y = 0.125 m (125 mm exact clearance!)
+        shelf_x = lx_c + (ox + 0.065 if side == "l" else ox - 0.065)
+        b.add_box(f"limbo_peg_{side}", [shelf_x, 0.117, lz_c], [0.09, 0.016, 0.095], color="#38bdf8", emissive="#0284c7", emissive_intensity=0.55, solid=True)
+    dynamic_props.append(
+        {
+            "id": "dyn_limbo_bar",
+            "shape": "box",
+            "pos": [lx_c, 0.137, lz_c],
+            "size": [1.06, 0.022, 0.028],
+            "mass": 0.055,
+            "friction": [0.45, 0.004, 0.001],
+            "damping": 0.02,
+            "color": "#fde047",
+            "emissive": "#eab308",
+            "emissiveIntensity": 0.42,
+            "roughness": 0.3,
+        }
+    )
+    b.add_box("limbo_sign_post", [lx_c + 0.86, 0.22, lz_c], [0.04, 0.44, 0.04], color="#475569", solid=True)
+    b.add_box("lab_limbo_sign", [lx_c + 0.86, 0.36, lz_c - 0.025], [0.52, 0.30, 0.012], color="#ffffff", emissive="#ffffff", emissive_intensity=0.3, solid=False)
+
+    # C. 1.65 kg Heavyweight Ballast Push Station (x = -1.85, z = 6.05 -> pad at 6.68 — V3 Bulldozer!)
+    hp_x = -1.85
+    b.add_cylinder("heavy_target_pad", [hp_x, 0.003, 6.68], 0.30, 0.32, 0.006, segments=24, color="#1e293b", emissive="#f59e0b", emissive_intensity=0.55, solid=False)
+    b.add_poly("heavy_target_ring", "torus", [hp_x, 0.006, 6.68], [0.30, 0.012, 8, 28], rot=[math.pi / 2.0, 0.0, 0.0], color="#fbbf24", emissive="#f59e0b", emissive_intensity=1.0, flat_shading=False)
+    dynamic_props.append(
+        {
+            "id": "dyn_heavy_block",
+            "shape": "box",
+            "pos": [hp_x, 0.091, 6.05],
+            "size": [0.34, 0.18, 0.34],
+            "mass": 1.65,
+            "friction": [0.62, 0.005, 0.002],
+            "damping": 0.04,
+            "color": "#334155",
+            "metalness": 0.72,
+            "roughness": 0.36,
+            "children": [
+                {
+                    "id": "heavy_block_stripe",
+                    "shape": "box",
+                    "pos": [0.0, 0.045, 0.0],
+                    "args": [0.346, 0.032, 0.346],
+                    "color": "#f59e0b",
+                    "emissive": "#d97706",
+                    "emissiveIntensity": 0.4,
+                }
+            ],
+        }
+    )
+    b.add_box("ballast_sign_post", [hp_x - 0.72, 0.22, 6.35], [0.04, 0.44, 0.04], color="#475569", solid=True)
+    b.add_box("lab_ballast_sign", [hp_x - 0.72, 0.36, 6.325], [0.52, 0.30, 0.012], color="#ffffff", emissive="#ffffff", emissive_intensity=0.3, solid=False)
 
     # 6. Stainless Robot-Dog Water Bowl (adorable quadruped lab landmark!)
     bw_x, bw_z = -6.75, 5.45
@@ -921,35 +1121,31 @@ def build_robotics_lab_level() -> dict[str, Any]:
     b.add_poly("holo_projection_plaza_core", "dodecahedron", [0.0, 1.15, 12.55], [0.15, 0], color="#e0f2fe", emissive="#38bdf8", emissive_intensity=1.2, opacity=0.9, flat_shading=True)
 
     # =========================================================================
-    # 6. ZONE 5 (NORTH-WEST): DYNAMIC TERRAIN & HILL MOUND PROVING PIT
-    #    x in [-8.6, -4.5], z in [7.8, 13.6]
+    # 6. ZONE 5 (NORTH-WEST): ORGANIC 3D <HFIELD> BERM, SWALE & ROCK BED
+    #    x in [-8.8, -4.1], z in [7.7, 13.7]
     # =========================================================================
-    # Walkable 3-ramp Trapezoidal Test Hill (+0.18 m summit, gentle ~6.5 deg slopes!)
-    hx, hz, hh = -6.65, 10.75, 0.18
-    b.add_box("terrain_hill_summit", [hx, hh * 0.5, hz], [1.25, hh, 1.25], color="#3f5246", metalness=0.18, roughness=0.78, solid=True)
-    # South, North, and East gentle climbable ramps onto the summit!
-    b.add_ramp("terrain_hill_ramp_s", hx, 0.0, hz - 2.15, hx, hh, hz - 0.62, 1.18, thickness=0.06, color="#4a5f52")
-    b.add_ramp("terrain_hill_ramp_n", hx, hh, hz + 0.62, hx, 0.0, hz + 2.15, 1.18, thickness=0.06, color="#4a5f52")
-    b.add_ramp("terrain_hill_ramp_e", hx + 0.62, hh, hz, hx + 2.05, 0.0, hz, 1.18, thickness=0.06, color="#4a5f52")
-    # Glowing emerald summit beacon ring
-    b.add_poly("terrain_summit_ring", "torus", [hx, hh + 0.006, hz], [0.42, 0.012, 8, 28], rot=[math.pi / 2.0, 0.0, 0.0], color="#4ade80", emissive="#22c55e", emissive_intensity=0.95, flat_shading=False)
-    _add_apriltag_stand(b, "09", -8.25, 10.75, yaw=math.pi * 0.5, solid=True)
+    hx, hz = -6.65, 10.75
+    summit_y = lab_terrain_height(hx, hz)
+    # Glowing emerald summit beacon ring perched on the organic 3D berm crest
+    b.add_poly("terrain_summit_ring", "torus", [hx, summit_y + 0.012, hz], [0.44, 0.013, 8, 28], rot=[math.pi / 2.0, 0.0, 0.0], color="#4ade80", emissive="#22c55e", emissive_intensity=0.95, flat_shading=False)
+    _add_apriltag_stand(b, "09", -8.25, 10.75, yaw=math.pi * 0.5, base_y=lab_terrain_height(-8.25, 10.75), solid=True)
 
-    # Scattered low-profile geometric traction stones / rubble pads (12-24 mm walkable bumps!)
+    # Scattered natural angled field stones embedded into the undulating 3D soil/turf
     rubble_stones = (
-        (-5.25, 8.35, 0.36, 0.016, 0.32),
-        (-6.05, 8.15, 0.42, 0.020, 0.28),
-        (-7.75, 8.55, 0.38, 0.018, 0.38),
-        (-5.15, 12.95, 0.44, 0.022, 0.34),
-        (-7.85, 12.75, 0.40, 0.015, 0.36),
-        (-8.15, 9.55, 0.34, 0.020, 0.30),
+        (-5.25, 8.35, 0.36, 0.022, 0.32),
+        (-6.05, 8.15, 0.42, 0.026, 0.28),
+        (-7.75, 8.55, 0.38, 0.024, 0.38),
+        (-5.15, 12.95, 0.44, 0.028, 0.34),
+        (-7.85, 12.75, 0.40, 0.020, 0.36),
+        (-8.15, 9.55, 0.34, 0.024, 0.30),
     )
     for idx, (rx, rz, rw, rh, rd) in enumerate(rubble_stones, start=1):
+        ry0 = lab_terrain_height(rx, rz)
         b.add_box(
             f"terrain_stone_{idx}",
-            [rx, rh * 0.5, rz],
+            [rx, ry0 + rh * 0.4, rz],
             [rw, rh, rd],
-            rot=[0.0, idx * 0.42, 0.0],
+            rot=[0.04 * (idx % 3 - 1), idx * 0.42, -0.03 * (idx % 2)],
             color="#576370" if idx % 2 else "#4b5563",
             roughness=0.88,
             flat_shading=True,
@@ -1062,24 +1258,30 @@ def build_robotics_lab_level() -> dict[str, Any]:
         {"id": "light_lab_goal", "color": "#4ade80", "intensity": 2.1, "distance": 8.0, "pos": [0.0, 1.6, 5.6]},
     ]
 
-    return {
+    payload = {
+        "schemaVersion": 1,
         "id": "v2_lab",
         "name": "Robotics Lab (Obstacle Course)",
         "subtitle": (
-            "19m multi-zone proving ground · agility runway, maze, ramp bridge, "
-            "terrain pit, AprilTags & vision targets"
+            "Interactive proving ground · slalom cones, ball & loop, doomsday pedal, "
+            "plant watering, 125mm limbo, V3 ballast & 3D outdoor berm"
         ),
+        "worldOriginThree": [0.0, 0.0, 0.0],
         "skyboxDir": "/assets/skyboxes/classic",
         "backgroundHex": "#101a2c",
         "fogHex": "#142238",
         "fogDensity": 0.0052,
-        "useDefaultFloorPlane": True,
+        "useDefaultFloorPlane": False,
+        "terrainStyle": "lab-proving-ground",
         "robotSpawnMj": [0.0, 0.0, 0.066],
         "primitives": b.primitives,
+        "dynamicProps": dynamic_props,
         "glbInstances": [],
         "colliders": b.colliders,
+        "hfield": hfield_spec,
         "lights": lights,
     }
+    return payload, hfield_bytes
 
 
 if __name__ == "__main__":
@@ -1087,9 +1289,12 @@ if __name__ == "__main__":
     from pathlib import Path
 
     out = Path("/home/greggles/Ainekio/apps/simulator/public/sim/levels/v2-lab.level.json")
-    bundle = build_robotics_lab_level()
+    hf_out = Path("/home/greggles/Ainekio/apps/simulator/public/sim/levels/v2-lab.hfield.bin")
+    bundle, hf_bytes = build_robotics_lab_level()
+    hf_out.write_bytes(hf_bytes)
     out.write_text(json.dumps(bundle, separators=(",", ":")) + "\n", encoding="utf-8")
     print(
         f"Wrote {out} ({out.stat().st_size:,} bytes): "
-        f"{len(bundle['primitives'])} primitives, {len(bundle['colliders'])} colliders"
+        f"{len(bundle['primitives'])} primitives, {len(bundle['colliders'])} colliders, "
+        f"{len(bundle['dynamicProps'])} dynamicProps"
     )

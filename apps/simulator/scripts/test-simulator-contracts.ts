@@ -14,6 +14,8 @@ import {
 	PROTOCOL_BIN_CAMERA_JPEG,
 	PROTOCOL_BIN_MIC_PCM,
 	PROTOCOL_BIN_SPEAKER_PCM,
+	type RobotTelemetryState,
+	V2_FACE_EXPRESSIONS,
 	cameraResolutionDimensions,
 	computeOrbitCameraPose,
 	decodeBodyControlPairingCode,
@@ -28,6 +30,15 @@ import {
 	threePositionToMujoco,
 	versionedAssetUrl,
 } from "../src/sim/contracts";
+import {
+	SIMULATOR_DOCS_URL,
+	SIMULATOR_GITHUB_BOT_URL,
+	SIMULATOR_GITHUB_ENGINE_URL,
+	createSimulatorHudWorkspace,
+	faceIconForExpression,
+	poseIconForMotion,
+} from "../src/sim/hudLayout";
+import { LevelInteractionTracker } from "../src/sim/levelInteractions";
 import { SIMULATOR_LEVELS, getSimulatorLevel } from "../src/sim/levels";
 import {
 	type NeuralGaitManifest,
@@ -55,7 +66,12 @@ import {
 	saveBodyControlSessionToken,
 	saveBodyControlSettings,
 } from "../src/sim/simulatorController";
-import { WORLD_SFX_CATALOG } from "../src/viewport/worldAudio";
+import {
+	DEFAULT_AMBIENCE_VOLUME,
+	DEFAULT_MUSIC_VOLUME,
+	DEFAULT_SFX_VOLUME,
+	WORLD_SFX_CATALOG,
+} from "../src/viewport/worldAudio";
 
 const APP_ROOT = path.resolve(import.meta.dirname, "..");
 
@@ -174,8 +190,25 @@ function testDetachedLevelsAndAssets(): void {
 				`${id} missing MuJoCo colliders`,
 			);
 		}
-		if (id === "solitude" || id === "canyon_sunset" || id === "graveyard") {
+		if (
+			id === "v2_lab" ||
+			id === "solitude" ||
+			id === "canyon_sunset" ||
+			id === "ruined_city" ||
+			id === "graveyard"
+		) {
 			assert.ok(parsed.hfield?.url, `${id} missing MuJoCo terrain heightfield`);
+			const hfPath = path.join(APP_ROOT, "public", parsed.hfield.url);
+			assert.ok(fs.existsSync(hfPath), `Missing heightfield binary: ${hfPath}`);
+		}
+		if (id === "v2_lab") {
+			const dyn = (parsed as { readonly dynamicProps?: Array<{ id: string }> })
+				.dynamicProps;
+			assert.equal(
+				dyn?.length,
+				8,
+				"v2_lab must export all 8 dynamic physics props",
+			);
 		}
 		if (id === "graveyard") {
 			const epitaphFronts = parsed.primitives.filter(
@@ -981,6 +1014,295 @@ function testVersionedAssetUrls(): void {
 	);
 }
 
+function testLevelInteractionsAndAchievements(): void {
+	const storeData = new Map<string, string>();
+	const memStore = {
+		getItem: (k: string) => storeData.get(k) ?? null,
+		setItem: (k: string, v: string) => {
+			storeData.set(k, v);
+		},
+	};
+	const tracker = new LevelInteractionTracker(memStore);
+	tracker.setContext("v2_lab", "v2");
+
+	let hazardCount = 0;
+	const cbs = {
+		onPlaySfx: () => {},
+		onShortCircuitHazard: () => {
+			hazardCount += 1;
+		},
+	};
+
+	const makeTelemetry = (
+		tx: number,
+		ty: number,
+		tz: number,
+		dynamicProps: RobotTelemetryState["dynamicProps"] = [],
+	): RobotTelemetryState => ({
+		simTimeS: 1,
+		stepMs: 1.5,
+		armed: true,
+		enabledMask: 0xfff,
+		stalledMask: 0,
+		pinnedJoints: [],
+		rootPosMj: [tz, tx, ty],
+		rootQuatMjWxyz: [1, 0, 0, 0],
+		jointsDeg: new Array(12).fill(0),
+		commandedDeg: new Array(12).fill(0),
+		measuredDeg: new Array(12).fill(0),
+		footContacts: [true, true, true, true],
+		dynamicProps,
+		imu: {
+			rollDeg: 0,
+			pitchDeg: 0,
+			yawDeg: 0,
+			accel: [0, 0, 9.81],
+			gyro: [0, 0, 0],
+		},
+		face: { name: "default", token: "0", talking: false, listening: false },
+		camera: { enabled: false, fps: 0, res: "QVGA", snapshotRes: "AUTO" },
+		batteryVoltage: 8.15,
+		recording: { active: false, label: "", steps: 0 },
+		neural: {
+			engine: "neural",
+			gaitModelId: "gait",
+			poseModelId: "pose",
+			activeRole: "idle",
+			lastInferMs: 0,
+			hostSamplesSent: 0,
+			hostNakCount: 0,
+		},
+	});
+
+	// 1. Cross all 3 raised yellow cable thresholds
+	tracker.step(makeTelemetry(0, 0.066, 1.55), 1000, cbs);
+	tracker.step(makeTelemetry(0, 0.066, 2.05), 1100, cbs);
+	tracker.step(makeTelemetry(0, 0.066, 2.55), 1200, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_thresholds")
+			?.unlocked,
+		true,
+	);
+
+	// 2. Find the yellow companion rubber duck (-2.85, 1.52)
+	tracker.step(makeTelemetry(-2.82, 0.066, 1.5), 1300, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_find_duck")
+			?.unlocked,
+		true,
+	);
+
+	// 3. Push dynamic ball through Goal Loop (-1.65, 0.2, 2.95)
+	tracker.step(
+		makeTelemetry(-1.65, 0.066, 2.4, [
+			{
+				id: "dyn_soccer_ball",
+				posMj: [2.95, -1.65, 0.12],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		1400,
+		cbs,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_ball_loop")
+			?.unlocked,
+		true,
+	);
+
+	// 4. Press DESTROY ALL HUMANS pedal (1.65, -0.85) -> joke quote & depressed state
+	tracker.step(makeTelemetry(1.65, 0.066, -0.85), 1500, cbs);
+	const afterBtn = tracker.snapshot();
+	assert.equal(afterBtn.destroyButtonPressed, true);
+	assert.ok(afterBtn.activeBanner?.message.includes("fragile"));
+
+	// 5. Tip Watering Can -> waters plant & spawns live puddle -> stepping into puddle shorts out & resets!
+	tracker.step(
+		makeTelemetry(-7.0, 0.066, 1.25, [
+			// 90-deg tipped quaternion (w=0.707, x=0.707 -> upY = 0)
+			{
+				id: "dyn_watering_can",
+				posMj: [1.25, -7.45, 0.09],
+				quatMjWxyz: [Math.SQRT1_2, Math.SQRT1_2, 0, 0],
+			},
+		]),
+		1600,
+		cbs,
+	);
+	const afterWater = tracker.snapshot();
+	assert.equal(afterWater.plantWatered, true);
+	assert.equal(afterWater.waterSpillActive, true);
+	assert.ok(afterWater.waterSpillPosThree);
+
+	const [spillX, , spillZ] = afterWater.waterSpillPosThree;
+	tracker.step(makeTelemetry(spillX, 0.066, spillZ), 1700, cbs);
+	assert.equal(hazardCount, 1);
+	assert.equal(tracker.snapshot().shortCircuitActive, true);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_short_circuit")
+			?.unlocked,
+		true,
+	);
+	tracker.resetRunState();
+	assert.equal(tracker.snapshot().shortCircuitActive, false);
+	assert.equal(tracker.snapshot().waterSpillActive, false);
+
+	// 6. Model-exclusive 125mm Limbo Test: V3 bonks bar vs V1 clears cleanly
+	tracker.setContext("v2_lab", "v3");
+	tracker.step(
+		makeTelemetry(1.85, 0.182, 6.2, [
+			{
+				id: "dyn_limbo_bar",
+				posMj: [6.3, 1.85, 0.02],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		5200,
+		cbs,
+	);
+	assert.ok(
+		tracker.snapshot().activeBanner?.title.includes("V3 Failed the Limbo"),
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_limbo_test")
+			?.unlocked,
+		false,
+	);
+
+	tracker.setContext("v2_lab", "v1");
+	tracker.resetRunState();
+	tracker.step(
+		makeTelemetry(1.85, 0.058, 5.9, [
+			{
+				id: "dyn_limbo_bar",
+				posMj: [6.25, 1.85, 0.137],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		5400,
+		cbs,
+	);
+	tracker.step(
+		makeTelemetry(1.85, 0.058, 6.55, [
+			{
+				id: "dyn_limbo_bar",
+				posMj: [6.25, 1.85, 0.137],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		5500,
+		cbs,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_limbo_test")
+			?.unlocked,
+		true,
+	);
+
+	// 7. V3 Heavyweight 1.65 kg Ballast Push onto load-cell pad (-1.85, 6.68)
+	tracker.setContext("v2_lab", "v3");
+	tracker.step(
+		makeTelemetry(-1.85, 0.182, 6.35, [
+			{
+				id: "dyn_heavy_block",
+				posMj: [6.68, -1.85, 0.091],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		5600,
+		cbs,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "lab_heavy_push")
+			?.unlocked,
+		true,
+	);
+}
+
+function testSimulatorHudWorkspaceContracts(): void {
+	const store = new Map<string, string>();
+	const memStorage = {
+		getItem: (key: string) => store.get(key),
+		setItem: (key: string, value: string) => {
+			store.set(key, value);
+		},
+		removeItem: (key: string) => {
+			store.delete(key);
+		},
+	};
+
+	const hud = createSimulatorHudWorkspace(memStorage);
+	const initial = hud.snapshot();
+	assert.equal(initial.hudVisible, true);
+	assert.equal(initial.showLabels, false);
+	assert.equal(initial.labelMode, "icons");
+	assert.equal(initial.activePresetId, "default");
+	assert.deepEqual(initial.openPanels, {
+		drive: true,
+		poses: true,
+		vision: false,
+		telemetry: false,
+		sandbox: false,
+		comms: true,
+	});
+
+	// If user closes Comms manually, incoming message activity re-opens it automatically
+	hud.setPanelOpen("comms", false);
+	hud.notifyActivity("comms", 0);
+	assert.equal(hud.isPanelOpen("comms"), false);
+	hud.notifyActivity("comms", 1);
+	assert.equal(hud.isPanelOpen("comms"), true);
+
+	// Low default music volume + active world ambiance & SFX defaults
+	assert.equal(DEFAULT_MUSIC_VOLUME, 0.16);
+	assert.ok(DEFAULT_MUSIC_VOLUME <= 0.25);
+	assert.equal(DEFAULT_AMBIENCE_VOLUME, 0.45);
+	assert.equal(DEFAULT_SFX_VOLUME, 0.8);
+	for (const lvl of SIMULATOR_LEVELS) {
+		assert.ok(
+			lvl.audio?.ambientProfile,
+			`Level ${lvl.id} missing procedural ambientProfile`,
+		);
+		assert.ok(
+			lvl.audio?.surfaceAcoustic,
+			`Level ${lvl.id} missing footstep surfaceAcoustic`,
+		);
+	}
+
+	// Presets & label preference persist cleanly
+	hud.applyPreset("inspector");
+	assert.equal(hud.isPanelOpen("vision"), true);
+	assert.equal(hud.isPanelOpen("telemetry"), true);
+	assert.equal(hud.isPanelOpen("sandbox"), true);
+	hud.toggleShowLabels();
+	assert.equal(hud.snapshot().showLabels, true);
+
+	const reloaded = createSimulatorHudWorkspace(memStorage);
+	assert.equal(reloaded.snapshot().showLabels, true);
+	assert.equal(reloaded.snapshot().activePresetId, "inspector");
+
+	// Hamburger menu links & distinct expression/pose icons
+	assert.equal(SIMULATOR_DOCS_URL, "https://ainek.io/");
+	assert.equal(
+		SIMULATOR_GITHUB_ENGINE_URL,
+		"https://github.com/Greg-Aster/ainekio-engine",
+	);
+	assert.equal(
+		SIMULATOR_GITHUB_BOT_URL,
+		"https://github.com/Greg-Aster/Ainekio-bot",
+	);
+	const faceIcons = new Set(
+		V2_FACE_EXPRESSIONS.map((expr) => faceIconForExpression(expr)),
+	);
+	assert.equal(
+		faceIcons.size,
+		V2_FACE_EXPRESSIONS.length,
+		"Every V2 face expression should have a dedicated visor SVG icon",
+	);
+	assert.equal(poseIconForMotion("stand"), "pose-stand");
+	assert.equal(poseIconForMotion("wave_fr"), "pose-wave");
+}
+
 testCoordinateTransforms();
 testOrbitCameraLookUpAndContinuity();
 testProtocolBinaryCodecs();
@@ -990,6 +1312,8 @@ testNeuralPoliciesAndManifoldParity();
 testMultiplayerSessionAndGameCompat();
 testBodyControlLaunchAndPairingContracts();
 testVersionedAssetUrls();
+testLevelInteractionsAndAchievements();
+testSimulatorHudWorkspaceContracts();
 console.log(
 	"All simulator.ainek.io contract, asset, multiplayer, Body Control launch/pairing, Neural Gait, Neural Pose, and PoseManifold parity checks passed.",
 );

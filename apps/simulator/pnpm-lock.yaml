@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@ainekio/engine':
-        specifier: github:Greg-Aster/ainekio-engine#v0.2.1
-        version: https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/19539e9a70814dfb15756e1b2c484c7078a42ca0(peerjs@1.5.5)(three@0.178.0)
+        specifier: github:Greg-Aster/ainekio-engine#v0.3.0
+        version: https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/d8f6acb9b65843a53bf59ebf2fb9a8be24ee9e12(peerjs@1.5.5)(three@0.178.0)
       '@astrojs/svelte':
         specifier: 7.2.5
         version: 7.2.5(@types/node@25.3.0)(astro@5.18.0(@types/node@25.3.0)(rollup@4.68.8)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.9.1))(svelte@5.26.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.9.1)
@@ -51,9 +51,9 @@ importers:
 
 packages:
 
-  '@ainekio/engine@https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/19539e9a70814dfb15756e1b2c484c7078a42ca0':
-    resolution: {tarball: https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/19539e9a70814dfb15756e1b2c484c7078a42ca0}
-    version: 0.2.1
+  '@ainekio/engine@https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/d8f6acb9b65843a53bf59ebf2fb9a8be24ee9e12':
+    resolution: {tarball: https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/d8f6acb9b65843a53bf59ebf2fb9a8be24ee9e12}
+    version: 0.3.0
     peerDependencies:
       '@dimforge/rapier3d-compat': '>=0.17.0'
       peerjs: '>=1.5.0'
@@ -2216,7 +2216,7 @@ packages:
 
 snapshots:
 
-  '@ainekio/engine@https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/19539e9a70814dfb15756e1b2c484c7078a42ca0(peerjs@1.5.5)(three@0.178.0)':
+  '@ainekio/engine@https://codeload.github.com/Greg-Aster/ainekio-engine/tar.gz/d8f6acb9b65843a53bf59ebf2fb9a8be24ee9e12(peerjs@1.5.5)(three@0.178.0)':
     optionalDependencies:
       peerjs: 1.5.5
       three: 0.178.0

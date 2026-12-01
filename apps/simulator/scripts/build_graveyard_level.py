@@ -47,43 +47,49 @@ def _smooth_box(x: float, z: float, x0: float, x1: float, z0: float, z1: float, 
 
 def graveyard_terrain_height(x: float, z: float) -> float:
     """
-    Smooth, walkable moonlit cemetery moor height function y = h(x, z) in Three.js meters.
-    Strictly 0.000 m at spawn (0, 0) and along the central Avenue of Obsolescence.
+    Smooth, organically rolling moonlit cemetery moor height function y = h(x, z).
+    Level at spawn (0, 0) while giving the cemetery grounds realistic mossy swells,
+    crowned gravel walks, and an irregular moonlit hillside amphitheater.
     """
-    # Keep Lichgate Spawn & Central Avenue (x in [-1.5, +1.5], z in [-1.8, +9.4]) flat
-    flat_ave = 1.0 - _smooth_box(x, z, -1.5, 1.5, -1.8, 9.4, 1.15)
-    # Keep Mausoleum Hill summit pad flat so the Mausoleum sits flush at +0.38 m
+    d_spawn = math.hypot(x, z)
+    spawn_blend = min(1.0, max(0.0, (d_spawn - 0.90) / 1.35))
     mausoleum_pad = _smooth_box(x, z, -2.5, 2.5, 12.6, 16.6, 2.1)
 
     undulation = (
-        0.048 * math.sin(x * 0.44 + 0.3) * math.cos(z * 0.38 - 0.2)
-        + 0.028 * math.cos(x * 0.85 + z * 0.72)
+        0.092 * math.sin(x * 0.45 + 0.3) * math.cos(z * 0.38 - 0.2)
+        + 0.046 * math.cos(x * 0.88 + z * 0.74)
+        + 0.024 * math.sin(x * 1.55 - z * 1.25)
     )
-    h = undulation * flat_ave * (1.0 - mausoleum_pad)
+    ave_mask = _smooth_box(x, z, -1.1, 1.1, 0.8, 10.2, 0.75)
+    ave_crown = 0.022 * math.cos(min(1.57, abs(x) * 1.2)) * ave_mask
+
+    h = (undulation * (1.0 - 0.65 * ave_mask) + ave_crown) * spawn_blend * (1.0 - mausoleum_pad)
 
     # North Mausoleum Hill (+0.38 m smooth climbable knoll centered at (0.0, 14.6))
     h += 0.38 * mausoleum_pad
 
-    # East Sunken Crypt Courtyard at (+7.8, +6.2): gentle -0.30 m recessed courtyard
+    # East Sunken Crypt Courtyard at (+7.8, +6.2): -0.30 m recessed courtyard
     crypt_mask = _smooth_box(x, z, 6.4, 9.2, 4.2, 8.2, 1.65)
     h -= 0.30 * crypt_mask
 
-    # SE Misty Fen Hollow at (+6.4, -3.4): gentle -0.24 m pond basin
+    # SE Misty Fen Hollow at (+6.4, -3.4): -0.26 m haunted bog pond basin (water hazard!)
     fen_d = math.hypot((x - 6.4) / 2.2, (z + 3.4) / 1.8)
-    h -= 0.24 * math.exp(-(fen_d ** 2))
+    h -= 0.26 * math.exp(-(fen_d ** 2))
 
-    # Subtle West Boneyard Knoll at (-8.8, +9.2) (+0.20 m)
+    # Rolling West Boneyard Knoll at (-8.8, +9.2) (+0.28 m) & SW Mossy Mound
     bone_d = math.hypot((x + 8.8) / 2.8, (z - 9.2) / 2.5)
-    h += 0.20 * math.exp(-(bone_d ** 2))
+    h += 0.28 * math.exp(-(bone_d ** 2))
+    sw_d = math.hypot((x + 6.5) / 2.4, (z + 2.8) / 2.2)
+    h += 0.22 * math.exp(-(sw_d ** 2))
 
-    # Outer moonlit moorland ridge beyond cemetery fence (r > 13.5 m from center)
+    # Irregular scalloped moonlit moorland ridge (non-square organic boundary!)
+    ang = math.atan2(x - CENTER_X, z - CENTER_Z)
+    ridge_radius = 12.2 + 1.8 * math.sin(ang * 3.0 + 0.6) + 0.9 * math.cos(ang * 5.0)
     d_center = math.hypot(x - CENTER_X, z - CENTER_Z)
-    if d_center > 13.5:
-        t = (d_center - 13.5) / 4.5
-        ang = math.atan2(x - CENTER_X, z - CENTER_Z)
-        # Keep +Z Moon sightline lower so the giant Blood-Gold Moon shines clear
-        moon_gap = 1.0 - 0.55 * math.exp(-((ang / 0.55) ** 2))
-        h += (t * t) * 1.45 * moon_gap
+    if d_center > ridge_radius:
+        t = (d_center - ridge_radius) / 4.4
+        moon_gap = 1.0 - 0.58 * math.exp(-((ang / 0.55) ** 2))
+        h += (t * t) * 1.65 * moon_gap
 
     return float(h)
 
@@ -698,11 +704,44 @@ def build_graveyard_level() -> tuple[dict[str, Any], bytes]:
         flat_shading=False,
     )
 
+    # Interactive mossy stone relic orb on the avenue (pushable!) + Haunted Fen Water Plane
+    orb_y0 = gy(0.0, 1.65)
+    dynamic_props = [
+        {
+            "id": "dyn_crypt_orb",
+            "shape": "sphere",
+            "pos": [0.0, round(orb_y0 + 0.115, 4), 1.65],
+            "size": [0.11],
+            "mass": 0.065,
+            "friction": [0.46, 0.003, 0.0008],
+            "damping": 0.01,
+            "color": "#5eead4",
+            "emissive": "#0d9488",
+            "emissiveIntensity": 0.42,
+            "roughness": 0.35,
+        }
+    ]
+    # Shimmering Haunted Bog Water Disc inside SE Misty Fen Hollow (+6.4, -3.4)
+    b.add_cylinder(
+        "fen_pond_water_surface",
+        [6.4, -0.14, -3.4],
+        1.95,
+        2.05,
+        0.015,
+        segments=24,
+        color="#2dd4bf",
+        emissive="#0f766e",
+        emissive_intensity=0.55,
+        opacity=0.72,
+        roughness=0.08,
+        solid=False,
+    )
+
     payload: dict[str, Any] = {
         "schemaVersion": 2,
         "id": "graveyard",
         "name": "Humanity's Graveyard (Post-Human)",
-        "subtitle": "Moonlit post-human cemetery · 16 cheeky epitaph headstones, mausoleum hill, sunken crypt bridge & root hurdles",
+        "subtitle": "Rolling moonlit cemetery · 16 cheeky epitaphs, mausoleum hill, relic orb & haunted fen short-circuit hazard",
         "worldOriginThree": [0.0, 0.0, 0.0],
         "skyboxDir": "",
         "skyPalette": "haunted-graveyard",
@@ -713,6 +752,7 @@ def build_graveyard_level() -> tuple[dict[str, Any], bytes]:
         "terrainStyle": "graveyard-moor",
         "robotSpawnMj": [0.0, 0.0, 0.066],
         "primitives": b.primitives,
+        "dynamicProps": dynamic_props,
         "glbInstances": [],
         "colliders": b.colliders,
         "hfield": hfield_spec,

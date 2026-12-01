@@ -168,7 +168,9 @@ export type SimulatorLevelId =
 export type LevelTerrainStyle =
 	| "grassy-plain"
 	| "canyon-mesa"
-	| "graveyard-moor";
+	| "graveyard-moor"
+	| "lab-proving-ground"
+	| "ruined-asphalt";
 
 export type LevelSkyPalette =
 	| "canyon-sunset"
@@ -231,6 +233,93 @@ export type ScenePrimitiveSpec = {
 	readonly flatShading?: boolean | undefined;
 };
 
+export type DynamicPropChildSpec = {
+	readonly id: string;
+	readonly shape: string;
+	readonly pos: readonly [number, number, number];
+	readonly quat?: readonly [number, number, number, number] | undefined;
+	readonly scale?: readonly [number, number, number] | undefined;
+	readonly args: readonly number[];
+	readonly color: string;
+	readonly emissive?: string | undefined;
+	readonly emissiveIntensity?: number | undefined;
+	readonly metalness?: number | undefined;
+	readonly roughness?: number | undefined;
+	readonly flatShading?: boolean | undefined;
+};
+
+export type DynamicPropSpec = {
+	readonly id: string;
+	readonly shape: "sphere" | "box" | "cylinder";
+	/** Three.js initial world position [x, y, z] */
+	readonly pos: readonly [number, number, number];
+	/** Three.js initial quaternion [qx, qy, qz, qw] */
+	readonly quat?: readonly [number, number, number, number] | undefined;
+	/**
+	 * Shape dimensions (meters):
+	 * - "sphere": [radius]
+	 * - "box": [widthX, heightY, depthZ]
+	 * - "cylinder": [radius, heightY]
+	 */
+	readonly size: readonly number[];
+	/** Rigid-body mass in kg */
+	readonly mass: number;
+	/** Optional MuJoCo contact friction [sliding, torsional, rolling] */
+	readonly friction?: readonly [number, number, number] | undefined;
+	/** Optional freejoint damping */
+	readonly damping?: number | undefined;
+	readonly color: string;
+	readonly emissive?: string | undefined;
+	readonly emissiveIntensity?: number | undefined;
+	readonly metalness?: number | undefined;
+	readonly roughness?: number | undefined;
+	readonly flatShading?: boolean | undefined;
+	readonly children?: readonly DynamicPropChildSpec[] | undefined;
+};
+
+export type DynamicPropPose = {
+	readonly id: string;
+	readonly posMj: readonly [number, number, number];
+	readonly quatMjWxyz: readonly [number, number, number, number];
+};
+
+export type AchievementSuitability = "all" | "v1-v2-compact" | "v3-heavyweight";
+
+export type LevelAchievementView = {
+	readonly id: string;
+	readonly levelId: SimulatorLevelId;
+	readonly title: string;
+	readonly description: string;
+	readonly icon: string;
+	readonly suitability: AchievementSuitability;
+	readonly suitabilityLabel?: string | undefined;
+	readonly unlocked: boolean;
+	readonly unlockedByModel?: RobotModelId | undefined;
+	readonly progressText?: string | undefined;
+	readonly jokeQuote?: string | undefined;
+};
+
+export type SimulatorBannerToast = {
+	readonly id: string;
+	readonly kind: "achievement" | "joke" | "hazard" | "info";
+	readonly icon: string;
+	readonly title: string;
+	readonly message: string;
+	readonly timestampMs: number;
+};
+
+export type LevelInteractiveState = {
+	readonly achievements: readonly LevelAchievementView[];
+	readonly unlockedCount: number;
+	readonly totalCount: number;
+	readonly destroyButtonPressed: boolean;
+	readonly plantWatered: boolean;
+	readonly waterSpillActive: boolean;
+	readonly waterSpillPosThree?: readonly [number, number, number] | undefined;
+	readonly shortCircuitActive: boolean;
+	readonly activeBanner?: SimulatorBannerToast | undefined;
+};
+
 export type SceneGlbInstanceSpec = {
 	readonly id: string;
 	readonly url: string;
@@ -275,11 +364,28 @@ export type LevelAudioRegionSpec = {
 	readonly volume: number;
 };
 
+export type LevelAmbientProfile =
+	| "lab-hum"
+	| "coastal-breeze"
+	| "forest-breeze"
+	| "hull-drone"
+	| "meadow-wind"
+	| "astral-room"
+	| "canyon-wind"
+	| "ruins-fire"
+	| "moor-wind";
+
 export type LevelAudioSpec = {
 	readonly label: string;
 	readonly track: string;
 	readonly volume: number;
-	readonly surfaceAcoustic?: "metal" | "stone" | "meadow" | undefined;
+	readonly surfaceAcoustic?:
+		| "metal"
+		| "stone"
+		| "meadow"
+		| "rubble"
+		| undefined;
+	readonly ambientProfile?: LevelAmbientProfile | undefined;
 	readonly regions?: readonly LevelAudioRegionSpec[] | undefined;
 };
 
@@ -288,6 +394,7 @@ export type SimulatorAudioState = {
 	readonly unlocked: boolean;
 	readonly playing: boolean;
 	readonly musicVolume: number;
+	readonly ambienceVolume: number;
 	readonly sfxVolume: number;
 	readonly footstepsEnabled: boolean;
 	readonly activeTrackLabel: string;
@@ -308,6 +415,7 @@ export type LazyLevelBundle = {
 	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly robotSpawnMj: readonly [number, number, number];
 	readonly primitives: readonly ScenePrimitiveSpec[];
+	readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 	readonly glbInstances: readonly SceneGlbInstanceSpec[];
 	readonly colliders: readonly ArenaCollider[];
 	readonly hfield?: ArenaHeightfield | undefined;
@@ -337,6 +445,7 @@ export type LevelDefinition = {
 	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly obstaclesMj: readonly ArenaBoxObstacle[];
 	readonly collidersMj?: readonly ArenaCollider[] | undefined;
+	readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 	readonly hfield?: ArenaHeightfield | undefined;
 	readonly primitives?: readonly ScenePrimitiveSpec[] | undefined;
 	readonly glbInstances?: readonly SceneGlbInstanceSpec[] | undefined;
@@ -422,6 +531,7 @@ export type RobotTelemetryState = {
 	readonly commandedDeg: readonly number[];
 	readonly measuredDeg: readonly number[];
 	readonly footContacts: readonly [boolean, boolean, boolean, boolean];
+	readonly dynamicProps?: readonly DynamicPropPose[] | undefined;
 	readonly imu: {
 		readonly rollDeg: number;
 		readonly pitchDeg: number;
@@ -497,6 +607,7 @@ export type SimulatorUiSnapshot = {
 	readonly micSupported: boolean;
 	readonly audio: SimulatorAudioState;
 	readonly multiplayer: MultiplayerSnapshot;
+	readonly interactions: LevelInteractiveState;
 	readonly commsMessages: readonly SimulatorCommsMessage[];
 	readonly lastCommandLog: string;
 	readonly availableClips: readonly string[];
@@ -509,6 +620,7 @@ export type WorkerInboundMessage =
 			readonly baseUrl: string;
 			readonly obstaclesMj: readonly ArenaBoxObstacle[];
 			readonly collidersMj?: readonly ArenaCollider[] | undefined;
+			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
 			readonly spawnMj: readonly [number, number, number];
@@ -518,6 +630,7 @@ export type WorkerInboundMessage =
 			readonly robotModel: RobotModelId;
 			readonly obstaclesMj: readonly ArenaBoxObstacle[];
 			readonly collidersMj?: readonly ArenaCollider[] | undefined;
+			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
 			readonly spawnMj: readonly [number, number, number];
@@ -526,6 +639,7 @@ export type WorkerInboundMessage =
 			readonly type: "set-level";
 			readonly obstaclesMj: readonly ArenaBoxObstacle[];
 			readonly collidersMj?: readonly ArenaCollider[] | undefined;
+			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
 			readonly spawnMj: readonly [number, number, number];
@@ -543,6 +657,7 @@ export type WorkerInboundMessage =
 			readonly type: "protocol-rx";
 			readonly wire: string;
 			readonly epoch: number;
+			readonly source?: "standalone" | "body-control" | undefined;
 	  }
 	| {
 			readonly type: "request-hello";

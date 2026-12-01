@@ -861,6 +861,310 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 await ws_srv.wait_closed()
                 fw.close()
 
+    async def test_simultaneous_body_control_and_local_cockpit_locomotion(self) -> None:
+        chrome = find_chrome_binary()
+        dist = default_simulator_dist_dir()
+        if chrome is None or not (dist / "index.html").is_file():
+            self.skipTest("Chrome binary or built simulator dist unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tok = RobotTokenStore(tmp_path / "tokens.json")
+            gw = GatewayService(GatewayServiceConfig(tokens={}), token_store=tok)
+            ws_srv = await serve(gw.handler, "127.0.0.1", 0, ping_interval=None)
+            gw_port = ws_srv.sockets[0].getsockname()[1]
+            mgr = SimulationManager(
+                gateway=gw,
+                event_loop=asyncio.get_running_loop(),
+                token_store=tok,
+                gateway_port=gw_port,
+                simulator_port=0,
+                dist_dir=dist,
+                chrome_bin=chrome,
+            )
+            import socket
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                cdp_port = s.getsockname()[1]
+
+            profile_dir = tmp_path / "chrome-profile"
+            proc: subprocess.Popen[bytes] | None = None
+            try:
+                mgr.prepare({"model": "v2", "level": "v2_lab", "mp": "solo"}, for_tab=True)
+                mgr.ensure_local_server()
+                launch_url = mgr.status(include_secrets=True)["launch"]["local_simulator_url"]
+                self.assertIsNotNone(launch_url)
+                proc = subprocess.Popen(
+                    [
+                        chrome,
+                        "--headless=new",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-gpu-sandbox",
+                        "--enable-webgl",
+                        "--ignore-gpu-blocklist",
+                        "--enable-unsafe-swiftshader",
+                        "--window-size=960,720",
+                        f"--user-data-dir={profile_dir}",
+                        f"--remote-debugging-port={cdp_port}",
+                        str(launch_url),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+
+                # Wait for simulator to connect to GatewayService (/robot)
+                deadline = time.monotonic() + 25.0
+                while time.monotonic() < deadline:
+                    r_entry = gw.status().get("robots", {}).get("ainekio-v2-sim")
+                    if r_entry and r_entry.get("connected") and (r_entry.get("status") or {}).get("imu"):
+                        break
+                    await asyncio.sleep(0.2)
+                else:
+                    self.fail(f"Simulator did not connect to GatewayService: {gw.status()}")
+
+                def _fetch_page_ws() -> str:
+                    conn = http.client.HTTPConnection("127.0.0.1", cdp_port, timeout=5)
+                    try:
+                        conn.request("GET", "/json")
+                        targets = json.loads(conn.getresponse().read())
+                    finally:
+                        conn.close()
+                    for t in targets:
+                        if t.get("type") == "page" and str(t.get("url", "")).startswith("http://127.0.0.1:"):
+                            return str(t["webSocketDebuggerUrl"])
+                    raise AssertionError(f"Simulator page target not found in {targets}")
+
+                cdp_ws_url = await asyncio.to_thread(_fetch_page_ws)
+                cdp_id = 0
+
+                async with connect(cdp_ws_url) as cdp:
+                    async def eval_js(expression: str) -> object:
+                        nonlocal cdp_id
+                        cdp_id += 1
+                        req_id = cdp_id
+                        await cdp.send(
+                            json.dumps(
+                                {
+                                    "id": req_id,
+                                    "method": "Runtime.evaluate",
+                                    "params": {"expression": expression, "returnByValue": True},
+                                }
+                            )
+                        )
+                        while True:
+                            msg = json.loads(await asyncio.wait_for(cdp.recv(), timeout=5.0))
+                            if msg.get("id") == req_id:
+                                res = msg.get("result", {}).get("result", {})
+                                return res.get("value")
+
+                    # 1. Wait until Cockpit UI & Body Control session are both ready and enabled
+                    ui_state: dict[str, object] | None = None
+                    ui_deadline = time.monotonic() + 10.0
+                    while time.monotonic() < ui_deadline:
+                        cand_ui = await eval_js(
+                            """(() => {
+                                const snap = window.__ainekioSim?.getSnapshot?.();
+                                if (!snap) return null;
+                                const walkBtn = document.querySelector('[data-testid="btn-walk-fwd"]');
+                                const standBtn = document.querySelector('[data-testid="btn-stand"]');
+                                const stopBtn = document.querySelector('[data-testid="btn-stop"]');
+                                const faceBtn = document.querySelector('[data-testid="face-happy"]');
+                                return {
+                                    ready: snap.ready,
+                                    bcConnected: snap.control.connected,
+                                    mode: snap.control.mode,
+                                    walkDisabled: walkBtn ? walkBtn.disabled : true,
+                                    standDisabled: standBtn ? standBtn.disabled : true,
+                                    stopDisabled: stopBtn ? stopBtn.disabled : true,
+                                    faceDisabled: faceBtn ? faceBtn.disabled : true,
+                                    rootPos: snap.state ? snap.state.rootPosMj : null,
+                                    simTimeS: snap.state ? snap.state.simTimeS : 0,
+                                };
+                            })()"""
+                        )
+                        if (
+                            isinstance(cand_ui, dict)
+                            and cand_ui.get("ready")
+                            and cand_ui.get("bcConnected")
+                            and cand_ui.get("rootPos") is not None
+                        ):
+                            ui_state = cand_ui
+                            break
+                        await asyncio.sleep(0.1)
+                    assert isinstance(ui_state, dict), f"Cockpit UI never became ready: {ui_state}"
+                    self.assertTrue(ui_state["ready"])
+                    self.assertTrue(ui_state["bcConnected"])
+                    self.assertEqual(ui_state["mode"], "body-control")
+                    self.assertFalse(ui_state["walkDisabled"])
+                    self.assertFalse(ui_state["standDisabled"])
+                    self.assertFalse(ui_state["stopDisabled"])
+                    self.assertFalse(ui_state["faceDisabled"])
+                    start_pos = ui_state["rootPos"]
+                    assert isinstance(start_pos, list)
+
+                    # Verify default icon-first HUD workspace, Comms open by default,
+                    # low default music volume, & top-right hamburger menu
+                    hud_dom = await eval_js(
+                        """(() => {
+                            const snap = window.__ainekioSim?.getSnapshot?.();
+                            const root = document.querySelector('.sim-root');
+                            const defaultMode = root?.getAttribute('data-label-mode');
+                            const driveOpen = Boolean(document.querySelector('[data-testid="panel-drive"]'));
+                            const posesOpen = Boolean(document.querySelector('[data-testid="panel-poses"]'));
+                            const visionOpen = Boolean(document.querySelector('[data-testid="panel-vision"]'));
+                            const telemetryOpen = Boolean(document.querySelector('[data-testid="panel-telemetry"]'));
+                            const sandboxOpen = Boolean(document.querySelector('[data-testid="panel-sandbox"]'));
+                            const commsOpen = Boolean(document.querySelector('[data-testid="comms-hud"]'));
+                            document.querySelector('[data-testid="hamburger-menu-btn"]').click();
+                            return {
+                                defaultMode,
+                                driveOpen,
+                                posesOpen,
+                                visionOpen,
+                                telemetryOpen,
+                                sandboxOpen,
+                                commsOpen,
+                                musicVolume: snap?.audio?.musicVolume,
+                                ambienceVolume: snap?.audio?.ambienceVolume,
+                                sfxVolume: snap?.audio?.sfxVolume,
+                            };
+                        })()"""
+                    )
+                    assert isinstance(hud_dom, dict)
+                    self.assertEqual(hud_dom["defaultMode"], "icons")
+                    self.assertTrue(hud_dom["driveOpen"])
+                    self.assertTrue(hud_dom["posesOpen"])
+                    self.assertFalse(hud_dom["visionOpen"])
+                    self.assertFalse(hud_dom["telemetryOpen"])
+                    self.assertFalse(hud_dom["sandboxOpen"])
+                    self.assertTrue(hud_dom["commsOpen"])
+                    self.assertLessEqual(float(hud_dom["musicVolume"]), 0.2)
+                    self.assertAlmostEqual(float(hud_dom["ambienceVolume"]), 0.45, places=2)
+                    self.assertAlmostEqual(float(hud_dom["sfxVolume"]), 0.8, places=2)
+
+                    await asyncio.sleep(0.05)
+                    menu_dom = await eval_js(
+                        """(() => {
+                            const menu = document.querySelector('[data-testid="hamburger-menu"]');
+                            const docsHref = menu?.querySelector('[data-testid="docs-site-link"]')?.getAttribute('href');
+                            const engineHref = menu?.querySelector('[data-testid="github-engine-star-link"]')?.getAttribute('href');
+                            const botHref = menu?.querySelector('[data-testid="github-star-link"]')?.getAttribute('href');
+                            menu?.querySelector('[data-testid="toggle-show-labels"]')?.click();
+                            return { open: Boolean(menu), docsHref, engineHref, botHref };
+                        })()"""
+                    )
+                    assert isinstance(menu_dom, dict)
+                    self.assertTrue(menu_dom["open"])
+                    self.assertEqual(menu_dom["docsHref"], "https://ainek.io/")
+                    self.assertEqual(menu_dom["engineHref"], "https://github.com/Greg-Aster/ainekio-engine")
+                    self.assertEqual(menu_dom["botHref"], "https://github.com/Greg-Aster/Ainekio-bot")
+                    await asyncio.sleep(0.05)
+                    toggled_mode = await eval_js(
+                        """(() => {
+                            const mode = document.querySelector('.sim-root')?.getAttribute('data-label-mode');
+                            document.querySelector('[data-testid="toggle-show-labels"]')?.click();
+                            document.querySelector('[data-testid="hamburger-menu-btn"]')?.click();
+                            return mode;
+                        })()"""
+                    )
+                    self.assertEqual(toggled_mode, "labels")
+
+                    # 2. Click ▲ Walk in Cockpit while Body Control is connected
+                    await eval_js("""document.querySelector('[data-testid="btn-walk-fwd"]').click()""")
+                    walk_state: dict[str, object] | None = None
+                    walk_deadline = time.monotonic() + 15.0
+                    while time.monotonic() < walk_deadline:
+                        await asyncio.sleep(0.2)
+                        cand = await eval_js(
+                            """(() => {
+                                const snap = window.__ainekioSim.getSnapshot();
+                                return {
+                                    bcConnected: snap.control.connected,
+                                    log: snap.lastCommandLog,
+                                    role: snap.state.neural.activeRole,
+                                    hostSamples: snap.state.neural.hostSamplesSent,
+                                    hostNaks: snap.state.neural.hostNakCount,
+                                    face: snap.state.face.name,
+                                    rootPos: snap.state.rootPosMj,
+                                };
+                            })()"""
+                        )
+                        if isinstance(cand, dict) and int(cand["hostSamples"]) >= 60:
+                            walk_state = cand
+                            break
+                    assert isinstance(walk_state, dict), "Timed out waiting for 60 Neural Gait samples"
+                    self.assertTrue(walk_state["bcConnected"], walk_state)
+                    self.assertEqual(walk_state["role"], "gait", walk_state)
+                    self.assertEqual(walk_state["hostNaks"], 0)
+                    dx = float(walk_state["rootPos"][0]) - float(start_pos[0])
+                    dy = float(walk_state["rootPos"][1]) - float(start_pos[1])
+                    self.assertGreater((dx * dx + dy * dy) ** 0.5, 0.03)
+
+                    # Concurrent Body Control face expression while local walk is actively running
+                    face_seq = await gw.queue_intent(
+                        "face",
+                        {"expr": "love", "timeout_ms": 8000},
+                        robot_id="ainekio-v2-sim",
+                    )
+                    face_res = await gw.wait_terminal(face_seq, robot_id="ainekio-v2-sim", timeout=6.0)
+                    self.assertEqual(face_res["t"], "done", face_res)
+                    after_face: dict[str, object] | None = None
+                    face_deadline = time.monotonic() + 3.0
+                    while time.monotonic() < face_deadline:
+                        cand_face = await eval_js("""window.__ainekioSim.getSnapshot().state""")
+                        if (
+                            isinstance(cand_face, dict)
+                            and (cand_face.get("face") or {}).get("name") == "love"
+                        ):
+                            after_face = cand_face
+                            break
+                        await asyncio.sleep(0.05)
+                    assert isinstance(after_face, dict), f"Face did not update to love: {cand_face}"
+                    self.assertEqual(after_face["neural"]["activeRole"], "gait")
+                    self.assertEqual(after_face["face"]["name"], "love", after_face)
+
+                    # 3. Body Control walk command replaces local walk cleanly, and Cockpit Stop
+                    # cancels the Body Control walk with an authentic cancelled receipt (zero stale NAKs).
+                    bc_walk_seq = await gw.queue_intent(
+                        "walk",
+                        {"dir": "fwd", "steps": 0, "gait": "walk", "speed": 80, "forward": 80, "turn": 0},
+                        robot_id="ainekio-v2-sim",
+                    )
+                    ack_res = await gw._connection("ainekio-v2-sim").wait_acknowledged(
+                        bc_walk_seq, timeout=6.0
+                    )
+                    self.assertEqual(ack_res["t"], "ack", ack_res)
+                    await eval_js("""document.querySelector('[data-testid="btn-stop"]').click()""")
+                    terminal = await gw.wait_terminal(bc_walk_seq, robot_id="ainekio-v2-sim", timeout=6.0)
+                    self.assertEqual(terminal["t"], "cancelled", terminal)
+                    self.assertEqual(terminal["code"], "stop")
+
+                    # 4. Subsequent Body Control command still succeeds (monotonic sequence preserved)
+                    stand_seq = await gw.queue_intent("stand", robot_id="ainekio-v2-sim")
+                    stand_done = await gw.wait_terminal(stand_seq, robot_id="ainekio-v2-sim", timeout=6.0)
+                    self.assertEqual(stand_done["t"], "done")
+                    self.assertTrue(gw.status()["robots"]["ainekio-v2-sim"]["connected"])
+            finally:
+                if proc is not None:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    except OSError:
+                        proc.terminate()
+                    try:
+                        await asyncio.to_thread(proc.wait, 5.0)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                        except OSError:
+                            proc.kill()
+                        await asyncio.to_thread(proc.wait, 5.0)
+                mgr.close()
+                ws_srv.close()
+                await ws_srv.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()

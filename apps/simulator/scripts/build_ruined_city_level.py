@@ -22,10 +22,80 @@ Design overview:
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any
 
+import numpy as np
 from build_robotics_lab_level import _add_apriltag_stand
 from build_yggdrasil_level import _SceneBuilder
+
+RUINS_CENTER_X = 0.0
+RUINS_CENTER_Z = 7.0
+RUINS_HALF_X = 16.0
+RUINS_HALF_Z = 16.0
+
+
+def ruined_city_terrain_height(x: float, z: float) -> float:
+    """
+    Continuous earthquake-buckled urban tarmac, street camber, sunken blast crater,
+    and irregular collapsed rubble-berm amphitheater (replacing flat rectangular slabs).
+    """
+    d_spawn = math.hypot(x, z)
+    spawn_blend = min(1.0, max(0.0, (d_spawn - 1.05) / 1.45))
+
+    # Realistic road crown along the central rescue boulevard + seismic pavement waves
+    road_crown = 0.024 * math.exp(-((x / 2.8) ** 2))
+    seismic_wave = (
+        0.048 * math.sin(x * 0.42 + 0.6) * math.cos(z * 0.36 - 0.4)
+        + 0.026 * math.cos(x * 0.95 + z * 0.82)
+    )
+    # Keep structural ramp toes & factory duct floor predictable while buckling open yards
+    struct_keep = (
+        (1.0 - math.exp(-(((x - 0.0) / 2.2) ** 2 + ((z - 7.8) / 4.2) ** 2)))
+        * (1.0 - math.exp(-(((x - 0.0) / 2.2) ** 2 + ((z - 18.8) / 2.4) ** 2)))
+        * (1.0 - math.exp(-(((x - (-9.2)) / 1.6) ** 2 + ((z - 7.1) / 4.2) ** 2)))
+    )
+    h = (road_crown + seismic_wave * struct_keep) * spawn_blend
+
+    # Organic elliptical -0.58 m Sunken Blast Crater under the I-Beam Bridge (z = 14.9)
+    d_crater = math.hypot(x / 3.45, (z - 14.9) / 1.85)
+    if d_crater < 1.35:
+        crater_profile = math.exp(-((d_crater / 0.88) ** 3.2))
+        rim_lip = 0.075 * math.exp(-(((d_crater - 1.05) / 0.18) ** 2))
+        h = h * (1.0 - crater_profile) - 0.58 * crater_profile + rim_lip
+
+    # Irregular non-square rubble & collapsed earth berms framing the rescue perimeter
+    ang = math.atan2(x - RUINS_CENTER_X, z - RUINS_CENTER_Z)
+    perim_r = 12.6 + 1.65 * math.sin(ang * 3.0 - 0.4) + 0.85 * math.cos(ang * 5.0 + 0.7)
+    d_center = math.hypot(x - RUINS_CENTER_X, z - RUINS_CENTER_Z)
+    if d_center > perim_r:
+        t = (d_center - perim_r) / 3.2
+        h += (t * t) * (1.15 + 0.35 * math.sin(ang * 4.0))
+
+    return float(h)
+
+
+def build_ruined_city_hfield() -> tuple[dict[str, Any], bytes]:
+    nrow = 121
+    ncol = 121
+    xs = np.linspace(RUINS_CENTER_X - RUINS_HALF_X, RUINS_CENTER_X + RUINS_HALF_X, nrow, dtype=np.float64)
+    zs = np.linspace(RUINS_CENTER_Z - RUINS_HALF_Z, RUINS_CENTER_Z + RUINS_HALF_Z, ncol, dtype=np.float64)
+    grid = np.zeros((nrow, ncol), dtype=np.float64)
+    for r, xv in enumerate(xs):
+        for c, zv in enumerate(zs):
+            grid[r, c] = ruined_city_terrain_height(float(xv), float(zv))
+    grid -= ruined_city_terrain_height(0.0, 0.0)
+    y_min = float(grid.min())
+    y_max = float(grid.max())
+    elev = max(0.5, y_max - y_min)
+    norm = np.clip((grid - y_min) / elev, 0.0, 1.0).astype("<f4")
+    hfield_bytes = struct.pack("<2i", nrow, ncol) + np.ascontiguousarray(norm).tobytes()
+    hfield_spec = {
+        "url": "/sim/levels/ruined-city.hfield.bin",
+        "posMj": [round(RUINS_CENTER_Z, 5), round(RUINS_CENTER_X, 5), round(y_min, 5)],
+        "sizeMj": [round(RUINS_HALF_Z, 5), round(RUINS_HALF_X, 5), round(elev, 5), 2.0],
+    }
+    return hfield_spec, hfield_bytes
 
 
 def _add_usar_sign(b: _SceneBuilder, sign_id: str, x: float, y0: float, z: float, yaw: float = 0.0) -> None:
@@ -270,64 +340,24 @@ def _add_skyline_ruin(
             )
 
 
-def build_ruined_city_level() -> dict[str, Any]:
+def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
     b = _SceneBuilder()
+    hfield_spec, hfield_bytes = build_ruined_city_hfield()
+    spawn_h0 = ruined_city_terrain_height(0.0, 0.0)
+
+    def ry(x: float, z: float) -> float:
+        return ruined_city_terrain_height(x, z) - spawn_h0
 
     # =========================================================================
-    # 1. SCORCHED ASPHALT BOULEVARD & SUNKEN BLAST CRATER TOPOLOGY (y = 0.000m)
+    # 1. BUCKLED ASPHALT BOULEVARD MARKINGS & SUNKEN BLAST CRATER FISSURES
     # =========================================================================
-    # Main South/Central Asphalt Slab: x in [-13.5, +13.5], z in [-7.5, +13.2], top = 0.000 m
-    b.add_box(
-        "city_floor_main",
-        [0.0, -0.15, 2.85],
-        [27.0, 0.30, 20.7],
-        color="#1b1f26",
-        emissive="#090a0f",
-        emissive_intensity=0.1,
-        roughness=0.9,
-        metalness=0.08,
-        flat_shading=True,
-        solid=True,
-    )
-    # West & East Skirts flanking the Sunken Blast Crater (z in [13.2, 16.6])
-    for side, sx in (("west", -8.45), ("east", 8.45)):
-        b.add_box(
-            f"city_floor_crater_skirt_{side}",
-            [sx, -0.15, 14.9],
-            [10.1, 0.30, 3.4],
-            color="#1b1f26",
-            roughness=0.9,
-            flat_shading=True,
-            solid=True,
-        )
-    # North Extraction Plaza Slab: x in [-13.5, +13.5], z in [16.6, 21.5], top = 0.000 m
-    b.add_box(
-        "city_floor_north_plaza",
-        [0.0, -0.15, 19.05],
-        [27.0, 0.30, 4.9],
-        color="#1d222a",
-        roughness=0.88,
-        flat_shading=True,
-        solid=True,
-    )
-    # Sunken Blast Crater Floor: x in [-3.4, +3.4], z in [13.2, 16.6], top = -0.55 m
-    b.add_box(
-        "blast_crater_bottom",
-        [0.0, -0.70, 14.9],
-        [6.8, 0.30, 3.4],
-        color="#140c0a",
-        emissive="#7c2d12",
-        emissive_intensity=0.32,
-        roughness=0.95,
-        solid=True,
-    )
-    # Glowing magma/ember fissures in the bottom of the sunken blast crater
+    # Glowing magma/ember fissures in the bottom of the sunken blast crater (hfield basin)
     for idx, (cx, cz, cl, yaw) in enumerate(
         [(-1.4, 14.4, 2.1, 0.25), (1.3, 15.2, 2.3, -0.32), (0.1, 14.9, 2.6, 0.08)]
     ):
         b.add_box(
             f"crater_fissure_{idx}",
-            [cx, -0.54, cz],
+            [cx, ry(cx, cz) + 0.015, cz],
             [cl, 0.02, 0.16],
             rot=[0.0, yaw, 0.0],
             color="#fb923c",
@@ -336,35 +366,18 @@ def build_ruined_city_level() -> dict[str, Any]:
             solid=False,
         )
 
-    # Faded broken yellow highway centerlines along the main boulevard
+    # Faded broken yellow highway centerlines following the crowned tarmac
     for dash_i in range(-3, 11):
         dz = dash_i * 1.45
-        if 6.6 <= dz <= 9.0 or 13.0 <= dz <= 16.8:
+        if 6.6 <= dz <= 9.0 or 12.6 <= dz <= 17.2:
             continue
         b.add_box(
             f"road_dash_{dash_i + 4}",
-            [0.0, 0.002, dz],
-            [0.12, 0.004, 0.72],
+            [0.0, ry(0.0, dz) + 0.003, dz],
+            [0.12, 0.005, 0.72],
             color="#ca8a04",
             roughness=0.85,
             solid=False,
-        )
-
-    # Perimeter Rubble Containment Berms around the 27m x 29m rescue zone
-    for side, px, pz, pw, pd in (
-        ("north", 0.0, 21.4, 27.0, 0.55),
-        ("south", 0.0, -7.4, 27.0, 0.55),
-        ("west", -13.4, 7.0, 0.55, 29.0),
-        ("east", 13.4, 7.0, 0.55, 29.0),
-    ):
-        b.add_box(
-            f"sector_perimeter_wall_{side}",
-            [px, 0.32, pz],
-            [pw, 0.64, pd],
-            color="#272b34",
-            roughness=0.92,
-            flat_shading=True,
-            solid=True,
         )
 
     # =========================================================================
@@ -818,11 +831,41 @@ def build_ruined_city_level() -> dict[str, Any]:
             solid=False,
         )
 
-    return {
+    # Interactive pushable hazard drum blocking the central rescue lane (0.0, 1.55)
+    drum_y0 = ry(0.0, 1.55)
+    dynamic_props = [
+        {
+            "id": "dyn_ruins_barrel",
+            "shape": "cylinder",
+            "pos": [0.0, round(drum_y0 + 0.165, 4), 1.55],
+            "size": [0.115, 0.32],
+            "mass": 0.088,
+            "friction": [0.5, 0.004, 0.001],
+            "damping": 0.018,
+            "color": "#dc2626",
+            "emissive": "#991b1b",
+            "emissiveIntensity": 0.22,
+            "metalness": 0.45,
+            "roughness": 0.45,
+            "children": [
+                {
+                    "id": "ruins_barrel_stripe",
+                    "shape": "cylinder",
+                    "pos": [0.0, 0.0, 0.0],
+                    "args": [0.118, 0.118, 0.065, 14],
+                    "color": "#facc15",
+                    "emissive": "#eab308",
+                    "emissiveIntensity": 0.35,
+                }
+            ],
+        }
+    ]
+
+    payload = {
         "schemaVersion": 2,
         "id": "ruined_city",
         "name": "Burning Ruined City (Rescue Zone)",
-        "subtitle": "USAR disaster proving ground · collapsed overpass ramp, rubble maze, fire plumes, I-beam bridge & helipad",
+        "subtitle": "Buckled-asphalt USAR sector · collapsed overpass, rubble maze, pushable hazard drum, I-beam bridge & helipad",
         "worldOriginThree": [0.0, 0.0, 0.0],
         "skyboxDir": "",
         "skyPalette": "burning-ruins",
@@ -830,9 +873,13 @@ def build_ruined_city_level() -> dict[str, Any]:
         "fogHex": "#281512",
         "fogDensity": 0.0054,
         "useDefaultFloorPlane": False,
+        "terrainStyle": "ruined-asphalt",
         "robotSpawnMj": [0.0, 0.0, 0.066],
         "primitives": b.primitives,
+        "dynamicProps": dynamic_props,
         "glbInstances": [],
         "colliders": b.colliders,
+        "hfield": hfield_spec,
         "lights": b.lights,
     }
+    return payload, hfield_bytes

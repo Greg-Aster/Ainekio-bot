@@ -15,10 +15,12 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
 	type ArenaHeightfield,
+	type DynamicPropPose,
+	type DynamicPropSpec,
 	type LevelDefinition,
+	type LevelInteractiveState,
 	type LevelSkyPalette,
 	type LevelTerrainStyle,
-	type ScenePrimitiveSpec,
 	mujocoPositionToThree,
 	versionedAssetUrl,
 } from "../sim/contracts";
@@ -247,6 +249,70 @@ function buildTerrainGrainTexture(
 			ctx.beginPath();
 			ctx.arc(x, y, r, 0, Math.PI * 2);
 			ctx.fill();
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		tex.repeat.set(20, 20);
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	if (style === "lab-proving-ground") {
+		ctx.fillStyle = "#cfd6e0";
+		ctx.fillRect(0, 0, size, size);
+		// Subtle 32px technical floor tile seams + anti-slip aggregate grain
+		ctx.strokeStyle = "rgba(30, 41, 59, 0.22)";
+		ctx.lineWidth = 1;
+		for (let p = 0; p < size; p += 32) {
+			ctx.beginPath();
+			ctx.moveTo(p, 0);
+			ctx.lineTo(p, size);
+			ctx.moveTo(0, p);
+			ctx.lineTo(size, p);
+			ctx.stroke();
+		}
+		for (let i = 0; i < 900; i += 1) {
+			const x = rand() * size;
+			const y = rand() * size;
+			ctx.fillStyle =
+				i % 2 === 0 ? "rgba(71, 85, 105, 0.16)" : "rgba(241, 245, 249, 0.16)";
+			ctx.fillRect(x, y, 1.5, 1.5);
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		tex.repeat.set(24, 24);
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	if (style === "ruined-asphalt") {
+		ctx.fillStyle = "#b8bcc4";
+		ctx.fillRect(0, 0, size, size);
+		// Cracked tarmac fissures & aggregate rubble grit
+		for (let i = 0; i < 42; i += 1) {
+			let cx = rand() * size;
+			let cy = rand() * size;
+			ctx.strokeStyle = `rgba(15, 23, 42, ${0.28 + rand() * 0.28})`;
+			ctx.lineWidth = 1 + rand() * 1.4;
+			ctx.beginPath();
+			ctx.moveTo(cx, cy);
+			for (let s = 0; s < 5; s += 1) {
+				cx += (rand() - 0.5) * 28;
+				cy += (rand() - 0.5) * 28;
+				ctx.lineTo(cx, cy);
+			}
+			ctx.stroke();
+		}
+		for (let i = 0; i < 1100; i += 1) {
+			const x = rand() * size;
+			const y = rand() * size;
+			ctx.fillStyle =
+				i % 3 === 0 ? "rgba(251, 146, 60, 0.14)" : "rgba(30, 41, 59, 0.24)";
+			ctx.fillRect(x, y, 2, 2);
 		}
 		const tex = new THREE.CanvasTexture(canvas);
 		tex.colorSpace = THREE.SRGBColorSpace;
@@ -998,6 +1064,77 @@ function buildLabGraphicTexture(
 		return tex;
 	}
 
+	if (
+		primId.startsWith("lab_destroy_sign") ||
+		primId.startsWith("lab_limbo_sign") ||
+		primId.startsWith("lab_ballast_sign")
+	) {
+		const w = 384;
+		const h = 224;
+		const canvas = document.createElement("canvas");
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) {
+			return undefined;
+		}
+		const isDestroy = primId.startsWith("lab_destroy_sign");
+		const isLimbo = primId.startsWith("lab_limbo_sign");
+		const accent = isDestroy ? "#ef4444" : isLimbo ? "#38bdf8" : "#f59e0b";
+		ctx.fillStyle = "#090d16";
+		ctx.fillRect(0, 0, w, h);
+		ctx.fillStyle = accent;
+		ctx.fillRect(0, 0, w, 34);
+		ctx.fillRect(0, h - 26, w, 26);
+		ctx.strokeStyle = accent;
+		ctx.lineWidth = 4;
+		ctx.strokeRect(10, 44, w - 20, h - 78);
+
+		ctx.fillStyle = "#090d16";
+		ctx.font = "bold 17px monospace";
+		ctx.textAlign = "center";
+		ctx.fillText(
+			isDestroy
+				? "⚠ DOOMSDAY OVERRIDE PEDAL ⚠"
+				: isLimbo
+					? "CHASSIS CLEARANCE GAUGE"
+					: "TORQUE & TRACTION TEST",
+			w / 2,
+			23,
+		);
+
+		ctx.fillStyle = "#f8fafc";
+		ctx.font = "bold 25px sans-serif";
+		ctx.fillText(
+			isDestroy
+				? "DESTROY ALL HUMANS"
+				: isLimbo
+					? "125 mm LIMBO BAR"
+					: "1.65 kg HEAVY PUSH",
+			w / 2,
+			106,
+		);
+		ctx.fillStyle = accent;
+		ctx.font = "bold 15px monospace";
+		ctx.fillText(
+			isDestroy
+				? "DO NOT STEP ON RED PLUNGER"
+				: isLimbo
+					? "V1 / V2 FIT · V3 WILL BONK!"
+					: "BUILT FOR V3 · V1/V2 SPIN PAWS",
+			w / 2,
+			150,
+		);
+		ctx.fillStyle = "#090d16";
+		ctx.font = "bold 13px monospace";
+		ctx.fillText("AINEKIO PROVING LAB · INTERACTIVE", w / 2, h - 8);
+
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.needsUpdate = true;
+		return tex;
+	}
+
 	return undefined;
 }
 
@@ -1109,6 +1246,40 @@ async function buildHeightfieldTerrainMesh(
 				) {
 					tmp.lerp(cGravel, 0.58);
 				}
+			} else if (style === "lab-proving-ground") {
+				const cLabSlate = new THREE.Color("#1a2638");
+				const cLabTile = new THREE.Color("#233248");
+				const cOutdoorTurf = new THREE.Color("#2f593f");
+				const cOutdoorSoil = new THREE.Color("#6b533b");
+				const cOutdoorBerm = new THREE.Color("#4d6952");
+				const inOutdoorPit = tx < -3.9 && tz > 7.4;
+				const inEastSwale = tx > 4.2 && tz > 5.0 && tz < 7.6;
+				if (inOutdoorPit) {
+					if (ty < -0.02) {
+						tmp.copy(cOutdoorSoil).lerp(cOutdoorTurf, 0.35);
+					} else if (ty > 0.08) {
+						tmp.copy(cOutdoorTurf).lerp(cOutdoorBerm, Math.min(1, ty / 0.24));
+					} else {
+						tmp.copy(cOutdoorTurf).lerp(cOutdoorSoil, patch * 0.42);
+					}
+				} else if (inEastSwale) {
+					tmp.copy(cLabTile).lerp(cOutdoorSoil, Math.min(1, Math.abs(ty) * 10));
+				} else {
+					tmp.copy(cLabSlate).lerp(cLabTile, patch * 0.65);
+				}
+			} else if (style === "ruined-asphalt") {
+				const cCrater = new THREE.Color("#140d10");
+				const cScorch = new THREE.Color("#2a1917");
+				const cTarmac = new THREE.Color("#1f2430");
+				const cDust = new THREE.Color("#3b3738");
+				const cRubbleBerm = new THREE.Color("#4b4340");
+				if (ty < -0.14) {
+					tmp.copy(cCrater).lerp(cScorch, Math.max(0, (ty + 0.6) / 0.46));
+				} else if (ty > 0.14) {
+					tmp.copy(cDust).lerp(cRubbleBerm, Math.min(1, (ty - 0.14) / 0.8));
+				} else {
+					tmp.copy(cTarmac).lerp(cDust, patch * 0.48 + Math.abs(ty) * 1.8);
+				}
 			} else {
 				const dCenter = Math.hypot(tx, tz - posMjX);
 				if (ty < -0.04) {
@@ -1197,9 +1368,10 @@ function disposeObject3D(root: THREE.Object3D): void {
 	});
 }
 
-function buildPrimitiveGeometry(
-	spec: ScenePrimitiveSpec,
-): THREE.BufferGeometry {
+function buildPrimitiveGeometry(spec: {
+	readonly shape: string;
+	readonly args: readonly number[];
+}): THREE.BufferGeometry {
 	const a = spec.args;
 	switch (spec.shape) {
 		case "cylinder":
@@ -1297,6 +1469,18 @@ export class LevelSceneBuilder {
 		loaded: boolean;
 	}> = [];
 	#lastChunkCheckSec = -1;
+	readonly #dynamicPropNodes = new Map<string, THREE.Object3D>();
+	#destroyPlungerMesh: { mesh: THREE.Mesh; baseY: number } | undefined;
+	#interactivePlantLeaves: Array<{
+		readonly mesh: THREE.Mesh;
+		readonly baseScale: THREE.Vector3;
+	}> = [];
+	#spillPuddleGroup: THREE.Group | undefined;
+	#spillDroplets: THREE.Mesh[] = [];
+	#sparkGroup: THREE.Group | undefined;
+	#sparkArcs: THREE.Mesh[] = [];
+	#shortCircuitActive = false;
+	#waterSpillActive = false;
 
 	constructor(scene: THREE.Scene) {
 		this.#scene = scene;
@@ -1658,9 +1842,77 @@ export class LevelSceneBuilder {
 						seed: this.#spaceDrifters.length * 1.59 + 0.2,
 						mode: "wisp",
 					});
+				} else if (prim.id === "destroy_button_plunger") {
+					this.#destroyPlungerMesh = { mesh, baseY: mesh.position.y };
+				} else if (prim.id.startsWith("plant_leaf_west_b_")) {
+					this.#interactivePlantLeaves.push({
+						mesh,
+						baseScale: mesh.scale.clone(),
+					});
 				}
 			}
 		}
+
+		// 6-DOF MuJoCo <freejoint> dynamic interactive props
+		if (level.dynamicProps && level.dynamicProps.length > 0) {
+			for (const prop of level.dynamicProps) {
+				const propGroup = this.#buildDynamicPropGroup(prop);
+				this.#dynamicPropNodes.set(prop.id, propGroup);
+				group.add(propGroup);
+			}
+		}
+
+		// Reusable visual FX groups for water spill puddles & short-circuit sparks
+		const spillGroup = new THREE.Group();
+		spillGroup.name = "Interactive_WaterSpill";
+		spillGroup.visible = false;
+		const puddleDisc = new THREE.Mesh(
+			new THREE.CylinderGeometry(0.42, 0.46, 0.008, 24),
+			new THREE.MeshStandardMaterial({
+				color: "#38bdf8",
+				emissive: "#0284c7",
+				emissiveIntensity: 0.65,
+				roughness: 0.08,
+				metalness: 0.25,
+				transparent: true,
+				opacity: 0.78,
+			}),
+		);
+		puddleDisc.position.y = 0.006;
+		spillGroup.add(puddleDisc);
+		for (let di = 0; di < 6; di += 1) {
+			const drop = new THREE.Mesh(
+				new THREE.SphereGeometry(0.018, 8, 6),
+				new THREE.MeshStandardMaterial({
+					color: "#7dd3fc",
+					emissive: "#38bdf8",
+					emissiveIntensity: 0.9,
+					roughness: 0.1,
+				}),
+			);
+			const ang = (di / 6) * Math.PI * 2;
+			drop.position.set(Math.cos(ang) * 0.18, 0.08, Math.sin(ang) * 0.18);
+			spillGroup.add(drop);
+			this.#spillDroplets.push(drop);
+		}
+		group.add(spillGroup);
+		this.#spillPuddleGroup = spillGroup;
+
+		const sparkGroup = new THREE.Group();
+		sparkGroup.name = "Interactive_ShortCircuitSparks";
+		sparkGroup.visible = false;
+		for (let si = 0; si < 8; si += 1) {
+			const spark = new THREE.Mesh(
+				new THREE.OctahedronGeometry(0.026, 0),
+				new THREE.MeshBasicMaterial({
+					color: si % 2 === 0 ? "#38bdf8" : "#facc15",
+				}),
+			);
+			sparkGroup.add(spark);
+			this.#sparkArcs.push(spark);
+		}
+		group.add(sparkGroup);
+		this.#sparkGroup = sparkGroup;
 
 		// Lazy on-demand GLB/GLTF instances (URL-deduplicated; nearest-to-spawn batch awaited first,
 		// distant background chunks stream asynchronously without blocking controls)
@@ -1947,6 +2199,173 @@ export class LevelSceneBuilder {
 				item.baseIntensity *
 				(1.0 + Math.sin(timeSec * item.speed) * item.depth);
 		}
+
+		if (this.#waterSpillActive && this.#spillDroplets.length > 0) {
+			for (let i = 0; i < this.#spillDroplets.length; i += 1) {
+				const drop = this.#spillDroplets[i];
+				if (!drop) continue;
+				const phase = (timeSec * 1.9 + i * 0.37) % 1;
+				const ang =
+					(i / this.#spillDroplets.length) * Math.PI * 2 + timeSec * 0.5;
+				const r = 0.08 + phase * 0.3;
+				drop.position.set(
+					Math.cos(ang) * r,
+					0.02 + Math.sin(phase * Math.PI) * 0.16,
+					Math.sin(ang) * r,
+				);
+			}
+		}
+
+		if (this.#shortCircuitActive && this.#sparkArcs.length > 0) {
+			for (let i = 0; i < this.#sparkArcs.length; i += 1) {
+				const arc = this.#sparkArcs[i];
+				if (!arc) continue;
+				const ang = timeSec * 14 + i * 0.785;
+				const rad = 0.09 + 0.06 * Math.sin(timeSec * 23 + i * 1.9);
+				arc.position.set(
+					Math.cos(ang) * rad,
+					0.06 + 0.07 * Math.abs(Math.cos(timeSec * 19 + i)),
+					Math.sin(ang) * rad,
+				);
+				arc.rotation.set(timeSec * 18 + i, timeSec * 12, i);
+			}
+		}
+	}
+
+	#buildDynamicPropGroup(prop: DynamicPropSpec): THREE.Group {
+		const grp = new THREE.Group();
+		grp.name = `DynProp_${prop.id}`;
+		grp.position.set(prop.pos[0], prop.pos[1], prop.pos[2]);
+		const [qx, qy, qz, qw] = prop.quat ?? [0, 0, 0, 1];
+		grp.quaternion.set(qx, qy, qz, qw);
+
+		let geom: THREE.BufferGeometry;
+		if (prop.shape === "sphere") {
+			geom = new THREE.SphereGeometry(prop.size[0] ?? 0.08, 18, 14);
+		} else if (prop.shape === "cylinder") {
+			const r = prop.size[0] ?? 0.08;
+			const h = prop.size[1] ?? 0.18;
+			geom = new THREE.CylinderGeometry(r, r, h, 14);
+		} else {
+			geom = new THREE.BoxGeometry(
+				prop.size[0] ?? 0.16,
+				prop.size[1] ?? 0.16,
+				prop.size[2] ?? 0.16,
+			);
+		}
+		const mat = new THREE.MeshStandardMaterial({
+			color: prop.color,
+			emissive: prop.emissive
+				? new THREE.Color(prop.emissive)
+				: new THREE.Color(0x000000),
+			emissiveIntensity: prop.emissive ? prop.emissiveIntensity ?? 0.25 : 0,
+			metalness: prop.metalness ?? 0.22,
+			roughness: prop.roughness ?? 0.42,
+			flatShading: prop.flatShading === true,
+		});
+		const mainMesh = new THREE.Mesh(geom, mat);
+		mainMesh.castShadow = true;
+		mainMesh.receiveShadow = true;
+		grp.add(mainMesh);
+
+		if (prop.children) {
+			for (const child of prop.children) {
+				const cGeom = buildPrimitiveGeometry(child);
+				const cMat = new THREE.MeshStandardMaterial({
+					color: child.color,
+					emissive: child.emissive
+						? new THREE.Color(child.emissive)
+						: new THREE.Color(0x000000),
+					emissiveIntensity: child.emissive
+						? child.emissiveIntensity ?? 0.28
+						: 0,
+					metalness: child.metalness ?? 0.2,
+					roughness: child.roughness ?? 0.45,
+					flatShading: child.flatShading === true,
+				});
+				const cMesh = new THREE.Mesh(cGeom, cMat);
+				cMesh.position.set(child.pos[0], child.pos[1], child.pos[2]);
+				if (child.quat) {
+					cMesh.quaternion.set(
+						child.quat[0],
+						child.quat[1],
+						child.quat[2],
+						child.quat[3],
+					);
+				}
+				if (child.scale) {
+					cMesh.scale.set(child.scale[0], child.scale[1], child.scale[2]);
+				}
+				cMesh.castShadow = true;
+				cMesh.receiveShadow = true;
+				grp.add(cMesh);
+			}
+		}
+
+		return grp;
+	}
+
+	applyDynamicPropPoses(poses: readonly DynamicPropPose[] | undefined): void {
+		if (!poses || poses.length === 0) {
+			return;
+		}
+		for (const pose of poses) {
+			const node = this.#dynamicPropNodes.get(pose.id);
+			if (!node) {
+				continue;
+			}
+			const [mx, my, mz] = pose.posMj;
+			const [qw, qx, qy, qz] = pose.quatMjWxyz;
+			node.position.set(my, mz, mx);
+			node.quaternion.set(qy, qz, qx, qw);
+		}
+	}
+
+	syncInteractiveVisuals(
+		state: LevelInteractiveState,
+		robotPosThree: THREE.Vector3,
+	): void {
+		if (this.#destroyPlungerMesh) {
+			const { mesh, baseY } = this.#destroyPlungerMesh;
+			mesh.position.y = state.destroyButtonPressed ? baseY - 0.018 : baseY;
+			const mat = mesh.material;
+			if (mat instanceof THREE.MeshStandardMaterial) {
+				mat.emissiveIntensity = state.destroyButtonPressed ? 1.35 : 0.45;
+			}
+		}
+
+		for (const item of this.#interactivePlantLeaves) {
+			const mult = state.plantWatered ? 1.2 : 1.0;
+			item.mesh.scale.set(
+				item.baseScale.x * mult,
+				item.baseScale.y * mult,
+				item.baseScale.z * mult,
+			);
+			const mat = item.mesh.material;
+			if (mat instanceof THREE.MeshStandardMaterial) {
+				mat.emissiveIntensity = state.plantWatered ? 0.55 : 0.15;
+			}
+		}
+
+		this.#waterSpillActive = state.waterSpillActive;
+		if (this.#spillPuddleGroup) {
+			this.#spillPuddleGroup.visible = state.waterSpillActive;
+			if (state.waterSpillPosThree) {
+				this.#spillPuddleGroup.position.set(
+					state.waterSpillPosThree[0],
+					state.waterSpillPosThree[1],
+					state.waterSpillPosThree[2],
+				);
+			}
+		}
+
+		this.#shortCircuitActive = state.shortCircuitActive;
+		if (this.#sparkGroup) {
+			this.#sparkGroup.visible = state.shortCircuitActive;
+			if (state.shortCircuitActive) {
+				this.#sparkGroup.position.copy(robotPosThree);
+			}
+		}
 	}
 
 	#clearCurrent(): void {
@@ -1956,6 +2375,15 @@ export class LevelSceneBuilder {
 		this.#pulsingLights = [];
 		this.#pendingChunks = [];
 		this.#lastChunkCheckSec = -1;
+		this.#dynamicPropNodes.clear();
+		this.#destroyPlungerMesh = undefined;
+		this.#interactivePlantLeaves = [];
+		this.#spillPuddleGroup = undefined;
+		this.#spillDroplets = [];
+		this.#sparkGroup = undefined;
+		this.#sparkArcs = [];
+		this.#shortCircuitActive = false;
+		this.#waterSpillActive = false;
 		if (this.#levelGroup) {
 			this.#scene.remove(this.#levelGroup);
 			disposeObject3D(this.#levelGroup);

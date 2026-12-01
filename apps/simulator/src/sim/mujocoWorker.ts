@@ -11,6 +11,8 @@ import {
 	type ArenaBoxObstacle,
 	type ArenaCollider,
 	type ArenaHeightfield,
+	type DynamicPropPose,
+	type DynamicPropSpec,
 	type LocomotionEngineMode,
 	type NeuralMotionCatalogItem,
 	type RobotModelId,
@@ -238,6 +240,7 @@ let baseXml = "";
 let workerBaseUrl = "";
 const hfieldCache = new Map<string, Uint8Array>();
 let extraWorldGeomCount = 0;
+let activeDynamicProps: readonly DynamicPropSpec[] = [];
 
 // Lazy-loaded Ainekio V1 (8-Servo) & V3 (12-Servo Komatsu) physics & neural runtime state
 let activeRobotModel: RobotModelId = "v2";
@@ -372,11 +375,122 @@ let poseLibrary: NeuralPoseLibrary | undefined;
 const gaitHistory = new NeuralGaitObservationHistory();
 const poseHistory = new NeuralPoseObservationHistory();
 
-// Monotonic standalone sequence allocator (shared across worker neural streams & main-thread protocol-rx)
+// Unified monotonic firmware sequence allocator shared across worker neural streams,
+// local Cockpit commands, and external Body Control protocol-v1 commands.
 let standaloneSeq = 1;
 const standaloneSeqRemap = new Map<number, number>();
+const bcToFwSeq = new Map<number, number>();
+const fwToBcSeq = new Map<number, number>();
+let activeBcWalkFwSeq: number | null = null;
+let sessionStartClockMs = 0;
+const MAX_SEQ_REMAP_ENTRIES = 1024;
 let standaloneEpoch = 1;
 let lastStandalonePingUs = 0n;
+
+function rememberStandaloneSeq(origSeq: number, fwSeq: number): void {
+	standaloneSeqRemap.set(origSeq, fwSeq);
+	while (standaloneSeqRemap.size > MAX_SEQ_REMAP_ENTRIES) {
+		const oldest = standaloneSeqRemap.keys().next().value;
+		if (oldest === undefined) {
+			break;
+		}
+		standaloneSeqRemap.delete(oldest);
+	}
+}
+
+function rememberBodyControlSeq(bcSeq: number, fwSeq: number): void {
+	bcToFwSeq.set(bcSeq, fwSeq);
+	fwToBcSeq.set(fwSeq, bcSeq);
+	while (bcToFwSeq.size > MAX_SEQ_REMAP_ENTRIES) {
+		const oldestBc = bcToFwSeq.keys().next().value;
+		if (oldestBc === undefined) {
+			break;
+		}
+		const oldestFw = bcToFwSeq.get(oldestBc);
+		bcToFwSeq.delete(oldestBc);
+		if (oldestFw !== undefined) {
+			fwToBcSeq.delete(oldestFw);
+		}
+	}
+}
+
+function translateFirmwareTxForBodyControl(
+	rawJson: string,
+	allowUnsequencedNak = false,
+): string | null {
+	try {
+		const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+		if (!parsed || typeof parsed !== "object") {
+			return rawJson;
+		}
+		const t = String(parsed.t ?? "");
+		if (
+			t === "ack" ||
+			t === "nak" ||
+			t === "done" ||
+			t === "cancelled" ||
+			t.endsWith("_status")
+		) {
+			if (typeof parsed.seq === "number") {
+				if (
+					(t === "done" || t === "cancelled" || t === "nak") &&
+					parsed.seq === activeBcWalkFwSeq
+				) {
+					activeBcWalkFwSeq = null;
+				}
+				const bcSeq = fwToBcSeq.get(parsed.seq);
+				if (bcSeq === undefined) {
+					return null;
+				}
+				parsed.seq = bcSeq;
+				return JSON.stringify(parsed);
+			}
+			if (t === "nak") {
+				return allowUnsequencedNak ? rawJson : null;
+			}
+			return null;
+		}
+		if (t === "event") {
+			const name = String(parsed.name ?? "");
+			if (name === "servo_stall" || name === "idle_rest") {
+				const fwSeq = typeof parsed.seq === "number" ? parsed.seq : 0;
+				parsed.seq = fwToBcSeq.get(fwSeq) ?? 0;
+				return JSON.stringify(parsed);
+			}
+			if (name === "imu") {
+				const data = parsed.data as Record<string, unknown> | undefined;
+				const motion = data?.motion as Record<string, unknown> | undefined;
+				if (motion && typeof motion.sequence === "number") {
+					const mapped = fwToBcSeq.get(motion.sequence) ?? 0;
+					if (mapped !== motion.sequence) {
+						motion.sequence = mapped;
+						return JSON.stringify(parsed);
+					}
+				}
+			}
+		}
+		return rawJson;
+	} catch {
+		return rawJson;
+	}
+}
+
+function filterProtocolTxMessages(
+	messages: readonly string[],
+	allowUnsequencedNak = false,
+): string[] {
+	if (!emitProtocolTx) {
+		return [...messages];
+	}
+	const filtered: string[] = [];
+	for (const raw of messages) {
+		const mapped = translateFirmwareTxForBodyControl(raw, allowUnsequencedNak);
+		if (mapped !== null) {
+			filtered.push(mapped);
+		}
+	}
+	return filtered;
+}
 
 // Active 50 Hz neural stream state
 let activeNeuralRole: "idle" | "gait" | "pose" | "native" = "idle";
@@ -517,6 +631,7 @@ function buildLevelXml(
 	colliders: readonly ArenaCollider[],
 	hfield: ArenaHeightfield | undefined,
 	useDefaultFloorPlane: boolean,
+	dynamicProps: readonly DynamicPropSpec[] = [],
 ): string {
 	let xml =
 		activeRobotModel === "v1"
@@ -580,8 +695,49 @@ function buildLevelXml(
 		}
 	}
 
+	const dynBodies: string[] = [];
+	for (let i = 0; i < dynamicProps.length; i += 1) {
+		const prop = dynamicProps[i];
+		if (!prop) {
+			continue;
+		}
+		// Three.js (tx, ty, tz) -> MuJoCo (tz, tx, ty)
+		const [tx, ty, tz] = prop.pos;
+		const [qtx, qty, qtz, qtw] = prop.quat ?? [0, 0, 0, 1];
+		const px = tz;
+		const py = tx;
+		const pz = ty;
+		const qw = qtw;
+		const qx = qtz;
+		const qy = qtx;
+		const qz = qty;
+		const safeId = prop.id.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 24);
+		const mass = Math.max(0.005, prop.mass);
+		const damping = Math.max(0, prop.damping ?? 0.015);
+		const fric = prop.friction ?? [0.65, 0.004, 0.0015];
+		const fricStr = `${fric[0]} ${fric[1]} ${fric[2]}`;
+		let sizeStr = "0.05";
+		if (prop.shape === "sphere") {
+			const r = Math.max(0.01, prop.size[0] ?? 0.08);
+			sizeStr = `${r}`;
+		} else if (prop.shape === "cylinder") {
+			const r = Math.max(0.01, prop.size[0] ?? 0.08);
+			const hh = Math.max(0.008, (prop.size[1] ?? 0.16) * 0.5);
+			sizeStr = `${r} ${hh}`;
+		} else {
+			const sx = Math.max(0.01, (prop.size[0] ?? 0.16) * 0.5);
+			const sy = Math.max(0.01, (prop.size[1] ?? 0.16) * 0.5);
+			const sz = Math.max(0.01, (prop.size[2] ?? 0.16) * 0.5);
+			// Three half-sizes (sx, sy, sz) -> MuJoCo half-sizes (sz, sx, sy)
+			sizeStr = `${sz} ${sx} ${sy}`;
+		}
+		dynBodies.push(
+			`<body name="dyn_${i}_${safeId}" pos="${px} ${py} ${pz}" quat="${qw} ${qx} ${qy} ${qz}"><joint type="free" name="fj_${i}_${safeId}" damping="${damping}" /><geom name="gdyn_${i}_${safeId}" type="${prop.shape}" size="${sizeStr}" mass="${mass}" friction="${fricStr}" condim="3" contype="1" conaffinity="3" /></body>`,
+		);
+	}
+
 	extraWorldGeomCount = geoms.length;
-	if (geoms.length === 0) {
+	if (geoms.length === 0 && dynBodies.length === 0) {
 		return xml;
 	}
 	const marker = "</worldbody>";
@@ -589,7 +745,7 @@ function buildLevelXml(
 	if (idx < 0) {
 		return xml;
 	}
-	return `${xml.slice(0, idx)}${geoms.join("")}${xml.slice(idx)}`;
+	return `${xml.slice(0, idx)}${geoms.join("")}${dynBodies.join("")}${xml.slice(idx)}`;
 }
 
 function simAssetUrl(assetPath: string): string {
@@ -619,11 +775,13 @@ async function loadMujocoModel(
 	colliders: readonly ArenaCollider[] = [],
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
+	dynamicProps: readonly DynamicPropSpec[] = [],
 ): Promise<void> {
 	if (!mujoco || !config) {
 		return;
 	}
 	currentSpawnMj = spawnMj;
+	activeDynamicProps = dynamicProps;
 	try {
 		mujoco.FS.mkdir("/working");
 	} catch {
@@ -642,7 +800,13 @@ async function loadMujocoModel(
 		mjModel.delete();
 		mjModel = undefined;
 	}
-	const xml = buildLevelXml(obstacles, colliders, hfield, useDefaultFloorPlane);
+	const xml = buildLevelXml(
+		obstacles,
+		colliders,
+		hfield,
+		useDefaultFloorPlane,
+		dynamicProps,
+	);
 	const xmlPath = `/working/ainekio-${activeRobotModel}.xml`;
 	mujoco.FS.writeFile(xmlPath, xml);
 	mjModel = mujoco.MjModel.loadFromXML(xmlPath);
@@ -872,6 +1036,7 @@ async function handleSetRobot(
 	colliders: readonly ArenaCollider[] = [],
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
+	dynamicProps: readonly DynamicPropSpec[] = [],
 ): Promise<void> {
 	poseRequestSeq += 1;
 	if (robotModel === "v1") {
@@ -888,6 +1053,7 @@ async function handleSetRobot(
 		colliders,
 		hfield,
 		useDefaultFloorPlane,
+		dynamicProps,
 	);
 	if (robotModel === "v1" && v1GaitPolicy && v1PoseManifest) {
 		const neuralMotions: NeuralMotionCatalogItem[] = v1PoseManifest.motions.map(
@@ -1000,6 +1166,12 @@ function sendStandaloneFirmwareCommand(
 		}
 	}
 	drainMediaActions();
+	if (emitProtocolTx) {
+		const evs = filterProtocolTxMessages(drainFirmwareEvents());
+		if (evs.length > 0) {
+			post({ type: "protocol-tx", messages: evs });
+		}
+	}
 	return { seq, replies };
 }
 
@@ -1056,7 +1228,7 @@ function startOrUpdateNeuralWalk(
 	turn: number,
 	speed: number,
 ): void {
-	if (emitProtocolTx || !fw || !gaitPolicy) {
+	if (!fw || !gaitPolicy) {
 		return;
 	}
 	const fwd = Math.max(-100, Math.min(100, forward));
@@ -1086,7 +1258,13 @@ function startOrUpdateNeuralWalk(
 		return;
 	}
 
+	const hadActiveMotion =
+		activeNeuralRole !== "idle" || activeBcWalkFwSeq !== null;
 	clearNeuralControllers();
+	if (hadActiveMotion) {
+		activeBcWalkFwSeq = null;
+		sendStandaloneFirmwareCommand({ t: "stop" });
+	}
 	gaitTwist = twist;
 	gaitOrientationRef = walkingOrientationReference(currentImuQuatWxyz());
 	const refCd = gaitPolicy.manifest.referenceJointDeg.map((v) =>
@@ -1113,7 +1291,6 @@ function startOrUpdateNeuralWalk(
 
 function stepNeuralGaitTick(nowUs: bigint): void {
 	if (
-		emitProtocolTx ||
 		activeNeuralRole !== "gait" ||
 		gaitWalkSeq === null ||
 		!gaitPolicy ||
@@ -1204,15 +1381,21 @@ function advancePoseFaceSegments(pose: ActivePoseProgram, nowUs: bigint): void {
 }
 
 function startNeuralPoseMotion(motionId: string): void {
-	if (emitProtocolTx || !fw || !posePolicy || !poseManifold || !poseLibrary) {
+	if (!fw || !posePolicy || !poseManifold || !poseLibrary) {
 		return;
 	}
 	const motion = poseLibrary.motions.find((m) => m.id === motionId);
 	if (!motion) {
 		return;
 	}
+	const hadActiveMotion =
+		activeNeuralRole !== "idle" || activeBcWalkFwSeq !== null;
 	clearNeuralControllers();
 	const nowUs = nowDeviceUs();
+	if (hadActiveMotion) {
+		activeBcWalkFwSeq = null;
+		sendStandaloneFirmwareCommand({ t: "stop" }, nowUs);
+	}
 	const curDeg = currentUsableJointAnglesDeg();
 	const proj = poseManifold.projectAnglesDeg(curDeg);
 	const cmdQRad = new Float64Array(12);
@@ -1273,7 +1456,6 @@ function startNeuralPoseMotion(motionId: string): void {
 
 function stepNeuralPoseTick(nowUs: bigint): void {
 	if (
-		emitProtocolTx ||
 		activeNeuralRole !== "pose" ||
 		!activePose ||
 		!posePolicy ||
@@ -1589,6 +1771,65 @@ function resetVirtualBodyToReference(): void {
 	fw._virtual_body_set_full_parity(1);
 }
 
+function resetDynamicPropsInQpos(): void {
+	if (!mjData || activeDynamicProps.length === 0) {
+		return;
+	}
+	const start = mjData.qpos.length - activeDynamicProps.length * 7;
+	if (start < 7) {
+		return;
+	}
+	for (let i = 0; i < activeDynamicProps.length; i += 1) {
+		const prop = activeDynamicProps[i];
+		if (!prop) {
+			continue;
+		}
+		const base = start + i * 7;
+		const [tx, ty, tz] = prop.pos;
+		const [qtx, qty, qtz, qtw] = prop.quat ?? [0, 0, 0, 1];
+		mjData.qpos[base] = tz;
+		mjData.qpos[base + 1] = tx;
+		mjData.qpos[base + 2] = ty;
+		mjData.qpos[base + 3] = qtw;
+		mjData.qpos[base + 4] = qtz;
+		mjData.qpos[base + 5] = qtx;
+		mjData.qpos[base + 6] = qty;
+	}
+}
+
+function readDynamicPropPoses(): readonly DynamicPropPose[] | undefined {
+	if (!mjData || activeDynamicProps.length === 0) {
+		return undefined;
+	}
+	const start = mjData.qpos.length - activeDynamicProps.length * 7;
+	if (start < 7) {
+		return undefined;
+	}
+	const out: DynamicPropPose[] = [];
+	for (let i = 0; i < activeDynamicProps.length; i += 1) {
+		const prop = activeDynamicProps[i];
+		if (!prop) {
+			continue;
+		}
+		const base = start + i * 7;
+		out.push({
+			id: prop.id,
+			posMj: [
+				Math.round((mjData.qpos[base] ?? 0) * 10000) / 10000,
+				Math.round((mjData.qpos[base + 1] ?? 0) * 10000) / 10000,
+				Math.round((mjData.qpos[base + 2] ?? 0) * 10000) / 10000,
+			],
+			quatMjWxyz: [
+				Math.round((mjData.qpos[base + 3] ?? 1) * 10000) / 10000,
+				Math.round((mjData.qpos[base + 4] ?? 0) * 10000) / 10000,
+				Math.round((mjData.qpos[base + 5] ?? 0) * 10000) / 10000,
+				Math.round((mjData.qpos[base + 6] ?? 0) * 10000) / 10000,
+			],
+		});
+	}
+	return out;
+}
+
 function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 	if (!mujoco || !mjModel || !mjData) {
 		return;
@@ -1636,6 +1877,7 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 			mjData.ctrl[j] = refDeg * DEG2RAD;
 			v1TargetDeg[j] = refDeg;
 		}
+		resetDynamicPropsInQpos();
 		mujoco.mj_forward(mjModel, mjData);
 		return;
 	}
@@ -1685,6 +1927,7 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		}
 		v3Sensors.reset(v3QTrueBuf);
 		resetV3DelayQueue(v3QTrueBuf);
+		resetDynamicPropsInQpos();
 		mujoco.mj_forward(mjModel, mjData);
 		return;
 	}
@@ -1719,6 +1962,7 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		lastLogicalDeg[j] = refDeg;
 		lastMeasuredDeg[j] = refDeg;
 	}
+	resetDynamicPropsInQpos();
 	mujoco.mj_forward(mjModel, mjData);
 	// Re-converge the LSM6DS3 IMU attitude estimator to level upright so a prior
 	// knockover/roll on another level never causes balance to flip the robot on spawn.
@@ -1745,11 +1989,17 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 	}
 	nextImuS = mjData.time + simTimeOffsetS;
 	nextFeedbackS = mjData.time + simTimeOffsetS;
-	// In standalone mode, cleanly reset virtual_body.c servo targets & balance state
-	// to match referenceJointDeg so prior Sit/Wave/Lay postures never kick on spawn.
-	if (!emitProtocolTx && fw && activeConnectionId > 0n) {
-		resetVirtualBodyToReference();
-		startFirmwareSession(standaloneEpoch);
+	// Reset virtual_body.c servo targets to standing reference on pose reset.
+	// When linked to Body Control (emitProtocolTx), preserve the live session/media/epoch
+	// and issue stop + stand so any active motion receives a clean cancelled receipt.
+	if (fw && activeConnectionId > 0n) {
+		if (!emitProtocolTx) {
+			resetVirtualBodyToReference();
+			startFirmwareSession(standaloneEpoch);
+		} else {
+			sendStandaloneFirmwareCommand({ t: "stop" });
+			sendStandaloneFirmwareCommand({ t: "intent", name: "stand" });
+		}
 	}
 }
 
@@ -1936,8 +2186,9 @@ function emitExternalProtocolTelemetry(
 			txMessages.push(fw.UTF8ToString(textBufPtr, hbLen));
 		}
 	}
-	if (txMessages.length > 0) {
-		post({ type: "protocol-tx", messages: txMessages });
+	const filteredTx = filterProtocolTxMessages(txMessages);
+	if (filteredTx.length > 0) {
+		post({ type: "protocol-tx", messages: filteredTx });
 	}
 }
 
@@ -1964,6 +2215,16 @@ function drainMediaActions(): void {
 				}
 				if (typeof action.snapshot_res === "string") {
 					cameraSnapshotRes = action.snapshot_res;
+				}
+			} else if (action.kind === "snapshot" && action.origin === "request") {
+				const fwOriginSeq = Number(action.origin_id ?? action.seq ?? 0);
+				const bcSeq = fwToBcSeq.get(fwOriginSeq);
+				if (emitProtocolTx && bcSeq !== undefined) {
+					action.origin_id = bcSeq;
+					action.seq = bcSeq;
+					action.localOnly = false;
+				} else {
+					action.localOnly = true;
 				}
 			}
 			post({ type: "media-action", action });
@@ -2460,6 +2721,7 @@ function stepV1ControlFrame(): void {
 		commandedDeg,
 		measuredDeg,
 		footContacts,
+		dynamicProps: readDynamicPropPoses(),
 		imu: {
 			rollDeg: Math.round(rollDeg * 10) / 10,
 			pitchDeg: Math.round(pitchDeg * 10) / 10,
@@ -2968,6 +3230,7 @@ function stepV3ControlFrame(): void {
 		commandedDeg,
 		measuredDeg,
 		footContacts,
+		dynamicProps: readDynamicPropPoses(),
 		imu: {
 			rollDeg: Math.round(rollDeg * 10) / 10,
 			pitchDeg: Math.round(pitchDeg * 10) / 10,
@@ -3205,13 +3468,12 @@ function stepControlFrame(): void {
 
 	const nowUs = nowDeviceUs();
 
-	// Drive active 50 Hz Standalone Neural Gait or Neural Pose stream into virtual_body.c
-	if (!emitProtocolTx) {
-		if (activeNeuralRole === "gait") {
-			stepNeuralGaitTick(nowUs);
-		} else if (activeNeuralRole === "pose") {
-			stepNeuralPoseTick(nowUs);
-		}
+	// Drive active 50 Hz local Neural Gait or Neural Pose stream into virtual_body.c
+	// (shares unified sequence space cleanly whether standalone or linked to Body Control)
+	if (activeNeuralRole === "gait") {
+		stepNeuralGaitTick(nowUs);
+	} else if (activeNeuralRole === "pose") {
+		stepNeuralPoseTick(nowUs);
 	}
 
 	// Authentic P4 telemetry + 1 Hz status/heartbeat for external Body Control mode
@@ -3251,8 +3513,9 @@ function stepControlFrame(): void {
 				txMessages.push(fw.UTF8ToString(textBufPtr, hbLen));
 			}
 		}
-		if (txMessages.length > 0) {
-			post({ type: "protocol-tx", messages: txMessages });
+		const filteredTx = filterProtocolTxMessages(txMessages);
+		if (filteredTx.length > 0) {
+			post({ type: "protocol-tx", messages: filteredTx });
 		}
 	}
 
@@ -3340,6 +3603,7 @@ function stepControlFrame(): void {
 		commandedDeg,
 		measuredDeg,
 		footContacts,
+		dynamicProps: readDynamicPropPoses(),
 		imu: {
 			rollDeg: Math.round(rollDeg * 10) / 10,
 			pitchDeg: Math.round(pitchDeg * 10) / 10,
@@ -3437,8 +3701,12 @@ function startFirmwareSession(epoch: number, welcomeJson?: string): void {
 	standaloneEpoch = epoch;
 	standaloneSeq = 1;
 	standaloneSeqRemap.clear();
+	bcToFwSeq.clear();
+	fwToBcSeq.clear();
+	activeBcWalkFwSeq = null;
 	activeConnectionId += 1n;
 	const nowUs = nowDeviceUs();
+	sessionStartClockMs = Number(nowUs / 1000n);
 	lastStandalonePingUs = nowUs;
 	fw._virtual_body_open(activeConnectionId, nowUs);
 	const wire =
@@ -3462,7 +3730,13 @@ function startFirmwareSession(epoch: number, welcomeJson?: string): void {
 	if (n > 0) {
 		post({ type: "protocol-tx", messages: [fw.UTF8ToString(textBufPtr, n)] });
 	}
+	// Re-arm virtual_pca at current posture via mode=normal after session handoff
+	// (virtual_body_open closes any prior session and disarms PCA9685 outputs).
+	sendStandaloneFirmwareCommand({ t: "mode", name: "normal" }, nowUs);
 	if (emitProtocolTx) {
+		const nowWall = performance.now();
+		lastStatusMs = nowWall;
+		lastHeartbeatMs = nowWall;
 		const stLen = fw._virtual_body_status(nowUs, textBufPtr, TEXT_BUF_CAP);
 		if (stLen > 0) {
 			post({
@@ -3481,6 +3755,7 @@ async function handleInit(
 	collidersMj: readonly ArenaCollider[] = [],
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
+	dynamicProps: readonly DynamicPropSpec[] = [],
 ): Promise<void> {
 	const prefix = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
 	workerBaseUrl = prefix;
@@ -3611,13 +3886,14 @@ async function handleInit(
 		throw new Error("simulation_new() rejected V2 calibration/feedback table.");
 	}
 
-	// Build MuJoCo model with level obstacles / colliders / heightfield
+	// Build MuJoCo model with level obstacles / colliders / heightfield / dynamic props
 	await loadMujocoModel(
 		obstaclesMj,
 		spawnMj,
 		collidersMj,
 		hfield,
 		useDefaultFloorPlane,
+		dynamicProps,
 	);
 
 	// Reset virtual_body (11-double settings array matching virtual_body.c)
@@ -3713,6 +3989,7 @@ self.addEventListener(
 				msg.collidersMj ?? [],
 				msg.hfield,
 				msg.useDefaultFloorPlane ?? true,
+				msg.dynamicProps ?? [],
 			).catch((error) => {
 				post({
 					type: "error",
@@ -3738,6 +4015,7 @@ self.addEventListener(
 					msg.collidersMj ?? [],
 					msg.hfield,
 					msg.useDefaultFloorPlane ?? true,
+					msg.dynamicProps ?? [],
 				).catch((error) => {
 					post({
 						type: "error",
@@ -3755,6 +4033,7 @@ self.addEventListener(
 					msg.collidersMj ?? [],
 					msg.hfield,
 					msg.useDefaultFloorPlane ?? true,
+					msg.dynamicProps ?? [],
 				).catch((error) => {
 					post({
 						type: "error",
@@ -3772,6 +4051,9 @@ self.addEventListener(
 				if (activeConnectionId > 0n) {
 					fw._virtual_body_connection_lost(activeConnectionId);
 				}
+				// Immediately re-open a local session while Body Control reconnects in
+				// the background so the Cockpit stays drivable without failsafe lockout.
+				startFirmwareSession(1);
 				return;
 			case "request-hello": {
 				const idPtr = writeCString(msg.robotId);
@@ -3822,6 +4104,7 @@ self.addEventListener(
 			}
 			case "protocol-rx": {
 				const nowUs = nowDeviceUs();
+				const fromBodyControl = emitProtocolTx && msg.source !== "standalone";
 				if (activeRobotModel === "v1" || activeRobotModel === "v3") {
 					try {
 						const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
@@ -3831,7 +4114,7 @@ self.addEventListener(
 								const lat = Number(parsed.lateral ?? 0);
 								const trn = Number(parsed.turn ?? 0);
 								const spd = Number(parsed.speed ?? 100);
-								if (emitProtocolTx && engineMode === "neural") {
+								if (engineMode === "neural") {
 									if (activeRobotModel === "v1") {
 										startOrUpdateV1NeuralWalk(fwd, lat, trn, spd);
 									} else {
@@ -3860,7 +4143,7 @@ self.addEventListener(
 										v3ActiveMotionId = undefined;
 									}
 								}
-								if (!emitProtocolTx) {
+								if (!fromBodyControl) {
 									return;
 								}
 							} else if (
@@ -3881,7 +4164,7 @@ self.addEventListener(
 										: String(parsed.name);
 								const poseName =
 									rawPoseName === "wave" ? "wave_fr" : rawPoseName;
-								if (emitProtocolTx && engineMode === "neural") {
+								if (engineMode === "neural") {
 									const req = ++poseRequestSeq;
 									if (activeRobotModel === "v1") {
 										if (v1PosePolicy) {
@@ -3935,7 +4218,7 @@ self.addEventListener(
 										v3ActiveMotionId = poseName;
 									}
 								}
-								if (!emitProtocolTx) {
+								if (!fromBodyControl) {
 									return;
 								}
 							} else if (parsed.t === "stop") {
@@ -3944,10 +4227,10 @@ self.addEventListener(
 								} else {
 									stopV3Motion(Boolean(parsed.detach));
 								}
-								if (!emitProtocolTx) {
+								if (!fromBodyControl) {
 									return;
 								}
-							} else if (!emitProtocolTx && parsed.t === "balance") {
+							} else if (!fromBodyControl && parsed.t === "balance") {
 								return;
 							}
 						}
@@ -3956,18 +4239,91 @@ self.addEventListener(
 					}
 				}
 				let wireToSend = msg.wire;
-				// In standalone mode (emitProtocolTx === false), maintain monotonic seq
-				// across worker neural commands + main-thread commands and stamp fresh
-				// device-clock deadline_ms so ainekio_admission_accept passes authentically.
-				if (!emitProtocolTx) {
-					try {
-						const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
-						if (parsed && typeof parsed === "object") {
-							if (typeof parsed.seq === "number") {
-								const origSeq = parsed.seq;
+				// Unify monotonic firmware sequence space across worker neural streams,
+				// local Cockpit commands, and external Body Control protocol-v1 commands.
+				try {
+					const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
+					if (parsed && typeof parsed === "object") {
+						if (typeof parsed.seq === "number") {
+							const origSeq = parsed.seq;
+							const isNewBodyMotion =
+								parsed.t === "motion_plan" ||
+								(parsed.t === "intent" &&
+									parsed.name !== "face" &&
+									parsed.name !== "say" &&
+									parsed.update === undefined);
+							if (fromBodyControl) {
+								if (isNewBodyMotion && activeNeuralRole !== "idle") {
+									clearNeuralControllers();
+									sendStandaloneFirmwareCommand({ t: "stop" }, nowUs);
+								}
 								const mappedSeq = nextStandaloneSeq();
-								standaloneSeqRemap.set(origSeq, mappedSeq);
+								rememberBodyControlSeq(origSeq, mappedSeq);
 								parsed.seq = mappedSeq;
+								if (
+									parsed.t !== "stop" &&
+									typeof parsed.deadline_ms === "number" &&
+									parsed.deadline_ms >= sessionStartClockMs
+								) {
+									// Bridge main-thread WebGL rendering relay latency between the
+									// browser WebSocket and this dedicated 50 Hz physics worker.
+									const minDeadlineMs = Number(nowUs / 1000n) + 500;
+									if (parsed.deadline_ms < minDeadlineMs) {
+										parsed.deadline_ms = minDeadlineMs;
+									}
+								}
+								if (typeof parsed.update === "number") {
+									parsed.update = bcToFwSeq.get(parsed.update) ?? parsed.update;
+								}
+								if (typeof parsed.walk === "number") {
+									parsed.walk = bcToFwSeq.get(parsed.walk) ?? parsed.walk;
+								}
+								if (
+									parsed.t === "stop" ||
+									parsed.t === "motion_plan" ||
+									parsed.t === "servo" ||
+									parsed.t === "mode" ||
+									parsed.t === "state" ||
+									(parsed.t === "calibration" && parsed.op !== "get") ||
+									(parsed.t === "intent" &&
+										parsed.name !== "face" &&
+										parsed.name !== "say")
+								) {
+									poseRequestSeq += 1;
+									clearNeuralControllers();
+									if (
+										parsed.t === "intent" &&
+										parsed.name === "walk" &&
+										parsed.update === undefined
+									) {
+										activeBcWalkFwSeq = mappedSeq;
+									} else if (
+										parsed.t !== "intent" ||
+										parsed.update === undefined
+									) {
+										activeBcWalkFwSeq = null;
+									}
+									if (
+										parsed.t === "intent" &&
+										parsed.name === "walk" &&
+										parsed.source !== "host"
+									) {
+										activeNeuralRole = "native";
+									}
+								}
+							} else {
+								if (
+									isNewBodyMotion &&
+									(activeNeuralRole !== "idle" || activeBcWalkFwSeq !== null)
+								) {
+									activeBcWalkFwSeq = null;
+									clearNeuralControllers();
+									sendStandaloneFirmwareCommand({ t: "stop" }, nowUs);
+								}
+								const mappedSeq = nextStandaloneSeq();
+								rememberStandaloneSeq(origSeq, mappedSeq);
+								parsed.seq = mappedSeq;
+								parsed.epoch = standaloneEpoch;
 								if (typeof parsed.update === "number") {
 									const mappedUpd = standaloneSeqRemap.get(parsed.update);
 									if (mappedUpd !== undefined) {
@@ -3977,24 +4333,24 @@ self.addEventListener(
 								if (parsed.t !== "stop" && parsed.deadline_ms === undefined) {
 									parsed.deadline_ms = Number(nowUs / 1000n) + 5000;
 								}
-								// If main thread sends native walk/emote/stand/stop, yield neural controller
 								if (
 									parsed.t === "stop" ||
 									(parsed.t === "intent" &&
 										parsed.name !== "face" &&
 										parsed.name !== "say")
 								) {
+									poseRequestSeq += 1;
 									clearNeuralControllers();
 									if (parsed.t === "intent" && parsed.name === "walk") {
 										activeNeuralRole = "native";
 									}
 								}
-								wireToSend = JSON.stringify(parsed);
 							}
+							wireToSend = JSON.stringify(parsed);
 						}
-					} catch {
-						// leave untouched
 					}
+				} catch {
+					// leave untouched for virtual_body_receive malformed frame handling
 				}
 				const wirePtr = writeCString(wireToSend);
 				const n = fw._virtual_body_receive(
@@ -4024,8 +4380,17 @@ self.addEventListener(
 						out.push(raw);
 					}
 				}
-				if (out.length > 0) {
-					post({ type: "protocol-tx", messages: out });
+				const txOut = emitProtocolTx
+					? filterProtocolTxMessages(out, fromBodyControl)
+					: out;
+				if (txOut.length > 0) {
+					post({ type: "protocol-tx", messages: txOut });
+				}
+				if (emitProtocolTx) {
+					const evs = filterProtocolTxMessages(drainFirmwareEvents());
+					if (evs.length > 0) {
+						post({ type: "protocol-tx", messages: evs });
+					}
 				}
 				drainMediaActions();
 				return;
@@ -4188,7 +4553,7 @@ self.addEventListener(
 					stopV1Motion(false);
 				} else if (activeRobotModel === "v3") {
 					stopV3Motion(false);
-				} else if (!emitProtocolTx && activeNeuralRole !== "idle") {
+				} else if (activeNeuralRole !== "idle") {
 					clearNeuralControllers();
 					sendStandaloneFirmwareCommand({ t: "stop" });
 				}
@@ -4209,7 +4574,7 @@ self.addEventListener(
 						msg.turn,
 						msg.speed,
 					);
-				} else if (!emitProtocolTx) {
+				} else {
 					startOrUpdateNeuralWalk(
 						msg.forward,
 						msg.lateral,
@@ -4248,7 +4613,7 @@ self.addEventListener(
 							}
 						});
 					}
-				} else if (!emitProtocolTx) {
+				} else {
 					if (posePolicy) {
 						startNeuralPoseMotion(msg.motionId);
 					} else {
@@ -4256,8 +4621,7 @@ self.addEventListener(
 							if (
 								loaded &&
 								req === poseRequestSeq &&
-								activeRobotModel === "v2" &&
-								!emitProtocolTx
+								activeRobotModel === "v2"
 							) {
 								startNeuralPoseMotion(msg.motionId);
 							}
@@ -4266,13 +4630,14 @@ self.addEventListener(
 				}
 				return;
 			}
-			case "neural-stop":
+			case "neural-stop": {
 				poseRequestSeq += 1;
 				if (activeRobotModel === "v1") {
 					stopV1Motion(Boolean(msg.detach));
 				} else if (activeRobotModel === "v3") {
 					stopV3Motion(Boolean(msg.detach));
-				} else if (!emitProtocolTx) {
+				} else {
+					activeBcWalkFwSeq = null;
 					clearNeuralControllers();
 					const stopPayload: Record<string, unknown> = { t: "stop" };
 					if (msg.detach) {
@@ -4281,6 +4646,7 @@ self.addEventListener(
 					sendStandaloneFirmwareCommand(stopPayload);
 				}
 				return;
+			}
 			case "record-stop": {
 				if (!recordingActive) {
 					return;

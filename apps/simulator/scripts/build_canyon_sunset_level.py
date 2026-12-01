@@ -46,50 +46,61 @@ def _smooth_box_mask(x: float, z: float, x0: float, x1: float, z0: float, z1: fl
 
 def canyon_terrain_height(x: float, z: float) -> float:
     """
-    Continuous, walkable red-rock mesa & chasm height function y = h(x, z) in Three.js meters.
-    Strictly 0.000 m across spawn (0, 0) and the Hero Rim Overlook promontory.
+    Continuous, walkable red-rock mesa & winding chasm height function y = h(x, z).
+    Level at spawn (0, 0) while giving the rest of the mesa organic slickrock domes,
+    cambered trails, and a winding scalloped canyon cliff edge (never a square box).
     """
-    # Base mesa surface vs Northern Chasm & Grand Canyon drop-off
-    main_mesa = _smooth_box_mask(x, z, -14.5, 14.5, -9.2, 6.8, 1.35)
-    # West & East wings extend further north (z up to +12.2 m) flanking the central chasm
-    west_wing = _smooth_box_mask(x, z, -14.2, -4.6, 5.5, 12.2, 1.25)
-    east_wing = _smooth_box_mask(x, z, 4.6, 14.2, 5.5, 12.2, 1.25)
-    # North Twin-Spire Island across the central chasm (x in [-2.8, +2.8], z in [11.6, 15.6])
-    north_island = _smooth_box_mask(x, z, -2.6, 2.6, 11.7, 15.5, 1.05)
+    # Organic scalloped rim perturbation so canyon cliffs curve naturally instead of a square
+    rim_warp = 1.55 * math.sin(x * 0.48 + 0.4) + 0.85 * math.cos(x * 1.08 - 0.7)
+    side_warp = 1.45 * math.sin(z * 0.44 - 0.3) + 0.75 * math.cos(z * 0.95 + 0.5)
+
+    main_mesa = _smooth_box_mask(
+        x, z, -14.2 + side_warp * 0.6, 14.2 + side_warp * 0.6, -9.2, 6.5 + rim_warp * 0.55, 1.45
+    )
+    west_wing = _smooth_box_mask(x, z, -14.4 + side_warp * 0.5, -4.5, 5.2, 12.4 + rim_warp * 0.4, 1.35)
+    east_wing = _smooth_box_mask(x, z, 4.5, 14.4 + side_warp * 0.5, 5.2, 12.4 - rim_warp * 0.4, 1.35)
+    north_island = _smooth_box_mask(
+        x + 0.35 * math.sin(z * 0.7), z, -2.6, 2.6, 11.7, 15.5, 1.15
+    )
 
     land_support = max(main_mesa, west_wing, east_wing, north_island)
 
     # Chasm & abyss depth (-6.8 m deep gorge!)
-    chasm_depth = -6.8 + 0.55 * math.sin(x * 0.45) * math.cos(z * 0.38)
+    chasm_depth = -6.8 + 0.65 * math.sin(x * 0.45) * math.cos(z * 0.38)
     h = chasm_depth * (1.0 - land_support)
 
     if land_support > 0.02:
-        # Keep Spawn & Hero Rim Overlook corridor (x in [-2.2, +2.2], z in [-1.8, +6.6]) dead flat
-        flat_hero = 1.0 - _smooth_box_mask(x, z, -2.1, 2.1, -1.6, 6.5, 1.15)
-        # Keep East Switchback pads & SE Solar Outpost pad level
+        # Keep tight spawn circle (r <= 1.05 m) and Rim Overlook tip level for crisp boot & bridge toe
+        d_spawn = math.hypot(x, z)
+        spawn_blend = min(1.0, max(0.0, (d_spawn - 0.95) / 1.35))
+        overlook_keep = 1.0 - _smooth_box_mask(x, z, -1.3, 1.3, 4.6, 6.8, 0.75)
+        # Keep structural bridge/switchback landings level while letting trails roll naturally
         flat_pads = (
-            (1.0 - _smooth_box_mask(x, z, 4.2, 11.8, 0.5, 11.2, 1.1))
-            * (1.0 - _smooth_box_mask(x, z, 2.5, 9.8, -7.2, -1.2, 1.0))
-            * (1.0 - _smooth_box_mask(x, z, -2.4, 2.4, 11.8, 15.3, 0.8))
+            (1.0 - _smooth_box_mask(x, z, 5.0, 11.4, 1.0, 10.8, 0.95))
+            * (1.0 - _smooth_box_mask(x, z, -2.2, 2.2, 11.9, 15.2, 0.75))
         )
         undulation = (
-            0.065 * math.sin(x * 0.42 + 0.5) * math.cos(z * 0.36 - 0.3)
-            + 0.038 * math.cos(x * 0.88 - z * 0.74)
+            0.115 * math.sin(x * 0.46 + 0.5) * math.cos(z * 0.39 - 0.3)
+            + 0.058 * math.cos(x * 0.92 - z * 0.78)
+            + 0.032 * math.sin(x * 1.65 + z * 1.35)
         )
-        mesa_surface = undulation * flat_hero * flat_pads
+        mesa_surface = undulation * spawn_blend * overlook_keep * flat_pads
 
-        # SW Dry Arroyo Wash hollow at (-6.0, -4.4): gentle -0.24 m sandy wash
-        d_arroyo = math.hypot((x + 6.0) / 2.9, (z + 4.4) / 2.1)
-        mesa_surface -= 0.24 * math.exp(-(d_arroyo ** 2))
+        # SW Dry Arroyo Wash hollow at (-6.0, -4.4): -0.28 m sandy wash
+        d_arroyo = math.hypot((x + 6.0) / 3.1, (z + 4.4) / 2.3)
+        mesa_surface -= 0.28 * math.exp(-(d_arroyo ** 2))
 
-        # Gentle West Slickrock Knoll at (-8.2, 10.2) (+0.28 m)
-        d_west_knoll = math.hypot((x + 8.2) / 2.4, (z - 10.2) / 2.1)
-        mesa_surface += 0.28 * math.exp(-(d_west_knoll ** 2))
+        # West Slickrock Dome at (-8.2, 10.2) (+0.34 m) & Central-West Camber Ridge
+        d_west_knoll = math.hypot((x + 8.2) / 2.5, (z - 10.2) / 2.2)
+        mesa_surface += 0.34 * math.exp(-(d_west_knoll ** 2))
+        d_mid_dome = math.hypot((x + 3.6) / 1.9, (z - 2.4) / 2.1)
+        mesa_surface += 0.14 * math.exp(-(d_mid_dome ** 2))
 
-        # Southern back-rim desert bluff (z < -8.2 m) rising to frame the mesa behind spawn
-        if z < -8.0:
-            t_back = min(1.8, (-8.0 - z) / 2.6)
-            mesa_surface += (t_back ** 2) * (1.15 + 0.35 * math.sin(x * 0.5))
+        # Curved amphitheater desert bluffs on South/SW/SE perimeter
+        if z < -7.4:
+            t_back = min(1.9, (-7.4 - z + 0.8 * math.cos(x * 0.35)) / 2.6)
+            if t_back > 0.0:
+                mesa_surface += (t_back ** 2) * (1.25 + 0.42 * math.sin(x * 0.5))
 
         h += mesa_surface * land_support
 
@@ -934,11 +945,30 @@ def build_canyon_sunset_level() -> tuple[dict[str, Any], bytes]:
             roughness=0.6,
         )
 
+    # Interactive balanced rim sandstone boulder (pushable into the -6.8m canyon abyss!)
+    rim_by = canyon_terrain_height(0.62, 5.55) - canyon_terrain_height(0.0, 0.0)
+    dynamic_props = [
+        {
+            "id": "dyn_canyon_boulder",
+            "shape": "sphere",
+            "pos": [0.62, round(rim_by + 0.135, 4), 5.55],
+            "size": [0.13],
+            "mass": 0.095,
+            "friction": [0.52, 0.003, 0.001],
+            "damping": 0.012,
+            "color": "#d9783e",
+            "emissive": "#4a1d10",
+            "emissiveIntensity": 0.18,
+            "roughness": 0.88,
+            "flatShading": True,
+        }
+    ]
+
     payload: dict[str, Any] = {
         "schemaVersion": 2,
         "id": "canyon_sunset",
         "name": "Sunset Canyon (Surreal Mesa)",
-        "subtitle": "Colossal sunset canyon · slickrock mesa, switchbacks, sky-arch bridge, slot canyon & surreal monoliths",
+        "subtitle": "Colossal sunset canyon · undulating slickrock mesa, switchbacks, sky-arch, pushable rim boulder & monoliths",
         "worldOriginThree": [0.0, 0.0, 0.0],
         "skyboxDir": "",
         "skyPalette": "canyon-sunset",
@@ -949,6 +979,7 @@ def build_canyon_sunset_level() -> tuple[dict[str, Any], bytes]:
         "terrainStyle": "canyon-mesa",
         "robotSpawnMj": [0.0, 0.0, 0.066],
         "primitives": b.primitives,
+        "dynamicProps": dynamic_props,
         "glbInstances": [],
         "colliders": b.colliders,
         "hfield": hfield_spec,

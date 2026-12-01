@@ -45,6 +45,7 @@ import {
 	normalizeBodyControlUrl,
 	parseSimulatorLaunchParams,
 } from "./contracts";
+import { LevelInteractionTracker } from "./levelInteractions";
 import { getSimulatorLevel, loadSimulatorLevel } from "./levels";
 
 const DEFAULT_BODY_CONTROL_URL = "ws://127.0.0.1:8790/robot";
@@ -204,10 +205,12 @@ export class AinekioSimulatorController {
 	readonly #viewport: SimulatorViewport;
 	readonly #audio = new BrowserRobotAudioAdapter();
 	readonly #worldAudio: WorldAudioEngine;
+	readonly #interactions = new LevelInteractionTracker();
 	readonly #multiplayer: BrowserMultiplayerClient;
 	readonly #unsubscribeMultiplayer: () => void;
 	readonly #callbacks: SimulatorControllerCallbacks;
 	#worker?: Worker;
+	#hazardResetTimer: number | undefined;
 	#multiplayerSnapshot: MultiplayerSnapshot;
 	#lastMpPoseBroadcastMs = 0;
 	#mpPoseTick = 0;
@@ -339,6 +342,7 @@ export class AinekioSimulatorController {
 
 		this.#viewport = new SimulatorViewport(viewportContainer);
 		this.#worldAudio = new WorldAudioEngine(() => this.#emitSnapshot());
+		this.#interactions.setContext(this.#levelId, this.#robotModel);
 		this.#multiplayer = createBrowserMultiplayerClient();
 		this.#multiplayerSnapshot = this.#multiplayer.snapshot();
 		this.#unsubscribeMultiplayer = this.#multiplayer.subscribe((mpSnap) => {
@@ -429,6 +433,7 @@ export class AinekioSimulatorController {
 			baseUrl,
 			obstaclesMj: initialLevel.obstaclesMj,
 			collidersMj: initialLevel.collidersMj,
+			dynamicProps: initialLevel.dynamicProps,
 			hfield: initialLevel.hfield,
 			useDefaultFloorPlane: initialLevel.useDefaultFloorPlane,
 			spawnMj: this.#robotSpawnForLevel(initialLevel.robotSpawnMj),
@@ -457,7 +462,7 @@ export class AinekioSimulatorController {
 		// Camera frame cadence is driven by the unthrottled 50 Hz firmware Web Worker
 		// (matching ESP32-P4 controller.c even when this browser tab is backgrounded).
 		this.#standalonePingTimer = window.setInterval(() => {
-			if (this.#ready && this.#controlMode === "standalone") {
+			if (this.#ready && !this.#bcConnected) {
 				this.#sendStandaloneWire({ t: "ping" });
 			}
 		}, 1000);
@@ -499,6 +504,12 @@ export class AinekioSimulatorController {
 		}
 		const targetModel = desc.id;
 		this.#robotModel = targetModel;
+		if (this.#hazardResetTimer !== undefined) {
+			window.clearTimeout(this.#hazardResetTimer);
+			this.#hazardResetTimer = undefined;
+		}
+		this.#interactions.setContext(this.#levelId, this.#robotModel);
+		this.#interactions.resetRunState();
 		if (this.#controlMode === "body-control") {
 			this.#bcRehandshakeOnRobotReady = true;
 		}
@@ -517,6 +528,7 @@ export class AinekioSimulatorController {
 			robotModel: targetModel,
 			obstaclesMj: level.obstaclesMj,
 			collidersMj: level.collidersMj,
+			dynamicProps: level.dynamicProps,
 			hfield: level.hfield,
 			useDefaultFloorPlane: level.useDefaultFloorPlane,
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
@@ -540,6 +552,11 @@ export class AinekioSimulatorController {
 	async setLevel(levelId: SimulatorLevelId): Promise<void> {
 		const summary = getSimulatorLevel(levelId);
 		this.#levelId = summary.id;
+		if (this.#hazardResetTimer !== undefined) {
+			window.clearTimeout(this.#hazardResetTimer);
+			this.#hazardResetTimer = undefined;
+		}
+		this.#interactions.setContext(this.#levelId, this.#robotModel);
 		this.#clearActiveWalk();
 		this.#worldAudio.playSfx("portal-activate");
 		this.#worldAudio.setLevelAudio(summary.audio);
@@ -552,11 +569,12 @@ export class AinekioSimulatorController {
 			return;
 		}
 
-		// Load MuJoCo physics colliders/heightfield immediately while Three.js streams visuals
+		// Load MuJoCo physics colliders/heightfield/props immediately while Three.js streams visuals
 		this.#postWorker({
 			type: "set-level",
 			obstaclesMj: level.obstaclesMj,
 			collidersMj: level.collidersMj,
+			dynamicProps: level.dynamicProps,
 			hfield: level.hfield,
 			useDefaultFloorPlane: level.useDefaultFloorPlane,
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
@@ -591,7 +609,7 @@ export class AinekioSimulatorController {
 		this.#worldAudio.playSfx("portal-activate");
 		await this.#multiplayer.hostRoom(roomName);
 		if (this.#multiplayerSnapshot.status === "connected") {
-			this.#worldAudio.playSfx("open");
+			this.#worldAudio.playSystemSfx("link-up");
 			this.#lastCommandLog = `Hosting room "${this.#multiplayerSnapshot.roomName ?? roomName}"`;
 			this.#publishMultiplayerPose(true);
 			this.#emitSnapshot();
@@ -608,7 +626,7 @@ export class AinekioSimulatorController {
 		this.#worldAudio.playSfx("portal-activate");
 		await this.#multiplayer.joinRoom(roomName);
 		if (this.#multiplayerSnapshot.status === "connected") {
-			this.#worldAudio.playSfx("open");
+			this.#worldAudio.playSystemSfx("link-up");
 			this.#lastCommandLog = `Joined room "${this.#multiplayerSnapshot.roomName ?? roomName}"`;
 			this.#publishMultiplayerPose(true);
 			this.#emitSnapshot();
@@ -616,7 +634,7 @@ export class AinekioSimulatorController {
 	}
 
 	leaveMultiplayerRoom(): void {
-		this.#worldAudio.playSfx("back");
+		this.#worldAudio.playSystemSfx("link-down");
 		this.#multiplayer.disconnect();
 		this.#viewport.syncRemotePeers([], this.#levelId);
 		this.#lastCommandLog = "Left multiplayer room";
@@ -642,6 +660,11 @@ export class AinekioSimulatorController {
 		});
 		if (this.#commsMessages.length > 80) {
 			this.#commsMessages.splice(0, this.#commsMessages.length - 80);
+		}
+		if (entry.role === "self") {
+			this.#worldAudio.playSystemSfx("message-out");
+		} else {
+			this.#worldAudio.playSystemSfx("message-in");
 		}
 		return id;
 	}
@@ -753,6 +776,10 @@ export class AinekioSimulatorController {
 		this.#worldAudio.setMusicVolume(volume);
 	}
 
+	setAmbienceVolume(volume: number): void {
+		this.#worldAudio.setAmbienceVolume(volume);
+	}
+
 	setSfxVolume(volume: number): void {
 		this.#worldAudio.setSfxVolume(volume);
 	}
@@ -780,10 +807,10 @@ export class AinekioSimulatorController {
 		this.#emitSnapshot();
 	}
 
-	// ---- Standalone Cockpit protocol-v1 commands ----
+	// ---- Local Cockpit locomotion, pose & face commands (active in both Standalone and Body Control modes) ----
 
 	sendClipOrPosture(name: string): void {
-		if (!this.#ready || this.#controlMode !== "standalone") {
+		if (!this.#ready) {
 			return;
 		}
 		this.#clearActiveWalk();
@@ -831,7 +858,7 @@ export class AinekioSimulatorController {
 		readonly speed: number; // 10..200 (clamped to 100 for crab)
 		readonly gait: WalkGaitMode;
 	}): void {
-		if (!this.#ready || this.#controlMode !== "standalone") {
+		if (!this.#ready) {
 			return;
 		}
 		const fwd = Math.max(-100, Math.min(100, Math.round(options.forward)));
@@ -921,18 +948,22 @@ export class AinekioSimulatorController {
 	}
 
 	sendStop(detach = false): void {
-		if (!this.#ready || this.#controlMode !== "standalone") {
+		if (!this.#ready) {
 			return;
 		}
 		this.#clearActiveWalk();
-		this.#worldAudio.playSfx("back");
+		if (detach) {
+			this.#worldAudio.playSystemSfx("estop");
+		} else {
+			this.#worldAudio.playSfx("back");
+		}
 		this.#postWorker({ type: "neural-stop", detach });
 		this.#lastCommandLog = detach ? "EMERGENCY DETACH" : "Stop motion";
 		this.#emitSnapshot();
 	}
 
 	sendFaceExpression(expr: string, timeoutMs = 6000): void {
-		if (!this.#ready || this.#controlMode !== "standalone") {
+		if (!this.#ready) {
 			return;
 		}
 		this.#worldAudio.playSfx("soft");
@@ -952,7 +983,7 @@ export class AinekioSimulatorController {
 	}
 
 	setBalanceEnabled(enabled: boolean): void {
-		if (!this.#ready || this.#controlMode !== "standalone") {
+		if (!this.#ready) {
 			return;
 		}
 		this.#worldAudio.playSfx("soft");
@@ -971,17 +1002,14 @@ export class AinekioSimulatorController {
 		if (!this.#ready) {
 			return;
 		}
-		this.#worldAudio.playSfx("portal-reveal");
+		this.#worldAudio.playSystemSfx("snap");
 		const res = this.#state?.camera.snapshotRes ?? "960P";
-		if (this.#controlMode === "standalone") {
-			this.#sendStandaloneWire({ t: "snap", seq: this.#nextSeq() });
-		} else {
-			await this.#captureAndPublishCameraFrame(
-				res === "AUTO" ? "960P" : res,
-				"stream",
-				0,
-			);
-		}
+		await this.#captureAndPublishCameraFrame(
+			res === "AUTO" ? "960P" : res,
+			"stream",
+			0,
+			true,
+		);
 		this.#lastCommandLog = `OV5647 snapshot (${res})`;
 		this.#emitSnapshot();
 	}
@@ -1026,13 +1054,31 @@ export class AinekioSimulatorController {
 
 	resetPose(): void {
 		const level = getSimulatorLevel(this.#levelId);
+		if (this.#hazardResetTimer !== undefined) {
+			window.clearTimeout(this.#hazardResetTimer);
+			this.#hazardResetTimer = undefined;
+		}
+		this.#interactions.resetRunState();
+		this.#viewport.syncInteractiveVisuals(this.#interactions.snapshot());
 		this.#clearActiveWalk();
 		this.#worldAudio.playSfx("portal-awaken");
 		this.#postWorker({
 			type: "reset-pose",
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
 		});
-		this.#lastCommandLog = "Reset robot pose";
+		this.#lastCommandLog = "Reset robot & level props";
+		this.#emitSnapshot();
+	}
+
+	dismissInteractionBanner(): void {
+		this.#interactions.dismissBanner();
+		this.#emitSnapshot();
+	}
+
+	clearSavedAchievements(): void {
+		this.#interactions.clearSavedAchievements();
+		this.#viewport.syncInteractiveVisuals(this.#interactions.snapshot());
+		this.#lastCommandLog = "Cleared saved achievement badges";
 		this.#emitSnapshot();
 	}
 
@@ -1055,6 +1101,7 @@ export class AinekioSimulatorController {
 			return;
 		}
 		this.#audio.stopMicrophone();
+		this.#worldAudio.playSystemSfx("mic-off");
 		this.#postWorker({ type: "mic-gate", open: false });
 		this.#lastCommandLog = "Utterance sent to Ainekio OS (microphone closed)";
 		this.#emitSnapshot();
@@ -1091,6 +1138,7 @@ export class AinekioSimulatorController {
 					gateOpened = true;
 					this.#postWorker({ type: "mic-gate", open: true });
 				}
+				this.#worldAudio.playSystemSfx("mic-on");
 				this.#lastCommandLog = "Listening (16 kHz mic live) — tap Done to send";
 			} else {
 				this.#lastError =
@@ -1346,6 +1394,7 @@ export class AinekioSimulatorController {
 		if (restoreStandalone) {
 			clearBodyControlSessionToken();
 			this.#bcError = undefined;
+			this.#worldAudio.playSystemSfx("link-down");
 			this.#restoreStandaloneSession();
 			this.#lastCommandLog = "Returned to Standalone Cockpit mode";
 			this.#emitSnapshot();
@@ -1386,6 +1435,7 @@ export class AinekioSimulatorController {
 			this.#bcReconnectAttempts = 0;
 			this.#bcError = undefined;
 			this.#bcGeneration += 1;
+			this.#worldAudio.playSystemSfx("link-up");
 			this.#lastCommandLog = `Connected to Body Control (epoch ${epoch})`;
 			this.#postWorker({
 				type: "session-reset",
@@ -1442,6 +1492,7 @@ export class AinekioSimulatorController {
 			type: "protocol-rx",
 			wire,
 			epoch: this.#bcEpoch ?? 1,
+			source: "body-control",
 		});
 	}
 
@@ -1511,6 +1562,7 @@ export class AinekioSimulatorController {
 							robotModel: this.#robotModel,
 							obstaclesMj: level.obstaclesMj,
 							collidersMj: level.collidersMj,
+							dynamicProps: level.dynamicProps,
 							hfield: level.hfield,
 							useDefaultFloorPlane: level.useDefaultFloorPlane,
 							spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
@@ -1553,24 +1605,72 @@ export class AinekioSimulatorController {
 				break;
 			}
 			case "state": {
+				const prevJoints = this.#state?.jointsDeg;
 				this.#state = msg.state;
 				this.#viewport.applyRobotPose({
 					rootPosMj: msg.state.rootPosMj,
 					rootQuatMjWxyz: msg.state.rootQuatMjWxyz,
 					jointsDeg: msg.state.jointsDeg,
 				});
+				this.#viewport.applyDynamicPropPoses(msg.state.dynamicProps);
+				const prevUnlocked = this.#interactions.snapshot().unlockedCount;
+				const interactionDirty = this.#interactions.step(
+					msg.state,
+					Date.now(),
+					{
+						onPlaySfx: (sfx) => this.#worldAudio.playSfx(sfx),
+						onShortCircuitHazard: (reason) => {
+							this.#worldAudio.playSystemSfx("short-circuit");
+							this.sendStop(true);
+							this.#postWorker({
+								type: "wrench",
+								forceMj: [0, 0, 1.35],
+								torqueMj: [0.06, -0.05, 0.08],
+								durationMs: 140,
+							});
+							this.#lastCommandLog = reason;
+							if (this.#hazardResetTimer !== undefined) {
+								window.clearTimeout(this.#hazardResetTimer);
+							}
+							this.#hazardResetTimer = window.setTimeout(() => {
+								this.#hazardResetTimer = undefined;
+								if (!this.#disposed) {
+									this.resetPose();
+								}
+							}, 1850);
+						},
+					},
+				);
+				const nextInteractions = this.#interactions.snapshot();
+				if (nextInteractions.unlockedCount > prevUnlocked) {
+					this.#worldAudio.playSystemSfx("achievement");
+				}
+				this.#viewport.syncInteractiveVisuals(nextInteractions);
+				let hasJointMotion = false;
+				if (prevJoints && prevJoints.length === msg.state.jointsDeg.length) {
+					for (let j = 0; j < msg.state.jointsDeg.length; j += 1) {
+						if (
+							Math.abs((msg.state.jointsDeg[j] ?? 0) - (prevJoints[j] ?? 0)) >
+							1.2
+						) {
+							hasJointMotion = true;
+							break;
+						}
+					}
+				}
 				const isMoving =
-					msg.state.neural.activeRole === "gait" ||
-					msg.state.neural.activeRole === "native" ||
-					this.#activeWalkSeq !== null;
+					msg.state.neural.activeRole !== "idle" ||
+					this.#activeWalkSeq !== null ||
+					hasJointMotion;
 				this.#worldAudio.updateRobotTelemetry(
 					msg.state.rootPosMj,
 					msg.state.footContacts,
 					isMoving,
+					this.#robotModel,
 				);
 				this.#publishMultiplayerPose(false);
 				const now = performance.now();
-				if (now - this.#lastStateUiEmitMs >= 50) {
+				if (interactionDirty || now - this.#lastStateUiEmitMs >= 50) {
 					this.#lastStateUiEmitMs = now;
 					this.#emitSnapshot();
 				}
@@ -1644,6 +1744,15 @@ export class AinekioSimulatorController {
 		const kind = String(action.kind ?? "");
 		if (kind === "snapshot") {
 			const res = String(action.res ?? "960P");
+			if (action.localOnly === true) {
+				void this.#captureAndPublishCameraFrame(
+					res === "AUTO" ? "960P" : res,
+					"stream",
+					0,
+					true,
+				);
+				return;
+			}
 			const origin = action.origin === "audio" ? "audio" : "request";
 			const originId = Number(action.origin_id ?? action.seq ?? 0);
 			void this.#captureAndPublishCameraFrame(
@@ -1656,7 +1765,7 @@ export class AinekioSimulatorController {
 				return;
 			}
 			const res =
-				this.#controlMode === "body-control"
+				this.#controlMode === "body-control" && this.#bcConnected
 					? String(action.res ?? this.#state?.camera.res ?? "VGA")
 					: "QVGA";
 			void this.#captureAndPublishCameraFrame(res, "stream", 0);
@@ -1676,6 +1785,7 @@ export class AinekioSimulatorController {
 		resName: string,
 		origin: "stream" | "request" | "audio",
 		originId: number,
+		localOnly = false,
 	): Promise<void> {
 		if (this.#cameraCaptureBusy || this.#disposed) {
 			return;
@@ -1695,6 +1805,7 @@ export class AinekioSimulatorController {
 			this.#emitSnapshot();
 
 			if (
+				!localOnly &&
 				this.#controlMode === "body-control" &&
 				this.#bcConnected &&
 				this.#bcWs &&
@@ -1743,6 +1854,7 @@ export class AinekioSimulatorController {
 			type: "protocol-rx",
 			wire: JSON.stringify(payload),
 			epoch: STANDALONE_EPOCH,
+			source: "standalone",
 		});
 	}
 
@@ -1791,6 +1903,7 @@ export class AinekioSimulatorController {
 			micSupported: this.#audio.micSupported,
 			audio: this.#worldAudio.getState(),
 			multiplayer: this.#multiplayerSnapshot,
+			interactions: this.#interactions.snapshot(),
 			commsMessages: [...this.#commsMessages],
 			lastCommandLog: this.#lastCommandLog,
 			availableClips: this.#availableClips,
@@ -1803,6 +1916,10 @@ export class AinekioSimulatorController {
 			return;
 		}
 		this.#disposed = true;
+		if (this.#hazardResetTimer !== undefined) {
+			window.clearTimeout(this.#hazardResetTimer);
+			this.#hazardResetTimer = undefined;
+		}
 		if (this.#onVisibilityChange && typeof document !== "undefined") {
 			document.removeEventListener(
 				"visibilitychange",

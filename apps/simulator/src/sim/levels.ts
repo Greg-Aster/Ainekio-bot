@@ -28,15 +28,17 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 		sunIntensity: 1.72,
 		sunPos: [8, 14, 6],
 		floorColor: "#253244",
-		floorSize: 24,
-		showGrid: true,
-		useDefaultFloorPlane: true,
+		floorSize: 0,
+		showGrid: false,
+		useDefaultFloorPlane: false,
+		terrainStyle: "lab-proving-ground",
 		obstaclesMj: [],
 		audio: {
 			label: "Portal Deck",
 			track: "/audio/ambient/portal-deck.mp3",
 			volume: 0.32,
 			surfaceAcoustic: "metal",
+			ambientProfile: "lab-hum",
 		},
 		robotSpawnMj: [0, 0, 0.066],
 		defaultCameraPos: [0.58, 0.36, -0.82],
@@ -67,6 +69,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/portal-deck.mp3",
 			volume: 0.34,
 			surfaceAcoustic: "stone",
+			ambientProfile: "coastal-breeze",
 		},
 		robotSpawnMj: [0, 0, 0.066],
 		defaultCameraPos: [0.54, 0.22, 0.68],
@@ -97,6 +100,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/shadow-waltz.mp3",
 			volume: 0.36,
 			surfaceAcoustic: "meadow",
+			ambientProfile: "forest-breeze",
 			regions: [
 				{
 					id: "yggdrasil-mimir",
@@ -156,6 +160,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/dark-shadows-of-delight.mp3",
 			volume: 0.34,
 			surfaceAcoustic: "metal",
+			ambientProfile: "hull-drone",
 		},
 		robotSpawnMj: [0, 0, 0.066],
 		defaultCameraPos: [0.58, 0.42, -1.12],
@@ -187,6 +192,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/wicked-shadows-whisper.mp3",
 			volume: 0.34,
 			surfaceAcoustic: "meadow",
+			ambientProfile: "meadow-wind",
 		},
 		robotSpawnMj: [0, 0, 0.066],
 		defaultCameraPos: [0.88, 0.38, -1.28],
@@ -217,6 +223,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/whistling-dreams.mp3",
 			volume: 0.34,
 			surfaceAcoustic: "stone",
+			ambientProfile: "astral-room",
 		},
 		robotSpawnMj: [0, 0, 0.066],
 		defaultCameraPos: [0.92, 0.44, -1.35],
@@ -249,6 +256,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/whistling-dreams.mp3",
 			volume: 0.34,
 			surfaceAcoustic: "stone",
+			ambientProfile: "canyon-wind",
 			regions: [
 				{
 					id: "canyon-eagle-butte",
@@ -294,12 +302,14 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 		floorSize: 0,
 		showGrid: false,
 		useDefaultFloorPlane: false,
+		terrainStyle: "ruined-asphalt",
 		obstaclesMj: [],
 		audio: {
 			label: "Dark Shadows of Delight",
 			track: "/audio/ambient/dark-shadows-of-delight.mp3",
 			volume: 0.35,
-			surfaceAcoustic: "metal",
+			surfaceAcoustic: "rubble",
+			ambientProfile: "ruins-fire",
 			regions: [
 				{
 					id: "ruins-triage",
@@ -352,6 +362,7 @@ export const SIMULATOR_LEVELS: readonly LevelDefinition[] = [
 			track: "/audio/ambient/wicked-shadows-whisper.mp3",
 			volume: 0.35,
 			surfaceAcoustic: "stone",
+			ambientProfile: "moor-wind",
 			regions: [
 				{
 					id: "graveyard-mausoleum",
@@ -424,6 +435,7 @@ export async function loadSimulatorLevel(
 		terrainStyle: bundle.terrainStyle ?? base.terrainStyle,
 		robotSpawnMj: bundle.robotSpawnMj,
 		primitives: bundle.primitives,
+		dynamicProps: bundle.dynamicProps,
 		glbInstances: bundle.glbInstances,
 		collidersMj: bundle.colliders,
 		hfield: bundle.hfield,

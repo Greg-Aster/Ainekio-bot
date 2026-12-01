@@ -825,6 +825,29 @@ def verify_level_spawn_in_mujoco(level_payload: dict[str, Any], hfield_bytes: by
                     f'<geom name="c_{idx}" type="cylinder" pos="{px} {py} {pz}" quat="{qw} {qx} {qy} {qz}" size="{rad} {hh}"/>'
                 )
 
+        dyn_xml = []
+        dyn_props = level_payload.get("dynamicProps") or []
+        for idx, prop in enumerate(dyn_props):
+            tx, ty, tz = prop["pos"]
+            qtx, qty, qtz, qtw = prop.get("quat") or [0.0, 0.0, 0.0, 1.0]
+            px, py, pz = tz, tx, ty
+            qw, qx, qy, qz = qtw, qtz, qtx, qty
+            shape = prop["shape"]
+            mass = max(0.005, float(prop.get("mass", 0.08)))
+            sz = prop["size"]
+            if shape == "sphere":
+                size_str = f"{float(sz[0])}"
+            elif shape == "cylinder":
+                size_str = f"{float(sz[0])} {float(sz[1]) * 0.5}"
+            else:
+                size_str = f"{float(sz[2]) * 0.5} {float(sz[0]) * 0.5} {float(sz[1]) * 0.5}"
+            dyn_xml.append(
+                f'<body name="dyn_{idx}" pos="{px} {py} {pz}" quat="{qw} {qx} {qy} {qz}">'
+                f'<joint type="free" damping="{float(prop.get("damping", 0.02))}"/>'
+                f'<geom type="{shape}" size="{size_str}" mass="{mass}"/>'
+                f"</body>"
+            )
+
         xml = f"""
         <mujoco>
           <option timestep="0.002" gravity="0 0 -9.81"/>
@@ -836,6 +859,7 @@ def verify_level_spawn_in_mujoco(level_payload: dict[str, Any], hfield_bytes: by
               <freejoint/>
               <geom type="sphere" size="0.02" mass="0.5"/>
             </body>
+            {"".join(dyn_xml)}
           </worldbody>
         </mujoco>
         """
@@ -844,10 +868,20 @@ def verify_level_spawn_in_mujoco(level_payload: dict[str, Any], hfield_bytes: by
         for _ in range(400):
             mujoco.mj_step(m, d)
         z_surface = float(d.qpos[2]) - 0.02
+        # Verify every dynamic prop settled cleanly without falling off its shelf/floor
+        for idx, prop in enumerate(dyn_props):
+            qbase = 7 + idx * 7
+            settled_z = float(d.qpos[qbase + 2])
+            init_z = float(prop["pos"][1])
+            if abs(settled_z - init_z) > 0.04:
+                raise RuntimeError(
+                    f"Dynamic prop {prop['id']} in {level_payload['id']} unstable at rest: "
+                    f"init_y={init_z:.4f}m -> settled_y={settled_z:.4f}m!"
+                )
         print(
             f"  [MuJoCo Drop Check] {level_payload['id']:12s}: surface_z={z_surface:+.4f}m "
             f"(ncon={d.ncon}, colliders={len(level_payload.get('colliders') or [])}, "
-            f"prims={len(level_payload.get('primitives') or [])}, glbs={len(level_payload.get('glbInstances') or [])})"
+            f"dynProps={len(dyn_props)}, prims={len(level_payload.get('primitives') or [])})"
         )
         if abs(z_surface) > 0.06:
             raise RuntimeError(
@@ -860,12 +894,13 @@ def main() -> int:
     OUT_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     prefab_catalog = json.loads(PREFAB_CATALOG_PATH.read_text())
 
-    # 0. Robotics Lab (Flagship default proving ground & autonomous vision obstacle course)
-    lab_payload = build_robotics_lab_level()
+    # 0. Robotics Lab (Flagship default proving ground & interactive obstacle course)
+    lab_payload, lab_hf_bytes = build_robotics_lab_level()
+    (OUT_LEVELS_DIR / "v2-lab.hfield.bin").write_bytes(lab_hf_bytes)
     (OUT_LEVELS_DIR / "v2-lab.level.json").write_text(
         json.dumps(lab_payload, separators=(",", ":")) + "\n", encoding="utf-8"
     )
-    verify_level_spawn_in_mujoco(lab_payload)
+    verify_level_spawn_in_mujoco(lab_payload, lab_hf_bytes)
 
     # 1. Observatory (real chunked terrain + 112x112 MuJoCo hfield)
     obs_payload, obs_hf_bytes = export_observatory()
@@ -913,11 +948,12 @@ def main() -> int:
     verify_level_spawn_in_mujoco(canyon_payload, canyon_hf_bytes)
 
     # 7. Burning Ruined City — USAR Disaster Proving Ground, Collapsed Overpass & Helipad
-    ruins_payload = build_ruined_city_level()
+    ruins_payload, ruins_hf_bytes = build_ruined_city_level()
+    (OUT_LEVELS_DIR / "ruined-city.hfield.bin").write_bytes(ruins_hf_bytes)
     (OUT_LEVELS_DIR / "ruined-city.level.json").write_text(
         json.dumps(ruins_payload, separators=(",", ":")) + "\n", encoding="utf-8"
     )
-    verify_level_spawn_in_mujoco(ruins_payload)
+    verify_level_spawn_in_mujoco(ruins_payload, ruins_hf_bytes)
 
     # 8. Humanity's Graveyard — Post-Human Cemetery, 16 Epitaphs, Mausoleum Hill & Crypt Bridge
     grave_payload, grave_hf_bytes = build_graveyard_level()
