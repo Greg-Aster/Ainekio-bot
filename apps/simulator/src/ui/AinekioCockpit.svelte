@@ -5535,7 +5535,7 @@ const bodyControlStatusText = $derived(
 		color: #fde68a;
 	}
 	.menu-gamepad-card {
-		margin-top: 4px;
+		margin-top: 5px;
 		padding: 7px 9px;
 		border-radius: 8px;
 		background: rgba(15, 23, 42, 0.65);
