@@ -2224,6 +2224,28 @@ function emitExternalProtocolTelemetry(
 	drainMediaActions();
 
 	const txMessages = drainFirmwareEvents();
+	if (activeBcWalkFwSeq !== null && activeRobotModel !== "v2") {
+		for (const msg of txMessages) {
+			try {
+				const ev = JSON.parse(msg) as Record<string, unknown>;
+				if (
+					(ev.t === "done" || ev.t === "cancelled" || ev.t === "nak") &&
+					ev.seq === activeBcWalkFwSeq
+				) {
+					activeBcWalkFwSeq = null;
+					if (activeRobotModel === "v1") {
+						stopV1Motion(false);
+					} else if (activeRobotModel === "v3") {
+						stopV3Motion(false);
+					} else {
+						openRobotInstances.get(activeRobotModel)?.stopMotion(false);
+					}
+				}
+			} catch {
+				// ignore malformed event json
+			}
+		}
+	}
 	const telemLen = fw._virtual_body_telemetry(nowUs, textBufPtr, TEXT_BUF_CAP);
 	if (telemLen > 0) {
 		txMessages.push(fw.UTF8ToString(textBufPtr, telemLen));
@@ -2400,25 +2422,119 @@ function hashRgba(bytes: Uint8Array): number {
 	return h >>> 0;
 }
 
+function resolveProtocolWalkCommand(parsed: Record<string, unknown>): {
+	readonly finish: boolean;
+	readonly forward: number;
+	readonly lateral: number;
+	readonly turn: number;
+	readonly speed: number;
+	readonly twist?: readonly [number, number, number];
+} {
+	if (
+		(typeof parsed.speed === "number" && parsed.speed <= 0) ||
+		(typeof parsed.stride === "number" && parsed.stride <= 0)
+	) {
+		return { finish: true, forward: 0, lateral: 0, turn: 0, speed: 0 };
+	}
+	if (
+		Array.isArray(parsed.twist) &&
+		parsed.twist.length >= 3 &&
+		Number.isFinite(Number(parsed.twist[0])) &&
+		Number.isFinite(Number(parsed.twist[1])) &&
+		Number.isFinite(Number(parsed.twist[2]))
+	) {
+		const vx = Number(parsed.twist[0]);
+		const vy = Number(parsed.twist[1]);
+		const wz = Number(parsed.twist[2]);
+		if (Math.hypot(vx, vy) + Math.abs(wz) < 1e-4) {
+			return { finish: true, forward: 0, lateral: 0, turn: 0, speed: 0 };
+		}
+		return {
+			finish: false,
+			forward: 0,
+			lateral: 0,
+			turn: 0,
+			speed: 100,
+			twist: [vx, vy, wz],
+		};
+	}
+	const hasSteering =
+		parsed.forward !== undefined ||
+		parsed.lateral !== undefined ||
+		parsed.turn !== undefined;
+	let forward = 0;
+	let lateral = 0;
+	let turn = 0;
+	if (hasSteering) {
+		forward = Number(parsed.forward ?? 0);
+		lateral = Number(parsed.lateral ?? 0);
+		turn = Number(parsed.turn ?? 0);
+	} else {
+		switch (parsed.dir) {
+			case "back":
+				forward = -100;
+				break;
+			case "turn_l":
+				turn = 100;
+				break;
+			case "turn_r":
+				turn = -100;
+				break;
+			case "side_l":
+				lateral = 100;
+				break;
+			case "side_r":
+				lateral = -100;
+				break;
+			default:
+				forward = 100;
+				break;
+		}
+	}
+	const baseSpeed =
+		typeof parsed.speed === "number"
+			? parsed.speed
+			: typeof parsed.stride === "number"
+				? parsed.stride
+				: 100;
+	const gaitGain =
+		parsed.gait === "crawl" ? 0.55 : parsed.gait === "run" ? 1.25 : 1.0;
+	if (forward === 0 && lateral === 0 && turn === 0) {
+		return { finish: true, forward: 0, lateral: 0, turn: 0, speed: 0 };
+	}
+	return {
+		finish: false,
+		forward,
+		lateral,
+		turn,
+		speed: baseSpeed * gaitGain,
+	};
+}
+
 function startOrUpdateV1NeuralWalk(
 	forward: number,
 	lateral: number,
 	turn: number,
 	speed: number,
+	explicitTwist?: readonly [number, number, number],
 ): void {
 	if (!v1GaitPolicy) {
 		return;
 	}
-	const fwd = Math.max(-100, Math.min(100, forward));
-	const lat = Math.max(-100, Math.min(100, lateral));
-	const trn = Math.max(-100, Math.min(100, turn));
-	const spd = Math.max(10, Math.min(200, speed)) / 100;
-	const prof = v1GaitPolicy.manifest.defaultProfile;
-	v1Twist = [
-		spd * (fwd / 100) * prof.forwardMS,
-		spd * (lat / 100) * prof.lateralMS,
-		spd * (trn / 100) * prof.yawRadS,
-	];
+	if (explicitTwist) {
+		v1Twist = [explicitTwist[0], explicitTwist[1], explicitTwist[2]];
+	} else {
+		const fwd = Math.max(-100, Math.min(100, forward));
+		const lat = Math.max(-100, Math.min(100, lateral));
+		const trn = Math.max(-100, Math.min(100, turn));
+		const spd = Math.max(10, Math.min(200, speed)) / 100;
+		const prof = v1GaitPolicy.manifest.defaultProfile;
+		v1Twist = [
+			spd * (fwd / 100) * prof.forwardMS,
+			spd * (lat / 100) * prof.lateralMS,
+			spd * (trn / 100) * prof.yawRadS,
+		];
+	}
 	v1Armed = true;
 	v1ActiveMotionId = undefined;
 	if (v1ActiveRole !== "gait") {
@@ -4372,14 +4488,19 @@ self.addEventListener(
 							const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
 							if (parsed && typeof parsed === "object") {
 								if (parsed.t === "intent" && parsed.name === "walk") {
-									openInst.startOrUpdateWalk(
-										Number(parsed.forward ?? 0),
-										Number(parsed.lateral ?? 0),
-										Number(parsed.turn ?? 0),
-										Number(parsed.speed ?? 100),
-										mjData.time,
-										Number(parsed.vertical ?? 0),
-									);
+									const walkCmd = resolveProtocolWalkCommand(parsed);
+									if (walkCmd.finish) {
+										openInst.stopMotion(false);
+									} else {
+										openInst.startOrUpdateWalk(
+											walkCmd.forward,
+											walkCmd.lateral,
+											walkCmd.turn,
+											walkCmd.speed,
+											mjData.time,
+											Number(parsed.vertical ?? 0),
+										);
+									}
 									if (!fromBodyControl) return;
 								} else if (
 									parsed.t === "intent" &&
@@ -4409,23 +4530,40 @@ self.addEventListener(
 						const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
 						if (parsed && typeof parsed === "object") {
 							if (parsed.t === "intent" && parsed.name === "walk") {
-								const fwd = Number(parsed.forward ?? 0);
-								const lat = Number(parsed.lateral ?? 0);
-								const trn = Number(parsed.turn ?? 0);
-								const spd = Number(parsed.speed ?? 100);
-								if (engineMode === "neural") {
+								const walkCmd = resolveProtocolWalkCommand(parsed);
+								if (walkCmd.finish) {
 									if (activeRobotModel === "v1") {
-										startOrUpdateV1NeuralWalk(fwd, lat, trn, spd);
+										stopV1Motion(false);
 									} else {
-										startOrUpdateV3NeuralWalk(fwd, lat, trn, spd);
+										stopV3Motion(false);
+									}
+								} else if (engineMode === "neural") {
+									if (activeRobotModel === "v1") {
+										startOrUpdateV1NeuralWalk(
+											walkCmd.forward,
+											walkCmd.lateral,
+											walkCmd.turn,
+											walkCmd.speed,
+											walkCmd.twist,
+										);
+									} else {
+										startOrUpdateV3NeuralWalk(
+											walkCmd.forward,
+											walkCmd.lateral,
+											walkCmd.turn,
+											walkCmd.speed,
+										);
 									}
 								} else {
-									const spdScale = Math.max(0.25, Math.min(1.5, spd / 100));
+									const spdScale = Math.max(
+										0.25,
+										Math.min(1.5, walkCmd.speed / 100),
+									);
 									if (activeRobotModel === "v1") {
 										v1NativeWalkCmd = [
-											fwd / 100,
-											lat / 100,
-											trn / 100,
+											walkCmd.forward / 100,
+											walkCmd.lateral / 100,
+											walkCmd.turn / 100,
 											spdScale,
 										];
 										v1Armed = true;
@@ -4433,9 +4571,9 @@ self.addEventListener(
 										v1ActiveMotionId = undefined;
 									} else {
 										v3NativeWalkCmd = [
-											(fwd / 100) * 0.35 * spdScale,
-											(lat / 100) * 0.2 * spdScale,
-											(trn / 100) * 1.5 * spdScale,
+											(walkCmd.forward / 100) * 0.35 * spdScale,
+											(walkCmd.lateral / 100) * 0.2 * spdScale,
+											(walkCmd.turn / 100) * 1.5 * spdScale,
 										];
 										v3Armed = true;
 										v3ActiveRole = "native";

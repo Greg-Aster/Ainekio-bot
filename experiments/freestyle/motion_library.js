@@ -304,7 +304,7 @@
     const query = draft.query || JSON.stringify({request: title});
     const program = Array.isArray(draft.program) && draft.program.length
       ? draft.program
-      : [{name: "pose", arguments: {joints: [...DEFAULT_JOINTS], angles_deg: [0, 0.94, -21.25, 0, 0.94, -21.25, 0, 0.94, -21.25, 0, 0.94, -21.25], reference: "absolute", speed_pct: 50, taper_deg: 0}}];
+      : [{name: "pose", arguments: {joints: [...DEFAULT_JOINTS], angles_deg: [0, -5.46, -62.08, 0, -5.46, -62.08, 0, -5.46, -62.08, 0, -5.46, -62.08], reference: "absolute", speed_pct: 50, taper_deg: 0}}];
     for (const other of field("list").querySelectorAll("details[data-example-id]")) other.open = false;
     field("browser").open = true;
     field("browser").append(editor);

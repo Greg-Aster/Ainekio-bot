@@ -20,8 +20,8 @@ from .contract import JOINTS, LEGS, POSE_FOOT_SCALE_MM
 
 ROOT = Path(__file__).resolve().parents[3]
 GEOMETRY_PATH = ROOT / "Slave/software/models/v2-12servo/geometry.json"
-DEFAULT_ENV_JSON = ROOT / "build/neural-gait/microduck-v17-p4/environment.json"
-STAND_ANGLES_DEG = (0.0, 0.94, -21.25) * 4
+DEFAULT_ENV_JSON = ROOT / "build/neural-gait/microduck-v20-studya-p4/environment.json"
+STAND_ANGLES_DEG = (0.0, -5.46, -62.08) * 4
 
 CAD_LEG_ORDER = ("rear_left", "rear_right", "front_left", "front_right")
 

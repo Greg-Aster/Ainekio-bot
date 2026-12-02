@@ -39,7 +39,8 @@ static bool joint_pulse(const ainekio_p4_feedback_snapshot_t *s,unsigned j,doubl
 /* An endpoint command can arrive on either side of the measured endpoint.
  * Apply the already configured arrival tolerance there too: raw 254 versus
  * a calibrated raw 258 at 500 us is noise around arrival, not missing data.
- * This does not make extrapolated positions usable for balance or jam checks. */
+ * This does not make extrapolated positions usable for balance frames; stall
+ * and thermal protection still observe non-railed signals outside [p0, p2]. */
 static bool arrival_pulse(const ainekio_p4_feedback_snapshot_t *s,unsigned j,
     unsigned target,double *pulse)
 {

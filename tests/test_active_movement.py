@@ -428,6 +428,24 @@ class ActiveMovementTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("forward", json.loads(self.body.sent[-1]))
         self.assertEqual(self.adapter.receipts.action(self.original["id"])["state"], "started")
 
+    async def test_stalled_walk_update_dispatch_settles_explicitly_and_clears_inflight_slot(self) -> None:
+        await self.start(forward=70, turn=20)
+        with patch("gateway.environment_adapter.server.WALK_UPDATE_ACK_TIMEOUT_SECONDS", 0.04):
+            async with self.connection._send_lock:
+                stalled_task = await self.update(
+                    self.request(1, validForMs=30, controls={"speed": 60, "forward": 70, "turn": -20})
+                )
+                await asyncio.wait_for(stalled_task, 1.0)
+        first_result = self.result()
+        self.assertEqual(first_result["status"], "rejected")
+        self.assertTrue(first_result["message"])
+        self.assertTrue(self.adapter._walk_update_task.done())
+
+        # Subsequent steering update must succeed rather than failing with "a walk update is already in flight"
+        await self.update(self.request(2, controls={"speed": 60, "forward": 70, "turn": -20}))
+        await self.acknowledge_update(2)
+        self.assertEqual(self.result()["status"], "acknowledged")
+
     async def test_supported_steering_requires_paired_finite_bounded_controls(self) -> None:
         for controls in ({"forward": 80}, {"turn": -25}, {"forward": True, "turn": 0},
                          {"forward": float("nan"), "turn": 0}, {"forward": 101, "turn": 0},

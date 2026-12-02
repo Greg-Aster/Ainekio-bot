@@ -220,6 +220,281 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def _write_fake_cloudflared(self, path: Path) -> Path:
+        path.write_text(
+            "#!" + sys.executable + "\n"
+            "import http.server, os, pathlib, signal, sys, threading, time\n"
+            "args = sys.argv[1:]\n"
+            "if 'validate' in args:\n"
+            "    sys.exit(0)\n"
+            "if 'rule' in args:\n"
+            "    cfg_text = pathlib.Path(args[args.index('--config') + 1]).read_text(encoding='utf-8')\n"
+            "    if args[-1].endswith('/robot'):\n"
+            "        print(next(line.strip() for line in cfg_text.splitlines() if 'service: http://' in line))\n"
+            "    else:\n"
+            "        print('service: http_status:404')\n"
+            "    sys.exit(0)\n"
+            "if 'run' in args:\n"
+            "    metrics_addr = args[args.index('--metrics') + 1]\n"
+            "    host, port_s = metrics_addr.rsplit(':', 1)\n"
+            "    pidfile = pathlib.Path(args[args.index('--pidfile') + 1])\n"
+            "    ready = False\n"
+            "    class Handler(http.server.BaseHTTPRequestHandler):\n"
+            "        def log_message(self, fmt, *a):\n"
+            "            return\n"
+            "        def do_GET(self):\n"
+            "            if self.path == '/ready' and ready:\n"
+            "                self.send_response(200)\n"
+            "                self.end_headers()\n"
+            "                self.wfile.write(b'{\"status\":200,\"readyConnections\":1}')\n"
+            "            else:\n"
+            "                self.send_response(503)\n"
+            "                self.end_headers()\n"
+            "    srv = http.server.ThreadingHTTPServer((host, int(port_s)), Handler)\n"
+            "    threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+            "    time.sleep(0.15)\n"
+            "    ready = True\n"
+            "    pidfile.write_text(str(os.getpid()), encoding='utf-8')\n"
+            "    stop_ev = threading.Event()\n"
+            "    for sig in (signal.SIGTERM, signal.SIGINT):\n"
+            "        signal.signal(sig, lambda *_: stop_ev.set())\n"
+            "    stop_ev.wait()\n"
+            "    srv.shutdown()\n"
+            "    sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+        return path
+
+    async def test_open_remote_starts_managed_relay_enforces_robot_only_ingress_and_stops_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_repo = base / "repo"
+            fake_repo.mkdir()
+            dist = fake_repo / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("ok", encoding="utf-8")
+
+            outside_creds = base / "outside-creds.json"
+            outside_creds.write_text("{}", encoding="utf-8")
+            inside_creds = fake_repo / "leaked-creds.json"
+            inside_creds.write_text("{}", encoding="utf-8")
+            fake_cf = self._write_fake_cloudflared(base / "cloudflared")
+
+            tunnel_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            token_store = RobotTokenStore(base / "tokens.json")
+            gw = GatewayService(GatewayServiceConfig(tokens={}))
+
+            # 1. Credentials inside repo must be refused
+            with patch.dict(
+                os.environ,
+                {
+                    "AINEKIO_CLOUDFLARE_TUNNEL_ID": tunnel_id,
+                    "AINEKIO_CLOUDFLARE_CREDENTIALS_FILE": str(inside_creds),
+                    "AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME": "robot-gateway.ainek.io",
+                },
+                clear=False,
+            ):
+                bad_mgr = SimulationManager(
+                    gateway=gw,
+                    event_loop=asyncio.get_running_loop(),
+                    token_store=token_store,
+                    gateway_port=8790,
+                    simulator_port=0,
+                    dist_dir=dist,
+                    cloudflared_bin=str(fake_cf),
+                    repo_root=fake_repo,
+                )
+                try:
+                    st_bad = bad_mgr.status()
+                    self.assertFalse(st_bad["relay"]["configured"])
+                    self.assertIn("inside the repository", str(st_bad["relay"]["error"]))
+                    with self.assertRaises(GatewayError):
+                        bad_mgr.ensure_remote_relay()
+                finally:
+                    bad_mgr.close()
+
+            # 2. Valid outside-repo credentials via repo `.env` fallback: one-click `open_remote`
+            (fake_repo / ".env").write_text(
+                f"AINEKIO_CLOUDFLARE_TUNNEL_ID={tunnel_id}\n"
+                f"AINEKIO_CLOUDFLARE_CREDENTIALS_FILE='{outside_creds}'\n"
+                "AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME=robot-gateway.ainek.io\n",
+                encoding="utf-8",
+            )
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("AINEKIO_CLOUDFLARE_")}
+            with patch.dict(os.environ, clean_env, clear=True):
+                mgr = SimulationManager(
+                    gateway=gw,
+                    event_loop=asyncio.get_running_loop(),
+                    token_store=token_store,
+                    gateway_port=9870,
+                    simulator_port=0,
+                    dist_dir=dist,
+                    cloudflared_bin=str(fake_cf),
+                    repo_root=fake_repo,
+                    relay_ready_timeout=5.0,
+                )
+                try:
+                    initial = mgr.status(request_host="127.0.0.1:8791", client_host="127.0.0.1")
+                    self.assertTrue(initial["relay"]["configured"])
+                    self.assertFalse(initial["relay"]["running"])
+
+                    opened = await asyncio.to_thread(
+                        mgr.prepare,
+                        {"model": "v2", "level": "v2_lab", "mp": "solo"},
+                        request_host="127.0.0.1:8791",
+                        client_host="127.0.0.1",
+                        for_tab=True,
+                        ensure_relay=True,
+                    )
+                    self.assertTrue(opened["relay"]["running"])
+                    self.assertTrue(opened["relay"]["ready"])
+                    self.assertFalse(opened["relay"]["external"])
+                    self.assertTrue(opened["launch"].get("started_relay"))
+                    self.assertIn(
+                        "bc=wss%3A%2F%2Frobot-gateway.ainek.io%2Frobot",
+                        opened["launch"]["remote_simulator_url"],
+                    )
+                    relay_pid = opened["relay"]["pid"]
+                    self.assertIsInstance(relay_pid, int)
+
+                    cfg_file = fake_repo / "build" / "gateway" / "cloudflare" / "ainekio-robot.yml"
+                    cfg_text = cfg_file.read_text(encoding="utf-8")
+                    self.assertEqual(cfg_file.stat().st_mode & 0o777, 0o600)
+                    self.assertIn("hostname: robot-gateway.ainek.io\n    path: ^/robot$", cfg_text)
+                    self.assertIn("service: http://127.0.0.1:9870", cfg_text)
+                    self.assertNotIn("8791", cfg_text)
+                    self.assertNotIn("/environment", cfg_text)
+                    self.assertTrue(cfg_text.endswith("  - service: http_status:404\n"))
+
+                    # Second open_remote reuses active relay without restarting it
+                    opened_again = await asyncio.to_thread(
+                        mgr.prepare,
+                        {"model": "v2", "level": "v2_lab", "mp": "solo"},
+                        request_host="127.0.0.1:8791",
+                        client_host="127.0.0.1",
+                        for_tab=True,
+                        ensure_relay=True,
+                    )
+                    self.assertEqual(opened_again["relay"]["pid"], relay_pid)
+                    self.assertFalse(opened_again["launch"].get("started_relay", False))
+
+                    # Stop relay terminates child process cleanly
+                    stopped = await asyncio.to_thread(mgr.stop_remote_relay)
+                    self.assertFalse(stopped["relay"]["running"])
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        try:
+                            os.kill(relay_pid, 0)
+                        except ProcessLookupError:
+                            break
+                        await asyncio.sleep(0.05)
+                    else:
+                        self.fail(f"Managed cloudflared PID {relay_pid} still alive after stop_remote_relay()")
+                finally:
+                    mgr.close()
+
+    async def test_dashboard_open_remote_and_relay_controls_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_repo = base / "repo"
+            fake_repo.mkdir()
+            outside_creds = base / "creds.json"
+            outside_creds.write_text("{}", encoding="utf-8")
+            fake_cf = self._write_fake_cloudflared(base / "cloudflared")
+            tunnel_id = "11111111-2222-3333-4444-555555555555"
+
+            pw = DashboardPasswordStore(base / "auth.json")
+            pw.set_password("secret-pass")
+            tok = RobotTokenStore(base / "tokens.json")
+            gw = GatewayService(GatewayServiceConfig(tokens={}))
+
+            with patch.dict(
+                os.environ,
+                {
+                    "AINEKIO_CLOUDFLARE_BIN": str(fake_cf),
+                    "AINEKIO_CLOUDFLARE_TUNNEL_ID": tunnel_id,
+                    "AINEKIO_CLOUDFLARE_CREDENTIALS_FILE": str(outside_creds),
+                    "AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME": "robot-gateway.ainek.io",
+                },
+                clear=False,
+            ):
+                srv = start_dashboard_server(
+                    "127.0.0.1",
+                    0,
+                    gateway=gw,
+                    event_loop=asyncio.get_running_loop(),
+                    password_store=pw,
+                    token_store=tok,
+                )
+                srv.simulation._repo_root = fake_repo
+                srv.simulation._relay_runtime_dir = fake_repo / "build" / "gateway" / "cloudflare"
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                port = srv.server_address[1]
+                try:
+                    def _exercise_dashboard() -> tuple[str, dict, dict, dict]:
+                        c_login = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                        c_login.request(
+                            "POST",
+                            "/api/login",
+                            body=json.dumps({"password": "secret-pass"}),
+                            headers={"Content-Type": "application/json"},
+                        )
+                        r_login = c_login.getresponse()
+                        cookie = r_login.getheader("Set-Cookie", "").split(";", 1)[0]
+                        csrf = json.loads(r_login.read())["csrf"]
+                        c_login.close()
+
+                        c_html = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                        c_html.request("GET", "/", headers={"Cookie": cookie})
+                        html = c_html.getresponse().read().decode("utf-8")
+                        c_html.close()
+
+                        headers = {"Cookie": cookie, "X-Ainekio-CSRF": csrf, "Content-Type": "application/json"}
+
+                        c_open = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                        c_open.request(
+                            "POST",
+                            "/api/simulation",
+                            body=json.dumps({"op": "open_remote", "model": "v2", "level": "v2_lab", "mp": "solo"}),
+                            headers=headers,
+                        )
+                        open_res = json.loads(c_open.getresponse().read())
+                        c_open.close()
+
+                        c_st = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                        c_st.request("GET", "/api/status", headers={"Cookie": cookie})
+                        st_res = json.loads(c_st.getresponse().read())
+                        c_st.close()
+
+                        c_stop = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                        c_stop.request(
+                            "POST",
+                            "/api/simulation",
+                            body=json.dumps({"op": "stop_relay"}),
+                            headers=headers,
+                        )
+                        stop_res = json.loads(c_stop.getresponse().read())
+                        c_stop.close()
+                        return html, open_res, st_res, stop_res
+
+                    html, open_res, st_res, stop_res = await asyncio.to_thread(_exercise_dashboard)
+                    self.assertIn('id="sim-remote-relay-button"', html)
+                    self.assertTrue(open_res["relay"]["running"])
+                    self.assertTrue(open_res["relay"]["ready"])
+                    self.assertIn(
+                        "bc=wss%3A%2F%2Frobot-gateway.ainek.io%2Frobot",
+                        open_res["launch"]["remote_simulator_url"],
+                    )
+                    self.assertTrue(st_res["simulation"]["relay"]["running"])
+                    self.assertNotIn("launch", st_res["simulation"])
+                    self.assertNotIn(str(outside_creds), json.dumps(st_res))
+                    self.assertFalse(stop_res["relay"]["running"])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
     async def test_room_chat_bridge_and_device_agnostic_v3_translation(self) -> None:
         # 1. Device-agnostic V3 move translation matches V2 ongoing turn & crab distance
         turn_v3 = translate_environment_action({"type": "move", "direction": "left"}, model="v3-12servo")

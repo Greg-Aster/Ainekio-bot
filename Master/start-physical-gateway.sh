@@ -5,9 +5,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 MODE=start
+RESTART_EXISTING=0
+if [[ "${1:-}" == "--restart" ]]; then
+  RESTART_EXISTING=1
+  shift
+fi
 case "${1:-}" in
   --help|-h)
-    echo "Usage: $0 [--check | --install-service | --export-pairing FILE | --import-pairing FILE | gateway arguments]"
+    echo "Usage: $0 [--restart | --check | --install-service | --export-pairing FILE | --import-pairing FILE | gateway arguments]"
+    echo "--restart stops any running physical gateway for this checkout before starting."
     echo "--check validates local prerequisites without starting services or printing credentials."
     echo "--install-service installs the existing user service for this checkout; it does not start or enable it."
     echo "Interactive starts offer local, LAN / Wi-Fi, or Cloudflare access (10-second saved-choice timeout)."
@@ -111,6 +117,11 @@ PY
   exit 0
 fi
 
+if (( RESTART_EXISTING )) && [[ "$MODE" != "start" ]]; then
+  echo "--restart cannot be combined with --$MODE." >&2
+  exit 2
+fi
+
 if [[ "$HOTSPOT" != "0" && "$HOTSPOT" != "1" ]]; then
   echo "AINEKIO_HOTSPOT must be 0 or 1." >&2
   exit 2
@@ -152,6 +163,10 @@ if [[ "$MODE" == check ]]; then
 fi
 
 mkdir -p "$DATA_DIR"
+
+if (( RESTART_EXISTING )); then
+  "$SCRIPT_DIR/stop-physical-gateway.sh"
+fi
 
 if [[ -r "$GATEWAY_PID_FILE" ]]; then
   IFS= read -r recorded_gateway_pid <"$GATEWAY_PID_FILE" || true
@@ -230,13 +245,34 @@ discovery_pid=""
 gateway_pid=""
 cleanup_services() {
   local exit_status=$?
-  trap - EXIT INT TERM
-  if [[ -n "$gateway_pid" ]] && kill -0 "$gateway_pid" 2>/dev/null; then
-    kill -TERM "$gateway_pid" 2>/dev/null || true
-    wait "$gateway_pid" 2>/dev/null || true
-  fi
+  local force_stop=0
+  trap - EXIT
+  trap 'force_stop=1' INT TERM HUP
   if [[ -n "$discovery_pid" ]] && kill -0 "$discovery_pid" 2>/dev/null; then
     kill -TERM "$discovery_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$gateway_pid" ]] && kill -0 "$gateway_pid" 2>/dev/null; then
+    kill -TERM "$gateway_pid" 2>/dev/null || true
+    local stop_timeout="${AINEKIO_STOP_TIMEOUT:-15}"
+    [[ "$stop_timeout" =~ ^[0-9]+$ ]] || stop_timeout=15
+    local deadline=$((SECONDS + stop_timeout))
+    while kill -0 "$gateway_pid" 2>/dev/null; do
+      if (( force_stop || SECONDS >= deadline )); then
+        echo "Force-stopping physical Ainekio gateway (PID $gateway_pid)..." >&2
+        if command -v pkill >/dev/null 2>&1; then
+          pkill -KILL -P "$gateway_pid" 2>/dev/null || true
+        fi
+        kill -KILL "$gateway_pid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.1
+    done
+    wait "$gateway_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$discovery_pid" ]]; then
+    if kill -0 "$discovery_pid" 2>/dev/null; then
+      kill -KILL "$discovery_pid" 2>/dev/null || true
+    fi
     wait "$discovery_pid" 2>/dev/null || true
   fi
   if [[ -r "$GATEWAY_PID_FILE" ]]; then
@@ -248,6 +284,7 @@ cleanup_services() {
   return "$exit_status"
 }
 trap cleanup_services EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -264,6 +301,13 @@ if command -v systemctl >/dev/null 2>&1 &&
    systemctl --user cat ainekio-freestyle-api.service >/dev/null 2>&1; then
   if systemctl --user --no-block start ainekio-freestyle-api.service >/dev/null 2>&1; then
     echo "  Freestyle API:     ainekio-freestyle-api.service ensured"
+  fi
+fi
+
+if command -v systemctl >/dev/null 2>&1 &&
+   systemctl --user cat ainekio-neural-gait.service >/dev/null 2>&1; then
+  if systemctl --user --no-block start ainekio-neural-gait.service >/dev/null 2>&1; then
+    echo "  Neural Gait API:   ainekio-neural-gait.service ensured"
   fi
 fi
 

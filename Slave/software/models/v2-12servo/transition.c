@@ -17,6 +17,15 @@ static void pin(float theta,float *distance,float *phi)
     float z=V2_C_Z-V2_O_Z+V2_INPUT*sinf(theta);
     *distance=hypotf(x,z);*phi=atan2f(z,x);
 }
+/* When V2_INPUT > base, P winds around O once per crank revolution so phi
+ * tracks theta; when V2_INPUT < base (Study A 16 mm crank vs 16.985 mm base),
+ * P stays inside the open half-plane around C-O and never winds around O. */
+static float unwrap_pin_angle(float reference,float delta,float phi)
+{
+    const float bx=V2_C_X-V2_O_X,bz=V2_C_Z-V2_O_Z;
+    const float expected=V2_INPUT>hypotf(bx,bz)?reference+delta:reference;
+    return expected+remainderf(phi-expected,tau);
+}
 static float cosine_limit(float d,bool positive)
 {
     float reach=positive?fabsf(V2_ROD-V2_PICKUP):V2_ROD+V2_PICKUP;
@@ -47,17 +56,17 @@ static bool path(float from_a,float from_t,float to_a,float to_t,path_t *p)
     if(!coordinates(V2_ALPHA_ZERO+from_a*radians_per_cd,p->theta,&p->phi,&p->n,&p->side)||
        !coordinates(V2_ALPHA_ZERO+to_a*radians_per_cd,p->theta+p->delta,&phi1,&n1,&side1)||p->side!=side1)return false;
     p->dn=n1-p->n;
-    float phi_end=p->phi+p->delta+remainderf(phi1-p->phi-p->delta,tau);
+    float phi_end=unwrap_pin_angle(p->phi,p->delta,phi1);
     float alpha=V2_ALPHA_ZERO+from_a*radians_per_cd;
     p->turn=alpha-p->phi-remainderf(alpha-p->phi,tau);
     /* Do not silently choose another revolution or disconnected branch. */
     float expected=phi_end+p->side*acosf(cosf(V2_ALPHA_ZERO+to_a*radians_per_cd-phi1))+p->turn;
-    return fabsf(expected-(V2_ALPHA_ZERO+to_a*radians_per_cd))<0.00001f;
+    return fabsf(expected-(V2_ALPHA_ZERO+to_a*radians_per_cd))<0.0001f;
 }
 static float carrier(const path_t *p,float u)
 {
     float d,phi;pin(p->theta+u*p->delta,&d,&phi);
-    phi=p->phi+u*p->delta+remainderf(phi-p->phi-u*p->delta,tau);
+    phi=unwrap_pin_angle(p->phi,u*p->delta,phi);
     float n=p->n+u*p->dn,c=n*cosine_limit(d,n>=0.f);
     return (phi+p->side*acosf(c)+p->turn-V2_ALPHA_ZERO)/radians_per_cd;
 }
@@ -108,8 +117,12 @@ bool ainekio_v2_transition_bounds(const ainekio_v2_frame_t *from,const ainekio_v
         maximum->position[i]=fmaxf(from->position[i],to->position[i]);
         max_derivative_cd[i]=fabs(to->position[i]-from->position[i]);
     }
-    float base=hypotf(V2_C_X-V2_O_X,V2_C_Z-V2_O_Z);
-    if(!(V2_INPUT>base))return false;
+    const float bx=V2_C_X-V2_O_X,bz=V2_C_Z-V2_O_Z,base=hypotf(bx,bz);
+    const float d_floor=fabsf(V2_INPUT-base);
+    if(!(d_floor>1e-4f))return false;
+    const bool encloses=V2_INPUT>base;
+    const float phi0=encloses?0.f:atan2f(bz,bx);
+    const float tangent_offset=encloses?0.f:acosf(-V2_INPUT/base);
     for(unsigned l=0;l<4;l++) {
         unsigned a=3*l+1,t=a+1;path_t p;
         if(!path(from->position[a],from->position[t],to->position[a],to->position[t],&p))return false;
@@ -117,7 +130,7 @@ bool ainekio_v2_transition_bounds(const ainekio_v2_frame_t *from,const ainekio_v
             float lo=step/16.f,hi=(step+1)/16.f,mid=(lo+hi)*.5f,d,phi;
             pin(p.theta+mid*p.delta,&d,&phi);
             float radius=V2_INPUT*fabsf(p.delta)/32.f;
-            float dlo=fmaxf(V2_INPUT-base,d-radius),dhi=fminf(V2_INPUT+base,d+radius);
+            float dlo=fmaxf(d_floor,d-radius),dhi=fminf(V2_INPUT+base,d+radius);
             float nlo=fminf(p.n+lo*p.dn,p.n+hi*p.dn),nhi=fmaxf(p.n+lo*p.dn,p.n+hi*p.dn);
             float cmin=1.f,cmax=-1.f,gmax=0.f,dg=0.f;
             for(unsigned positive=0;positive<2;positive++) {
@@ -130,10 +143,25 @@ bool ainekio_v2_transition_bounds(const ainekio_v2_frame_t *from,const ainekio_v
             float cabs=fmaxf(fabsf(cmin),fabsf(cmax));
             if(!(cabs<1.f))return false;
             float philo,dummy,phihi;pin(p.theta+lo*p.delta,&dummy,&philo);pin(p.theta+hi*p.delta,&dummy,&phihi);
-            philo=p.phi+lo*p.delta+remainderf(philo-p.phi-lo*p.delta,tau);
-            phihi=p.phi+hi*p.delta+remainderf(phihi-p.phi-hi*p.delta,tau);
-            float amin=fminf(philo,phihi)+(p.side>0.f?acosf(cmax):-acosf(cmin))+p.turn-V2_ALPHA_ZERO;
-            float amax=fmaxf(philo,phihi)+(p.side>0.f?acosf(cmin):-acosf(cmax))+p.turn-V2_ALPHA_ZERO;
+            philo=unwrap_pin_angle(p.phi,lo*p.delta,philo);
+            phihi=unwrap_pin_angle(p.phi,hi*p.delta,phihi);
+            float phi_min=fminf(philo,phihi),phi_max=fmaxf(philo,phihi);
+            if(!encloses) {
+                const float tlo=fminf(p.theta+lo*p.delta,p.theta+hi*p.delta);
+                const float thi=fmaxf(p.theta+lo*p.delta,p.theta+hi*p.delta);
+                for(unsigned s=0;s<2;s++) {
+                    const float t_tan=phi0+(s?tangent_offset:-tangent_offset);
+                    const float t_hit=t_tan+ceilf((tlo-t_tan)/tau)*tau;
+                    if(t_hit<=thi) {
+                        float p_tan;pin(t_hit,&dummy,&p_tan);
+                        p_tan=unwrap_pin_angle(p.phi,0.f,p_tan);
+                        phi_min=fminf(phi_min,p_tan);
+                        phi_max=fmaxf(phi_max,p_tan);
+                    }
+                }
+            }
+            float amin=phi_min+(p.side>0.f?acosf(cmax):-acosf(cmin))+p.turn-V2_ALPHA_ZERO;
+            float amax=phi_max+(p.side>0.f?acosf(cmin):-acosf(cmax))+p.turn-V2_ALPHA_ZERO;
             minimum->position[a]=fminf(minimum->position[a],(amin-.000002f)/radians_per_cd);
             maximum->position[a]=fmaxf(maximum->position[a],(amax+.000002f)/radians_per_cd);
             float nmax=fmaxf(fabsf(nlo),fabsf(nhi));

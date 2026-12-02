@@ -283,6 +283,8 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
             restore_camera=Mock(side_effect=AssertionError("No body events expected in startup fixture")),
             start_freestyle=action("freestyle.start"),
             close_freestyle=async_action("freestyle.close"),
+            start_presence=action("presence.start"),
+            close_presence=async_action("presence.close"),
             host_audio=SimpleNamespace(close=async_action("audio.close")),
             shutdown=action("http.shutdown"), server_close=action("http.close"),
         )
@@ -551,6 +553,46 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
                                   "ws.wait_closed", "signal.restore", "freestyle.close",
                                   "camera.close", "audio.close"):
                         self.assertEqual(f.events.count(event), 1, event)
+
+    async def test_wedged_websocket_handler_is_cancelled_during_shutdown(self):
+        original_timeout = gateway_main.WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS
+        gateway_main.WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS = 0.05
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                with self.startup_fixture(Path(directory)) as f:
+                    wedged_cancelled = asyncio.Event()
+
+                    async def wedged_handler():
+                        try:
+                            await asyncio.Future()
+                        except asyncio.CancelledError:
+                            wedged_cancelled.set()
+                            raise
+
+                    wedged_task = asyncio.create_task(wedged_handler())
+                    await asyncio.sleep(0)
+                    wedged_ws = SimpleNamespace(
+                        open=False,
+                        closed=True,
+                        transport=SimpleNamespace(close=Mock()),
+                        handler_task=wedged_task,
+                    )
+                    f.server.websockets = [wedged_ws]
+
+                    async def wait_for_wedged():
+                        f.events.append("ws.wait_closed")
+                        await asyncio.gather(wedged_task, return_exceptions=True)
+
+                    f.server.wait_closed = AsyncMock(side_effect=wait_for_wedged)
+                    await asyncio.wait_for(gateway_main._run_production(f.args), timeout=2.0)
+                    self.assertTrue(wedged_cancelled.is_set())
+                    self.assertTrue(wedged_task.cancelled())
+                    f.camera.aclose.assert_awaited_once()
+                    f.dashboard.close_freestyle.assert_awaited_once()
+                    f.dashboard.host_audio.close.assert_awaited_once()
+        finally:
+            gateway_main.WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS = original_timeout
+
 
 if __name__ == "__main__":
     unittest.main()

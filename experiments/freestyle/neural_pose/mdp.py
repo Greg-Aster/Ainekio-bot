@@ -44,29 +44,29 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
         list(fc.DEEP_SQUAT_ANGLES),
         list(fc.WIDE_STANCE_ANGLES),
         # Seated rear brace + raised front paws
-        [0.0, 23.24, 7.15, 0.0, 23.24, 7.15, 10.0, 52.0, 28.0, -10.0, 52.0, 28.0],
-        [0.0, 23.24, 7.15, 0.0, 23.24, 7.15, -12.0, 38.0, -15.0, 12.0, 58.0, 35.0],
-        # Front-right high wave / salute / point
-        [-4.0, -6.0, -24.0, 6.0, -4.0, -22.0, 6.0, 4.0, -22.0, 14.0, 62.0, 48.0],
-        [-4.0, -6.0, -24.0, 6.0, -4.0, -22.0, 6.0, 4.0, -22.0, -18.0, 58.0, 36.0],
-        [-4.0, -6.0, -24.0, 6.0, -4.0, -22.0, 6.0, 4.0, -22.0, 0.0, 48.0, 12.0],
-        # Front-left high wave / salute / point
-        [6.0, -4.0, -22.0, -4.0, -6.0, -24.0, -14.0, 62.0, 48.0, -6.0, 4.0, -22.0],
-        [6.0, -4.0, -22.0, -4.0, -6.0, -24.0, 18.0, 58.0, 36.0, -6.0, 4.0, -22.0],
-        # Single-leg lifts & side-to-side swings (all 4 legs)
-        [0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 22.0, 36.0, -5.0],
-        [0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25, -22.0, 36.0, -5.0],
-        [0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 22.0, 36.0, -5.0, 0.0, 0.94, -21.25],
-        [0.0, 0.94, -21.25, 0.0, 0.94, -21.25, -22.0, 36.0, -5.0, 0.0, 0.94, -21.25],
-        [22.0, 28.0, 10.0, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25],
-        [-22.0, 28.0, 10.0, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25],
-        [0.0, 0.94, -21.25, 22.0, 28.0, 10.0, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25],
-        [0.0, 0.94, -21.25, -22.0, 28.0, 10.0, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25],
-        # Bow, two-stage forward stretch, frog crouch, pushup low/high
-        [0.0, 14.0, -18.0, 0.0, 14.0, -18.0, 0.0, -22.0, 18.0, 0.0, -22.0, 18.0],
-        [0.0, -16.0, -22.0, 0.0, -16.0, -22.0, 0.0, 40.0, 46.0, 0.0, 40.0, 46.0],
-        [0.0, -16.0, -22.0, 0.0, -16.0, -22.0, 0.0, 115.0, 56.0, 0.0, 115.0, 56.0],
-        [-16.0, -20.0, 22.0, -16.0, -20.0, 22.0, -16.0, -12.0, -35.0, -16.0, -12.0, -35.0],
+        [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 10.0, 52.0, 28.0, -10.0, 52.0, 28.0],
+        [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, -12.0, 38.0, -15.0, 12.0, 58.0, 35.0],
+        # Front-right high wave / salute / point (Study A 3-leg braced stance)
+        [-4.0, -8.0, -64.0, 6.0, -6.0, -62.0, 6.0, -2.0, -62.0, 14.0, 62.0, 48.0],
+        [-4.0, -8.0, -64.0, 6.0, -6.0, -62.0, 6.0, -2.0, -62.0, -18.0, 58.0, 36.0],
+        [-4.0, -8.0, -64.0, 6.0, -6.0, -62.0, 6.0, -2.0, -62.0, 0.0, 48.0, 12.0],
+        # Front-left high wave / salute / point (Study A 3-leg braced stance)
+        [6.0, -6.0, -62.0, -4.0, -8.0, -64.0, -14.0, 62.0, 48.0, -6.0, -2.0, -62.0],
+        [6.0, -6.0, -62.0, -4.0, -8.0, -64.0, 18.0, 58.0, 36.0, -6.0, -2.0, -62.0],
+        # Single-leg lifts & side-to-side swings (all 4 legs on Study A Stand)
+        [0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 18.0, 36.0, -5.0],
+        [0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08, -22.0, 36.0, -5.0],
+        [0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 18.0, 36.0, -5.0, 0.0, -5.46, -62.08],
+        [0.0, -5.46, -62.08, 0.0, -5.46, -62.08, -22.0, 36.0, -5.0, 0.0, -5.46, -62.08],
+        [9.0, 28.0, 10.0, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08],
+        [-22.0, 28.0, 10.0, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08],
+        [0.0, -5.46, -62.08, 9.0, 28.0, 10.0, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08],
+        [0.0, -5.46, -62.08, -22.0, 28.0, 10.0, 0.0, -5.46, -62.08, 0.0, -5.46, -62.08],
+        # Bow, two-stage forward stretch (Study A 155 mm full forward reach), frog crouch
+        [0.0, 12.0, -68.0, 0.0, 12.0, -68.0, 0.0, -22.0, -28.0, 0.0, -22.0, -28.0],
+        [0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 48.0, 32.0, 0.0, 48.0, 32.0],
+        [0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 126.0, 16.0, 0.0, 126.0, 16.0],
+        [-16.0, -20.0, 22.0, -16.0, -20.0, 22.0, -16.0, -12.0, -48.0, -16.0, -12.0, -48.0],
     ]
 
     # Harvest poses from all 60+ curriculum families as well
@@ -89,7 +89,7 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
             pass
 
     stand_t = torch.tensor(fc.STAND_ANGLES, dtype=torch.float32).reshape(1, 4, 3)
-    sit_brace_rear = torch.tensor([[0.0, 23.24, 7.15], [0.0, 23.24, 7.15]], dtype=torch.float32)
+    sit_brace_rear = torch.tensor([[0.0, -21.8, -10.64], [0.0, -21.8, -10.64]], dtype=torch.float32)
 
     remaining = max(64, count - len(curated_deg))
     n_stance = int(remaining * 0.35)
@@ -97,10 +97,10 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
     n_two_paw = int(remaining * 0.15)
     n_free = remaining - n_stance - n_one_leg - n_two_paw
 
-    # 1. Symmetric & asymmetric 4-leg postures / leans
-    u_sh = (torch.rand((n_stance, 4), generator=gen) * 2 - 1) * 20.0
+    # 1. Symmetric & asymmetric 4-leg postures / leans (Study A crank range [-92, +4] deg)
+    u_sh = (torch.rand((n_stance, 4), generator=gen) * 2 - 1) * 18.0
     u_ca = -22.0 + torch.rand((n_stance, 4), generator=gen) * 44.0
-    u_cr = -55.0 + torch.rand((n_stance, 4), generator=gen) * 80.0
+    u_cr = -92.0 + torch.rand((n_stance, 4), generator=gen) * 96.0
     # Make half of stance poses left-right symmetric (`body.sign` already mirrors roll sign: RL_sh == RR_sh)
     half = n_stance // 2
     u_sh[:half, 1] = u_sh[:half, 0]
@@ -133,9 +133,9 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
     two_paw_deg = two_paw_deg.reshape(n_two_paw, 12)
 
     # 4. Full arbitrary 4-leg combinations (for suspended air / rest / floor mimes)
-    free_sh = (torch.rand((n_free, 4), generator=gen) * 2 - 1) * 30.0
-    free_ca = -42.0 + torch.rand((n_free, 4), generator=gen) * 102.0
-    free_cr = -85.0 + torch.rand((n_free, 4), generator=gen) * 135.0
+    free_sh = -28.0 + torch.rand((n_free, 4), generator=gen) * 46.0
+    free_ca = -27.5 + torch.rand((n_free, 4), generator=gen) * 145.0
+    free_cr = -105.0 + torch.rand((n_free, 4), generator=gen) * 170.0
     free_deg = torch.stack((free_sh, free_ca, free_cr), dim=-1).reshape(n_free, 12)
 
     curated_t = torch.tensor(curated_deg, dtype=torch.float32)
@@ -376,12 +376,20 @@ def settle_damping_cost(env) -> torch.Tensor:
 
     osc_active = pose_term.osc_active
     static_f = (near & (~osc_active.unsqueeze(-1))).float()
+    ddu = du - pose_term.prev_action_delta
+    z_axis_w = torch.tensor([1.0, 1.0, 2.8] * 4, device=du.device, dtype=du.dtype).unsqueeze(0)
+    four_leg_static = (
+        (pose_term.leg_support.sum(dim=-1, keepdim=True) > 3.5)
+        & (~pose_term.is_suspended.unsqueeze(-1))
+        & (static_f > 0.5).all(dim=-1, keepdim=True)
+    ).float()
 
     vel_ring = (v_true.square() * static_f).mean(dim=-1)
-    res_ring = (du.square() * static_f).sum(dim=-1) * 7.5
-    cmd_ring = ((d_app.square() + dd_app.square()) * static_f).sum(dim=-1) * 5.2
+    res_ring = (((du.square() + 0.8 * ddu.square()) * z_axis_w) * static_f).sum(dim=-1) * 16.0
+    hold_zero = (pose_term.raw_action.square() * z_axis_w).sum(dim=-1) * four_leg_static.squeeze(-1) * 2.5
+    cmd_ring = ((d_app.square() + dd_app.square()) * static_f).sum(dim=-1) * 8.0
     env.extras["log"]["Pose/residual_rms"] = pose_term.raw_action.square().mean().sqrt()
-    return (vel_ring + res_ring + cmd_ring).clamp(0.0, 10.0)
+    return (vel_ring + res_ring + hold_zero + cmd_ring).clamp(0.0, 12.0)
 
 
 def stance_slip_cost(env, sensor_name: str = "feet_ground_contact", asset_cfg=None) -> torch.Tensor:
@@ -454,7 +462,7 @@ def reset_pose_worlds(env, env_ids):
     # Compute safe root z so folded/crouched/splayed poses spawn cleanly on terrain without penetration
     pts, _ = pose_term.body.forward(q_proj.to(torch.float64).reshape(n, 4, 3))
     lowest_foot_z_m = (pts[..., 2].amin(dim=-1).to(torch.float32)) * 1e-3
-    grounded_z = (-lowest_foot_z_m + 0.022).clamp(0.052, 0.145)
+    grounded_z = (-lowest_foot_z_m + 0.022).clamp(0.048, 0.145)
     target_z = torch.where(suspended, torch.full_like(grounded_z, 0.28), grounded_z)
 
     root = asset.data.default_root_state[ids].clone()

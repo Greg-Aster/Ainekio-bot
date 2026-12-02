@@ -202,5 +202,12 @@ class DepthMotion:
                 proc.stdin.close()
             except BrokenPipeError:
                 pass
-            proc.wait()
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
             proc.stdout.close()

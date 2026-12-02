@@ -2,15 +2,15 @@ import json
 import math
 import unittest
 
-from experiments.freestyle.kinematics import ROOT, foot_positions, target_for_spatial, mechanism
+from experiments.freestyle.kinematics import foot_positions, target_for_spatial, mechanism
+from experiments.freestyle.neural_pose.goals import STAND_ANGLES_DEG
 from experiments.freestyle.runtime import JOINTS
 
 
 class SpatialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        source=json.loads((ROOT/'motions/gestures/wave/source.json').read_text())
-        cls.start=dict(zip(JOINTS,[math.degrees(q) for leg in source['samples'][0]['actuator_angles_rad'] for q in leg]))
+        cls.start=dict(zip(JOINTS,STAND_ANGLES_DEG))
 
     def test_new_foot_translation_reaches_target_and_keeps_other_joints(self):
         before=foot_positions(self.start)
@@ -38,7 +38,7 @@ class SpatialTests(unittest.TestCase):
         targets=[]
         for speed in (1,50,100,200):
             action={'name':'feet','arguments':{'legs':['front_right'],
-                    'offsets_mm':[[0,0,35]],'speed_pct':speed}}
+                    'offsets_mm':[[18,0,35]],'speed_pct':speed}}
             targets.append(target_for_spatial(action,self.start))
         self.assertTrue(all(t==targets[0] for t in targets))
         self.assertEqual(len(targets[0]),12)

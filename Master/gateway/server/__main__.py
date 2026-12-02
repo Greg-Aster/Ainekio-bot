@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import inspect
 import ipaddress
 import logging
 import math
@@ -29,6 +30,9 @@ from protocol.binary_helpers import MIC_PCM_FRAME_TYPE
 from .service import GatewayService, GatewayServiceConfig, MAX_WEBSOCKET_MESSAGE_BYTES
 
 WEBSOCKET_OPEN_TIMEOUT_SECONDS = 10.0
+WEBSOCKET_CLOSE_TIMEOUT_SECONDS = 3.0
+WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS = 3.0
+DASHBOARD_SHUTDOWN_TIMEOUT_SECONDS = 3.0
 MICROPHONE_AUDIT_INTERVAL_SECONDS = 1.0
 EXPECTED_DISCONNECT_ERRNOS = frozenset(
     error_number
@@ -207,6 +211,52 @@ def _print_gateway_addresses(
     )
 
 
+async def _close_established_websocket(websocket: object) -> None:
+    try:
+        await asyncio.wait_for(
+            websocket.close(1001, "gateway stopped"),
+            timeout=WEBSOCKET_CLOSE_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        transport = getattr(websocket, "transport", None)
+        if transport is not None:
+            transport.close()
+
+
+async def _wait_websocket_server_closed(server: object) -> None:
+    try:
+        await asyncio.wait_for(
+            server.wait_closed(),
+            timeout=WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        _websocket_logger().warning(
+            "WebSocket handlers did not exit within %.1fs; cancelling remaining tasks",
+            WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS,
+        )
+        handler_tasks = []
+        for websocket in tuple(getattr(server, "websockets", ())):
+            transport = getattr(websocket, "transport", None)
+            if transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+            handler_task = getattr(websocket, "handler_task", None)
+            if handler_task is not None and not handler_task.done():
+                handler_task.cancel()
+                handler_tasks.append(handler_task)
+        if handler_tasks:
+            await asyncio.gather(*handler_tasks, return_exceptions=True)
+        try:
+            await asyncio.wait_for(server.wait_closed(), timeout=1.0)
+        except TimeoutError:
+            close_task = getattr(server, "close_task", None)
+            if close_task is not None and not close_task.done():
+                close_task.cancel()
+                await asyncio.gather(close_task, return_exceptions=True)
+
+
 async def _run_production(args: argparse.Namespace) -> None:
     adapter_token = os.environ.get("AINEKIO_ENVIRONMENT_ADAPTER_TOKEN", "").strip()
     detector_weights = getattr(args, "vision_detector_weights", None)
@@ -248,7 +298,7 @@ async def _run_production(args: argparse.Namespace) -> None:
     _seed_environment_token(token_store)
 
     audit_log = AuditLog(args.data_dir / "operations.jsonl")
-    service = dashboard = camera = server = None
+    service = adapter = dashboard = camera = server = None
     dashboard_thread = None
     dashboard_started = False
     signal_installed = False
@@ -319,7 +369,8 @@ async def _run_production(args: argparse.Namespace) -> None:
                 adapter.locomotion_measurement = camera.locomotion_measurement
                 adapter.selected_ground_range = camera.selected_ground_range
                 adapter.depth_demand = camera.depth_demand
-        dashboard.start_presence()
+        if hasattr(dashboard, "start_presence"):
+            dashboard.start_presence()
         service.subscribe_events(dashboard.restore_camera)
 
         async def route(websocket: object, path: str) -> None:
@@ -372,8 +423,18 @@ async def _run_production(args: argparse.Namespace) -> None:
         try:
             if dashboard is not None:
                 try:
-                    if dashboard_started:
-                        await asyncio.to_thread(dashboard.shutdown)
+                    is_alive = getattr(dashboard_thread, "is_alive", None)
+                    if dashboard_started and (not callable(is_alive) or is_alive()):
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.to_thread(dashboard.shutdown),
+                                timeout=DASHBOARD_SHUTDOWN_TIMEOUT_SECONDS,
+                            )
+                        except TimeoutError:
+                            logging.getLogger(__name__).warning(
+                                "Dashboard HTTP shutdown timed out after %.1fs",
+                                DASHBOARD_SHUTDOWN_TIMEOUT_SECONDS,
+                            )
                 finally:
                     try:
                         dashboard.server_close()
@@ -398,7 +459,7 @@ async def _run_production(args: argparse.Namespace) -> None:
                                 errors = []
                                 for websocket in tuple(server.websockets):
                                     if websocket.open:
-                                        established.append(websocket.close(1001, "gateway stopped"))
+                                        established.append(_close_established_websocket(websocket))
                                     elif not websocket.closed:
                                         try:
                                             websocket.transport.close()
@@ -413,26 +474,31 @@ async def _run_production(args: argparse.Namespace) -> None:
                                 if errors:
                                     raise BaseExceptionGroup("WebSocket shutdown failed", errors)
                             finally:
-                                await server.wait_closed()
+                                await _wait_websocket_server_closed(server)
             finally:
                 try:
                     if signal_installed:
                         signal.signal(signal.SIGTERM, previous_sigterm)
                 finally:
                     try:
-                        if dashboard is not None:
-                            await dashboard.close_presence()
+                        aclose_adapter = getattr(adapter, "aclose", None) if adapter is not None else None
+                        if inspect.iscoroutinefunction(aclose_adapter):
+                            await aclose_adapter()
                     finally:
                         try:
-                            if dashboard is not None:
-                                await dashboard.close_freestyle()
+                            if dashboard is not None and hasattr(dashboard, "close_presence"):
+                                await dashboard.close_presence()
                         finally:
                             try:
-                                if camera is not None:
-                                    await camera.aclose()
-                            finally:
                                 if dashboard is not None:
-                                    await dashboard.host_audio.close()
+                                    await dashboard.close_freestyle()
+                            finally:
+                                try:
+                                    if camera is not None:
+                                        await camera.aclose()
+                                finally:
+                                    if dashboard is not None:
+                                        await dashboard.host_audio.close()
 
 
 def _seed_environment_token(token_store: RobotTokenStore) -> None:
@@ -474,6 +540,8 @@ def _audit_fields(payload: dict[str, object]) -> dict[str, object]:
 
 
 def main() -> int:
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     args = _parser().parse_args()
     try:
         asyncio.run(_run_production(args))

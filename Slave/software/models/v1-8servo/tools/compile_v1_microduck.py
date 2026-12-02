@@ -1,7 +1,7 @@
 """Compile quantized V1 8-DOF MicroDuck policy weights for on-chip ESP32-P4 control.
 
 Standard Python only so both host CMake and ESP-IDF builds run without extra packages.
-Imports a trained V1 policy.onnx (540 -> 128 -> 64 -> 32 -> 8, ELU/Tanh) into:
+Imports a trained V1 policy.onnx (304 -> 128 -> 64 -> 32 -> 8, ELU/Tanh) into:
   - Slave/software/models/v1-8servo/motions/microduck/policy.bin
   - Slave/software/models/v1-8servo/motions/microduck/manifest.json
   - Slave/software/models/v1-8servo/motions/microduck/v1_microduck_data.c
@@ -195,6 +195,7 @@ def import_onnx(
     manifest = {
         "schema": meta.get("ainekio_schema", "ainekio-v1-neural-gait-v2-cpg"),
         "action": meta.get("ainekio_action", "normalized-joint-deg-v1"),
+        "gait_hz": float(meta.get("ainekio_gait_hz", "1.8")),
         "source_onnx_sha256": hashlib.sha256(onnx_path.read_bytes()).hexdigest(),
         "policy_bin_sha256": hashlib.sha256(bin_path.read_bytes()).hexdigest(),
         "hidden_dims": [h0, h1, h2],

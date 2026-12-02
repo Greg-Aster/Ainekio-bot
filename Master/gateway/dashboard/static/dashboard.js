@@ -107,9 +107,18 @@
   ];
 
   const bodyCalibrationFields = ["channel", "center", "home_deg", "us_per_degree"];
-  // Rearward assembly reference: SERVO_ASSEMBLY.md and the 0.8.59 journal.
+  // Rearward assembly reference (SERVO_ASSEMBLY.md): Study A 28-16-31-37 carrier
+  // horizontal rearward (-30.87°) and crank resting just above carrier snout (-130.00°).
   // Common model angles; per-servo measured Home pulses and invert remain individual.
-  const rearwardHomeDegrees = [0, -30.87, -117.68];
+  const rearwardHomeDegrees = [0, -30.87, -130];
+  function isP4Model(entry) {
+    if (!entry) return false;
+    if (entry.model === "v2-12servo" || entry.model === "v3-12servo") return true;
+    const features = entry.features || [];
+    return entry.model === "v1-8servo" && (
+      features.includes("body_calibration_v2") || features.includes("body_capabilities_v1")
+    );
+  }
   const bodyCalibrationEnabled = () => Boolean(calibrationEntry && calibrationEntry.model === "v2-12servo" &&
     (calibrationEntry.features || []).includes("body_calibration_v2"));
 
@@ -233,9 +242,9 @@
       faceRequestGeneration++;
     }
     faceAvailable = available;
-    // This gallery previews the P4's wide color library. V1 retains its manual
-    // asset control rather than presenting color previews it cannot display.
-    byId("faces-section").hidden = Boolean(entry && entry.model !== "v2-12servo");
+    // This gallery previews the P4's wide color library. Legacy S3 V1 retains its
+    // manual asset control rather than presenting color previews it cannot display.
+    byId("faces-section").hidden = Boolean(entry && entry.model !== "v2-12servo" && !(entry.features || []).includes("face_feedback_v1"));
     document.querySelectorAll("[data-face-expression]").forEach((button) => {
       button.disabled = !available;
     });
@@ -810,7 +819,7 @@
 
   function walkingParameters(steps, direction = byId("walk-direction").value) {
     const params = { dir: directionalWalking ? direction : "fwd", steps };
-    if (!neuralWalking && calibrationEntry?.model === "v2-12servo") params.source = "native";
+    if (!neuralWalking && isP4Model(calibrationEntry)) params.source = "native";
     if (directionalWalking) params.gait = byId("walk-gait").value;
     if (!variableWalking) return params;
     if (byId("walk-mode").value === "auto") params.speed = Number(byId("walk-speed").value);
@@ -1460,20 +1469,28 @@
   }
 
   function renderWalkSystemControls(entry = calibrationEntry) {
-    neuralWalking = entry?.active_walk
+    const hostNominalSupported = !entry || (entry.features || []).includes("walk_nominal_v1");
+    neuralWalking = hostNominalSupported && (entry?.active_walk
       ? entry.active_walk.source === "host"
       : walkSystemEdited
         ? Boolean(byId("walk-system").checked)
-        : entry?.walking_source?.source === "neural";
-    const microduckOrNeural = neuralWalking || entry?.model === "v2-12servo";
+        : entry?.walking_source?.source === "neural");
+    if (byId("walk-system")) byId("walk-system").disabled = Boolean(entry && !hostNominalSupported);
+    const microduckOrNeural = neuralWalking || isP4Model(entry);
     byId("walk-gait-field").hidden = microduckOrNeural;
     byId("walk-mode-field").hidden = microduckOrNeural;
     byId("walk-continuous-field").hidden = microduckOrNeural;
     byId("walk-native-hint").hidden = neuralWalking;
     byId("walk-neural-hint").hidden = !neuralWalking;
     if (byId("cockpit-walk-system-toggle")) {
+      byId("cockpit-walk-system-toggle").disabled = Boolean(entry && !hostNominalSupported);
       byId("cockpit-walk-system-toggle").checked = Boolean(neuralWalking);
-      text("cockpit-walk-system-state", neuralWalking ? "Host neural policy active" : "On-chip MicroDuck (50 Hz P4) active");
+      const chipLabel = entry?.model === "v1-8servo"
+        ? "On-chip V1 MicroDuck (1.8 Hz CPG, 50 Hz) active"
+        : entry?.model === "v3-12servo"
+          ? "On-chip V3 MicroDuck (50 Hz) active"
+          : "On-chip MicroDuck (50 Hz P4) active";
+      text("cockpit-walk-system-state", neuralWalking ? "Host neural policy active" : chipLabel);
     }
     if (byId("walk-neural-quick-controls")) byId("walk-neural-quick-controls").hidden = !neuralWalking;
     if (microduckOrNeural) {
@@ -2050,7 +2067,7 @@
     byId("calibration-home-reference").value = reference;
     text("calibration-home-reference-help", reference === "rearward" ?
       `Capture assigns ${rearwardHomeDegrees[id % 3].toFixed(2)}° to this measured shaft position. ` +
-      "Use matching rearward carrier/crank poses on all four legs; this is the existing assembly model reference. The crank reference is photo-estimated." :
+      "Use matching rearward poses on all four legs: carrier horizontal backward (-30.87°) and crank just touching/clearing the carrier top (-130.00°)." :
       "Capture keeps the Model angle at Home entered above and assigns it to the measured shaft position. Enter the angle of your known physical pose.");
   }
 
@@ -2329,7 +2346,7 @@
 
   function renderCalibration() {
     const p4 = bodyCalibrationEnabled();
-    const legacy = calibrationEntry && (!calibrationEntry.model || calibrationEntry.model === "v1-8servo");
+    const legacy = calibrationEntry && !isP4Model(calibrationEntry) && (!calibrationEntry.model || calibrationEntry.model === "v1-8servo");
     const online = calibrationEntry && calibrationEntry.connection_state !== "stale";
     const editing = online && (legacy || (p4 && calibrationEntry.mode === "calibrate" && calibrationData));
     const moving = editing && (!p4 || calibrationData.ready);
@@ -2882,7 +2899,7 @@
       event.preventDefault();
       const form = event.currentTarget;
       const values = new FormData(form);
-      if (calibrationEntry && (!calibrationEntry.model || calibrationEntry.model === "v1-8servo"))
+      if (calibrationEntry && !isP4Model(calibrationEntry) && (!calibrationEntry.model || calibrationEntry.model === "v1-8servo"))
         command("/api/calibration/limits", { id: Number(values.get("id")), min: Number(values.get("min")), center: Number(values.get("center")), max: Number(values.get("max")), invert: form.elements.invert.checked }, "Joint limits staged");
     });
     byId("body-calibration-form").addEventListener("submit", (event) => {
@@ -3587,7 +3604,7 @@
     }
     if (Date.now() - behaviorReadAt > 5000) void refreshBehaviorControl();
     const status = entry && entry.status;
-    const legacyBody = entry && (!entry.model || entry.model === "v1-8servo");
+    const legacyBody = entry && !isP4Model(entry) && (!entry.model || entry.model === "v1-8servo");
     availableBodyCommands = !entry || entry.connection_state === "stale" ? [] :
       Array.isArray(entry.robot_commands) ? entry.robot_commands :
         legacyBody && (!entry.capabilities || entry.capabilities.motion === true) ? null : [];
@@ -3601,10 +3618,10 @@
       button.disabled = !bodyCommandAvailable(name) ||
         (availableBodyCommands === null && button.hasAttribute("data-requires-declaration"));
     });
-    directionalWalking = Boolean(entry && entry.model === "v2-12servo" && (entry.features || []).includes("walk_controls_v2"));
+    directionalWalking = Boolean(isP4Model(entry) && (entry.features || []).includes("walk_controls_v2"));
     steeringSupported = Boolean(directionalWalking && (entry.features || []).includes("walk_steering_v1"));
     lateralSupported = Boolean(steeringSupported && (entry.features || []).includes("walk_lateral_v1"));
-    variableWalking = directionalWalking || Boolean(entry && entry.model === "v2-12servo" && (entry.features || []).includes("walk_controls_v1"));
+    variableWalking = directionalWalking || Boolean(isP4Model(entry) && (entry.features || []).includes("walk_controls_v1"));
     runningSupported = false;
     crabSupported = false;
     byId("walk-gait").querySelector('[value="crab"]').disabled = !crabSupported;
@@ -3856,6 +3873,8 @@
 
   let simHydrated = false;
   let simBusy = false;
+  let simLastRelay = null;
+  let simLastStatus = null;
 
   function showSimResult(message, isError = false) {
     const out = byId("sim-result");
@@ -3868,6 +3887,7 @@
     const summary = byId("sim-status-summary");
     const form = byId("sim-config-form");
     if (!summary || !form || !sim) return;
+    simLastStatus = sim;
     const settings = sim.settings || {};
     if (!simHydrated) {
       if (byId("sim-model") && settings.model) byId("sim-model").value = settings.model;
@@ -3890,6 +3910,8 @@
     const headless = sim.headless || {};
     const robot = sim.robot || {};
     const localSrv = sim.local_server || {};
+    const relay = sim.relay || {};
+    simLastRelay = relay;
     const parts = [];
     if (headless.running) {
       const hc = headless.config || {};
@@ -3909,8 +3931,17 @@
     } else if (!localSrv.available) {
       parts.push("Local simulator bundle unavailable (remote simulator.ainek.io still ready)");
     }
+    if (relay.running) {
+      const relayDetail = relay.external ? "external" : relay.pid ? `PID ${relay.pid}` : "active";
+      parts.push(`Remote /robot relay ACTIVE (${relay.public_ws_url || settings.remote_ws_url || "Cloudflare"}, ${relayDetail})`);
+    } else if (relay.configured) {
+      parts.push("Remote /robot relay standby (auto-starts on Open remote simulator)");
+    }
     if (headless.error) {
       parts.push(`Note: ${headless.error}`);
+    }
+    if (relay.error) {
+      parts.push(`Relay note: ${relay.error}`);
     }
     summary.textContent = parts.join(" · ");
 
@@ -3919,6 +3950,7 @@
     const localBtn = byId("sim-open-local-button");
     const remoteBtn = byId("sim-open-remote-button");
     const localSrvBtn = byId("sim-local-server-button");
+    const relayBtn = byId("sim-remote-relay-button");
     const roomBtn = byId("sim-copy-room-button");
     const activeRoom = headless.running ? headless.config?.room || "" : "";
     if (startBtn) startBtn.disabled = simBusy || !headless.supported;
@@ -3928,6 +3960,25 @@
       localSrvBtn.textContent = localSrv.running && localSrv.port
         ? `Local web server active (:${localSrv.port})`
         : "Start local web server (:8792)";
+    }
+    if (relayBtn) {
+      if (relay.running && relay.external) {
+        relayBtn.disabled = true;
+        relayBtn.classList?.remove?.("danger-command");
+        relayBtn.textContent = "Remote relay active (external)";
+      } else if (relay.running) {
+        relayBtn.disabled = simBusy;
+        relayBtn.classList?.add?.("danger-command");
+        relayBtn.textContent = "Stop remote relay (active)";
+      } else if (relay.configured) {
+        relayBtn.disabled = simBusy;
+        relayBtn.classList?.remove?.("danger-command");
+        relayBtn.textContent = "Start remote relay (Cloudflare)";
+      } else {
+        relayBtn.disabled = true;
+        relayBtn.classList?.remove?.("danger-command");
+        relayBtn.textContent = "Remote relay unconfigured";
+      }
     }
     if (localBtn) {
       localBtn.disabled = simBusy || !localSrv.available;
@@ -3992,7 +4043,12 @@
     async function runSimAction(op, options = {}) {
       if (simBusy) return null;
       simBusy = true;
-      showSimResult("Working…", false);
+      if (simLastStatus) renderSimulationStatus(simLastStatus);
+      const workingMsg =
+        op === "open_remote" || op === "start_relay"
+          ? "Starting Cloudflare /robot relay and linking virtual robot…"
+          : "Working…";
+      showSimResult(workingMsg, false);
       try {
         const res = await request("/api/simulation", {
           method: "POST",
@@ -4003,6 +4059,7 @@
         return res;
       } catch (error) {
         simBusy = false;
+        if (simLastStatus) renderSimulationStatus(simLastStatus);
         showSimResult(error.message, true);
         return null;
       }
@@ -4033,6 +4090,25 @@
       }
     });
 
+    byId("sim-remote-relay-button")?.addEventListener("click", async () => {
+      if (simLastRelay?.running && !simLastRelay?.external) {
+        const res = await runSimAction("stop_relay");
+        if (res) {
+          showSimResult("Stopped Cloudflare /robot relay.", false);
+          refreshStatus();
+        }
+        return;
+      }
+      const res = await runSimAction("start_relay");
+      if (res?.relay?.running) {
+        showSimResult(
+          `Cloudflare /robot relay active at ${res.relay.public_ws_url || "remote endpoint"} (no browser tab opened).`,
+          false
+        );
+        refreshStatus();
+      }
+    });
+
     byId("sim-open-local-button")?.addEventListener("click", async () => {
       const popup = window.open("about:blank", "_blank");
       const res = await runSimAction("open_tab");
@@ -4057,7 +4133,15 @@
 
     byId("sim-open-remote-button")?.addEventListener("click", async () => {
       const popup = window.open("about:blank", "_blank");
-      const res = await runSimAction("open_tab");
+      try {
+        popup?.document?.write?.(
+          "<!doctype html><meta charset='utf-8'><title>Opening simulator.ainek.io…</title><body style='margin:0;height:100vh;display:grid;place-items:center;background:#0b1017;color:#dbe7f3;font:15px/1.5 system-ui,sans-serif'>Starting Body Control /robot relay and connecting simulator.ainek.io…</body>"
+        );
+        popup?.document?.close?.();
+      } catch {
+        // Ignore cross-origin / popup-blocked cases.
+      }
+      const res = await runSimAction("open_remote");
       const viewerMode = Boolean(res?.launch?.viewer_mode);
       const url = viewerMode ? res?.launch?.remote_viewer_url : res?.launch?.remote_simulator_url;
       if (url) {
@@ -4065,10 +4149,12 @@
         else window.location.assign(url);
         if (viewerMode) {
           showSimResult("Opened remote multiplayer room viewer tab (24/7 background robot stays active).", false);
+        } else if (res?.launch?.started_relay) {
+          showSimResult("Started Cloudflare /robot relay, opened simulator.ainek.io, and linked virtual robot.", false);
         } else if (res?.launch?.stopped_solo_headless) {
-          showSimResult("Stopped Solo background runner and opened remote simulator tab.", false);
+          showSimResult("Stopped Solo background runner and opened simulator.ainek.io with active relay.", false);
         } else {
-          showSimResult("Opened remote simulator and passed one-time #hash credentials.", false);
+          showSimResult("Opened simulator.ainek.io and linked virtual robot.", false);
         }
         refreshStatus();
       } else {
@@ -4077,13 +4163,17 @@
     });
 
     byId("sim-copy-pair-button")?.addEventListener("click", async () => {
-      const res = await runSimAction("prepare");
+      const res = await runSimAction("prepare", {
+        ensure_relay: Boolean(simLastRelay?.configured),
+      });
       const code = res?.launch?.pairing_code;
       if (code) {
+        const relayMsg = res?.launch?.started_relay ? " (started Cloudflare /robot relay)" : "";
         await copyText(
           code,
-          "Copied remote pairing code! Paste it into External Body Control Link on simulator.ainek.io."
+          `Copied remote pairing code${relayMsg}! Paste it into External Body Control Link on simulator.ainek.io.`
         );
+        refreshStatus();
       }
     });
 
@@ -4485,7 +4575,11 @@
           const labelId = formatRunId(run.id);
           const kindLabel = run.kind === 'microduck-mjlab'
             ? (run.id.startsWith('8533681d') ? 'microduck (v12)' : 'microduck')
-            : run.kind || 'simulation';
+            : run.kind === 'v1-microduck-mjlab'
+              ? `V1 MicroDuck (${run.gait_hz || 1.8} Hz CPG)`
+              : run.kind === 'v3-microduck-mjlab'
+                ? 'V3 MicroDuck'
+                : run.kind || 'simulation';
           return `${labelId} · ${kindLabel} · ${run.state} · ${(run.steps || 0).toLocaleString()} RL steps`;
         };
         const nextSig = status.runs.map(r => `${r.id}:${r.state}:${r.steps}:${r.has_policy}`).join('|');
@@ -4500,11 +4594,12 @@
         }
         if (op === 'load' && status.model_id) select.value = status.model_id;
         else if (status.runs.some(run => run.id === model)) select.value = model;
+        else if (calibrationEntry?.model === 'v1-8servo' && status.runs.some(run => run.id === 'v1-microduck-p4')) select.value = 'v1-microduck-p4';
         else if (status.model_id) select.value = status.model_id;
         for (const quickId of ['walk-neural-model-select', 'cockpit-neural-model-select']) {
           const quickSelect = byId(quickId);
           if (quickSelect && document.activeElement !== quickSelect) {
-            const runnable = status.runs.filter(run => run.has_policy && (run.kind === 'microduck-mjlab' || run.id === status.model_id));
+            const runnable = status.runs.filter(run => run.has_policy && run.host_loadable !== false && (run.kind === 'microduck-mjlab' || run.id === status.model_id));
             const quickSig = runnable.map(r => `${r.id}:${r.steps}`).join('|');
             if (quickSelect.dataset.sig !== quickSig) {
               quickSelect.dataset.sig = quickSig;
@@ -4541,17 +4636,18 @@
     }
     function renderRun(status, op = 'status', result = {}) {
         const run = status.runs.find(run => run.id === byId('neural-gait-model').value);
+        const embeddedOnChip = run?.kind === 'v1-microduck-mjlab' || run?.kind === 'v3-microduck-mjlab';
         byId('neural-gait-resume').disabled = run?.kind !== 'microduck-mjlab';
-        byId('neural-gait-render').disabled = !run;
-        byId('neural-gait-progress').disabled = !run;
-        byId('neural-gait-load').disabled = !run?.has_policy;
+        byId('neural-gait-render').disabled = !run || embeddedOnChip;
+        byId('neural-gait-progress').disabled = !run || embeddedOnChip;
+        byId('neural-gait-load').disabled = !run?.has_policy || embeddedOnChip;
         text('neural-gait-measurement-note',
           'Latest checkpoint: requested versus measured movement. Values are forward/lateral m/s and turn rad/s, grouped across the simulated trials.');
         const phase = run?.state === 'evaluating'
           ? `Evaluating ${run.evaluation_purpose === 'standing_baseline' ? 'standing baseline' : run.evaluation_purpose === 'source_policy_baseline' ? 'starting policy baseline' : run.evaluation_purpose === 'final_candidate' ? 'final candidate' : 'checkpoint'}${run.total_episodes != null ? ` · ${run.completed_episodes}/${run.total_episodes} trials` : ''}`
           : run?.state;
         const comparison = run?.progress_video?.footage_scope === 'initial_final_matched_trial';
-        const footageProgress = !run ? '' : comparison
+        const footageProgress = !run || embeddedOnChip ? '' : comparison
           ? ` · before/after video: ${run.progress_video.checkpoint_ids?.length || 0} matched trials${run.rendering ? ' (rendering)' : ''}`
           : !run.progress_video && run.automatic_footage
             ? ` · before/after video ${run.rendering ? 'rendering' : 'after training'}`
@@ -4560,8 +4656,11 @@
         const origin = Number.isFinite(initialization?.source_rl_steps)
           ? `Transferred weights from ${initialization.source_rl_steps.toLocaleString()} prior RL steps · `
           : '';
+        const deployNote = embeddedOnChip
+          ? ` · Embedded at 50 Hz in ${run.model || 'P4'} firmware & simulator.ainek.io (On-chip MicroDuck). Simulation only.`
+          : '. Simulation only.';
         text('neural-gait-summary', run
-          ? `${phase} · ${origin}${(run.steps || 0).toLocaleString()} ${run.initialization ? 'new ' : ''}RL steps · ${run.checkpoints?.length || 0} saved checkpoints${footageProgress}. Simulation only.`
+          ? `${phase} · ${origin}${(run.steps || 0).toLocaleString()} ${run.initialization ? 'new ' : ''}RL steps · ${embeddedOnChip ? `${run.gait_hz || 1.8} Hz CPG` : `${run.checkpoints?.length || 0} saved checkpoints`}${footageProgress}${deployNote}`
           : 'No training runs yet.');
         byId('neural-gait-checkpoints').replaceChildren(...(run?.checkpoints || []).map(row => {
           const tr = document.createElement('tr');
@@ -4580,7 +4679,7 @@
           cell.append(button); tr.append(cell);
           return tr;
         }));
-        const commandResults = run?.checkpoints?.at(-1)?.evaluation?.command_results;
+        const commandResults = run?.checkpoints?.at(-1)?.evaluation?.command_results || run?.evaluation?.command_results;
         const trackingRows = (commandResults || []).map(row => {
           const tr = document.createElement('tr');
           const measured = [...row.measured_velocity_command_m_s, row.measured_yaw_rate_rad_s];

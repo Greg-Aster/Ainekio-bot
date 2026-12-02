@@ -1119,8 +1119,17 @@ class CameraFramePlugin:
         def close_depth():
             if self._depth_motion is not None:
                 self._depth_motion.close()
-        await asyncio.get_running_loop().run_in_executor(self._metric_executor, close_depth)
-        await asyncio.to_thread(self._metric_executor.shutdown, wait=True, cancel_futures=True)
+        try:
+            await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(self._metric_executor, close_depth),
+                timeout=5.0,
+            )
+            await asyncio.wait_for(
+                asyncio.to_thread(self._metric_executor.shutdown, wait=True, cancel_futures=True),
+                timeout=5.0,
+            )
+        except TimeoutError:
+            self._metric_executor.shutdown(wait=False, cancel_futures=True)
         if self._worker is not None:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
@@ -1129,4 +1138,10 @@ class CameraFramePlugin:
             self._queue.task_done()
         # Cancellation cannot interrupt native inference already on the thread.
         # Wait for it without blocking the event loop; its result is discarded.
-        await asyncio.to_thread(self._executor.shutdown, wait=True, cancel_futures=True)
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._executor.shutdown, wait=True, cancel_futures=True),
+                timeout=5.0,
+            )
+        except TimeoutError:
+            self._executor.shutdown(wait=False, cancel_futures=True)

@@ -129,6 +129,7 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.hotspot = hotspot if hotspot is not None else RobotHotspot()
         self.environment_adapter = environment_adapter
         self._camera_condition = threading.Condition()
+        self._closing = False
         self._camera_frames: dict[str, tuple[int, bytes, dict]] = {}
         self._camera_snapshots: dict[str, tuple[int, bytes, dict]] = {}
         gateway.subscribe_frames(self._record_camera_frame)
@@ -156,6 +157,9 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.control_settings = saved
 
     def server_close(self) -> None:
+        with self._camera_condition:
+            self._closing = True
+            self._camera_condition.notify_all()
         try:
             self.simulation.close()
         finally:
@@ -517,7 +521,7 @@ class DashboardHttpServer(ThreadingHTTPServer):
                 frame[2].get("origin_id") == request_sequence and frame[2].get("epoch") == epoch))
 
         with self._camera_condition:
-            if not self._camera_condition.wait_for(frame_is_new, timeout=timeout):
+            if not self._camera_condition.wait_for(lambda: self._closing or frame_is_new(), timeout=timeout) or self._closing:
                 return None
             return frames[robot_id]
 
@@ -1351,8 +1355,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self.server.simulation.prepare(payload, request_host=req_host, client_host=cli_host, rotate=False)
             if op == "open_tab":
                 return self.server.simulation.prepare(payload, request_host=req_host, client_host=cli_host, rotate=False, for_tab=True)
+            if op == "open_remote":
+                return self.server.simulation.prepare(
+                    payload,
+                    request_host=req_host,
+                    client_host=cli_host,
+                    rotate=False,
+                    for_tab=True,
+                    ensure_relay=True,
+                )
             if op == "start_local_server":
                 return self.server.simulation.start_local_server(request_host=req_host, client_host=cli_host)
+            if op == "start_relay":
+                return self.server.simulation.start_remote_relay(payload, request_host=req_host, client_host=cli_host)
+            if op == "stop_relay":
+                return self.server.simulation.stop_remote_relay(request_host=req_host, client_host=cli_host)
             if op == "rotate_token":
                 return self.server.simulation.prepare(payload, request_host=req_host, client_host=cli_host, rotate=True)
             if op == "start_headless":

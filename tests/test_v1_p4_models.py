@@ -171,15 +171,18 @@ class V1NeuralPoseContractTests(unittest.TestCase):
     def test_exported_v1_onnx_policies_if_present(self):
         try:
             import numpy as np
-            import onnxruntime as ort
+            import onnx
+            from onnx.reference import ReferenceEvaluator
         except ImportError:
-            self.skipTest("onnxruntime/numpy not installed in this venv")
+            self.skipTest("onnx/numpy not installed in this venv")
 
         gait_onnx = ROOT / "build" / "neural-gait" / "v1-microduck-p4" / "policy.onnx"
         if gait_onnx.exists():
-            sess = ort.InferenceSession(str(gait_onnx), providers=["CPUExecutionProvider"])
-            inp = sess.get_inputs()[0]
-            self.assertEqual(inp.shape[-1], 304)
+            gait_model = onnx.load(str(gait_onnx))
+            sess = ReferenceEvaluator(gait_model)
+            inp = gait_model.graph.input[0]
+            in_dim = inp.type.tensor_type.shape.dim[-1].dim_value
+            self.assertEqual(in_dim, 304)
             out = sess.run(None, {inp.name: np.zeros((1, 304), dtype=np.float32)})[0]
             self.assertEqual(out.shape, (1, 8))
             self.assertTrue(np.all(np.isfinite(out)))
@@ -187,9 +190,11 @@ class V1NeuralPoseContractTests(unittest.TestCase):
 
         pose_onnx = ROOT / "experiments" / "freestyle" / "artifacts" / "neural_pose_v1" / "policy.onnx"
         if pose_onnx.exists():
-            sess = ort.InferenceSession(str(pose_onnx), providers=["CPUExecutionProvider"])
-            inp = sess.get_inputs()[0]
-            self.assertEqual(inp.shape[-1], V1_POSE_OBS_SIZE)
+            pose_model = onnx.load(str(pose_onnx))
+            sess = ReferenceEvaluator(pose_model)
+            inp = pose_model.graph.input[0]
+            in_dim = inp.type.tensor_type.shape.dim[-1].dim_value
+            self.assertEqual(in_dim, V1_POSE_OBS_SIZE)
             rng = np.random.default_rng(13)
             obs_p, obs_s, act_p, act_s = v1_pose_mirror_tables()
             for _ in range(4):
@@ -201,6 +206,133 @@ class V1NeuralPoseContractTests(unittest.TestCase):
                 ym = sess.run(None, {inp.name: xm})[0]
                 ym_un = ym[:, act_p] * np.asarray(act_s, dtype=np.float32)
                 self.assertLess(float(np.max(np.abs(y - ym_un))), 1e-4)
+
+
+class V1BodyControlIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_virtual_and_physical_v1_p4_support_variable_and_steered_walking(self):
+        try:
+            from gateway.server.service import GatewayConnection, GatewayError, GatewayService, GatewayServiceConfig
+            from gateway.environment_adapter import EnvironmentAdapter, EnvironmentAdapterConfig
+            from tests.test_p4_foundation import Socket
+        except ImportError:
+            self.skipTest("gateway dependencies unavailable in this venv")
+
+        for label, fw, features in (
+            (
+                "virtual-v1-sim",
+                "virtual-v1-sim",
+                (
+                    "body_capabilities_v1",
+                    "body_commands_v1",
+                    "command_deadline_v1",
+                    "walk_controls_v2",
+                    "walk_steering_v1",
+                    "walk_lateral_v1",
+                    "room_chat_v1",
+                ),
+            ),
+            (
+                "physical-v1-p4",
+                "p4-v1",
+                (
+                    "body_calibration_v2",
+                    "body_capabilities_v1",
+                    "body_commands_v1",
+                    "command_deadline_v1",
+                    "walk_controls_v2",
+                    "walk_steering_v1",
+                    "walk_lateral_v1",
+                ),
+            ),
+        ):
+            with self.subTest(body=label):
+                gw = GatewayService(GatewayServiceConfig(tokens={"v1-bot": "secret"}), clock=lambda: 100.0)
+                sock = Socket()
+                conn = GatewayConnection(
+                    gw,
+                    sock,
+                    "v1-bot",
+                    3,
+                    features,
+                    model="v1-8servo",
+                    firmware=fw,
+                    capabilities={
+                        "motion": True,
+                        "camera": True,
+                        "speaker": True,
+                        "microphone": True,
+                        "display": True,
+                        "commands": ["stand", "walk", "backward", "left", "right", "crawl", "stop"],
+                    },
+                )
+                conn.observe_body_clock({"clock_ms": 5000})
+                gw._connections["v1-bot"] = conn
+                self.assertTrue(conn.is_p4_body)
+
+                seq = await gw.queue_intent(
+                    "walk",
+                    {"dir": "fwd", "steps": 0, "gait": "walk", "speed": 100, "forward": 85, "turn": -25, "lateral": 15},
+                    robot_id="v1-bot",
+                    received_at=100.0,
+                )
+                await conn._handle_control({"t": "ack", "seq": seq})
+                upd = await gw.queue_intent(
+                    "walk",
+                    {"dir": "fwd", "steps": 0, "gait": "walk", "speed": 60, "forward": 50, "turn": 30, "lateral": 0, "update": seq},
+                    robot_id="v1-bot",
+                    received_at=100.0,
+                )
+                await conn._handle_control({"t": "ack", "seq": upd})
+                fin = await gw.queue_intent(
+                    "walk",
+                    {"dir": "fwd", "steps": 0, "gait": "walk", "speed": 0, "update": seq},
+                    robot_id="v1-bot",
+                    received_at=100.0,
+                )
+                await conn._handle_control({"t": "ack", "seq": fin})
+                self.assertIn(seq, conn.pending)
+                await conn._handle_control({"t": "done", "seq": seq})
+                self.assertNotIn(seq, conn.pending)
+
+                adapter = EnvironmentAdapter(gw, EnvironmentAdapterConfig(receipt_path=":memory:", token="tok"))
+                self.addCleanup(adapter.receipts.close)
+                obs = adapter._observation()
+                self.assertTrue(obs["state"]["activeMovementUpdates"]["available"])
+                self.assertIn("lateral", obs["state"]["activeMovementUpdates"]["controls"])
+
+        # Legacy ESP32-S3 V1 without P4 capabilities must still reject variable/steered walking
+        gw_legacy = GatewayService(GatewayServiceConfig(tokens={"v1-s3": "secret"}), clock=lambda: 100.0)
+        sock_legacy = Socket()
+        legacy = GatewayConnection(gw_legacy, sock_legacy, "v1-s3", 1, (), model="v1-8servo")
+        gw_legacy._connections["v1-s3"] = legacy
+        self.assertFalse(legacy.is_p4_body)
+        with self.assertRaises(GatewayError):
+            await legacy.send_command({"t": "intent", "name": "walk", "dir": "fwd", "steps": 0, "speed": 80}, received_at=100.0)
+
+    def test_neural_gait_catalog_includes_v1_microduck_p4_with_scenario_metrics(self):
+        import tempfile
+
+        v1_dir = ROOT / "build" / "neural-gait" / "v1-microduck-p4"
+        if not (v1_dir / "manifest.json").is_file():
+            self.skipTest("v1-microduck-p4 artifact directory not present")
+        try:
+            from gateway.neural_gait.server import Runtime
+        except ImportError:
+            self.skipTest("neural_gait dependencies unavailable in this venv")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "v1-microduck-p4").symlink_to(v1_dir, target_is_directory=True)
+            rt = Runtime(tmp)
+            status = rt.status()
+        v1_run = next((r for r in status["runs"] if r["id"] == "v1-microduck-p4"), None)
+        self.assertIsNotNone(v1_run)
+        self.assertEqual(v1_run["kind"], "v1-microduck-mjlab")
+        self.assertEqual(v1_run["model"], "v1-8servo")
+        self.assertAlmostEqual(float(v1_run["gait_hz"]), 1.8)
+        self.assertTrue(v1_run["has_policy"])
+        self.assertFalse(v1_run["host_loadable"])
+        cmd_results = v1_run["evaluation"]["command_results"]
+        self.assertGreaterEqual(len(cmd_results), 10)
 
 
 if __name__ == "__main__":

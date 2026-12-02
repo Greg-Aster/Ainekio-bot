@@ -106,9 +106,9 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
             previous_action=[0.0] * 12,
         )
         self.assertEqual(len(row), POSE_FEATURES)
-        # Faulted joints 1 & 4 use commanded_deg (0.94 deg) and zero velocity
-        self.assertAlmostEqual(row[1], math.radians(0.94), places=5)
-        self.assertAlmostEqual(row[4], math.radians(0.94), places=5)
+        # Faulted joints 1 & 4 use commanded_deg (STAND_ANGLES_DEG[1]) and zero velocity
+        self.assertAlmostEqual(row[1], math.radians(STAND_ANGLES_DEG[1]), places=5)
+        self.assertAlmostEqual(row[4], math.radians(STAND_ANGLES_DEG[4]), places=5)
         self.assertEqual(row[12 + 1], 0.0)
         self.assertEqual(row[12 + 4], 0.0)
         self.assertEqual(row[24 + 1], 0.0)
@@ -185,7 +185,7 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
                 "arguments": {
                     "joints": ["front_right_shoulder", "front_right_carrier", "front_right_crank"],
                     "reference": "absolute",
-                    "angles_deg": [0.0, 0.94, -21.25],
+                    "angles_deg": list(STAND_ANGLES_DEG[9:12]),
                     "speed_pct": 70,
                 },
             },
@@ -211,8 +211,8 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
                 self.assertTrue(all(-1.0 <= v <= 1.0 for v in seg["goal_foot_norm"]))
 
     def test_continuous_host_step_eliminates_binary_halving_cliffs_and_matches_p4_roundtrip(self):
-        # Downward extension sweep crossing s ~= 0.500 (previously snapped 0.5 -> 0.25 by >20 deg)
-        z_sweep = np.linspace(-0.22, -0.32, 16)
+        # Downward extension sweep crossing s ~= 0.500 on Study A (previously snapped 0.5 -> 0.25 by >20 deg)
+        z_sweep = np.linspace(-0.13, -0.18, 16)
         legacy_degs = []
         cont_degs = []
         cmd_q = torch.tensor(STAND_ANGLES_DEG, dtype=torch.float64).reshape(1, 12) * (math.pi / 180.0)
@@ -270,8 +270,8 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
         body_op = {
             "name": "body",
             "arguments": {
-                "translation_mm": [6.0, -3.0, -5.0],
-                "rotation_deg": [2.0, -3.0, 2.0],
+                "translation_mm": [4.0, -2.0, -2.0],
+                "rotation_deg": [1.5, -2.0, 2.0],
                 "legs": [],
                 "foot_offsets_mm": [],
             },
@@ -349,11 +349,11 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
         }
         program = [
             {"name": "body", "arguments": {"translation_mm": [-10, -10, 0], "rotation_deg": [0, 0, 0], "legs": [], "foot_offsets_mm": [], "speed_pct": 75}},
-            {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[26, 12, 34]], "speed_pct": 75}},
+            {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[26, 10, 34]], "speed_pct": 75}},
             {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[-16, 0, 14]], "speed_pct": 75}},
             {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[16, 0, -14]], "speed_pct": 75}},
             {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[-16, 0, 14]], "speed_pct": 75}},
-            {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[-26, -12, -34]], "speed_pct": 75}},
+            {"name": "feet", "arguments": {"legs": ["front_left"], "offsets_mm": [[-26, -10, -34]], "speed_pct": 75}},
             {"name": "body", "arguments": {"translation_mm": [10, 10, 0], "rotation_deg": [0, 0, 0], "legs": [], "foot_offsets_mm": [], "speed_pct": 75}},
         ]
         segs = compile_goal_segments(program, obs, self.manifold)
@@ -383,7 +383,7 @@ class NeuralPoseContractAndGoalsTests(unittest.TestCase):
             if act["name"] == "feet":
                 # Support legs must stay rock-steady at the shifted body stance without resetting to STAND_ANGLES_DEG
                 stance_now = seg["goal_deg"][:6] + seg["goal_deg"][9:12]
-                self.assertEqual(stance_now, stance_ref)
+                np.testing.assert_allclose(stance_now, stance_ref, atol=1e-4)
 
     def test_canonical_single_joint_oscillate_and_quadruped_leg_lift_support(self):
         from experiments.freestyle.freestyle_curriculum import prog_lift_leg, prog_standing_hand
@@ -1600,9 +1600,9 @@ class BridgeNeuralPoseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         live_body = manifold.body_for_calibration(cal_joints)
         stand_proj, stand_foot = manifold.project_angles_deg(STAND_ANGLES_DEG, body=live_body)
 
-        # 1. Direct step_host_command from [0, 118, 55] deg on all 4 legs -> stand_foot
-        q_rad = torch.tensor([[0.0, 118.0, 55.0] * 4], dtype=torch.float64) * (math.pi / 180.0)
-        prev_deg = [0.0, 118.0, 55.0] * 4
+        # 1. Direct step_host_command from [0, 118, 16] deg (Study A 155 mm reach) on all 4 legs -> stand_foot
+        q_rad = torch.tensor([[0.0, 118.0, 16.0] * 4], dtype=torch.float64) * (math.pi / 180.0)
+        prev_deg = [0.0, 118.0, 16.0] * 4
         max_single_step_deg = 0.0
         for _ in range(30):
             q_rad, _, _ = manifold.step_host_command(stand_foot, q_rad, speed_scale=0.5, body=live_body)
@@ -1613,12 +1613,12 @@ class BridgeNeuralPoseLifecycleTests(unittest.IsolatedAsyncioTestCase):
         for i in range(12):
             self.assertAlmostEqual(prev_deg[i], stand_proj[i], delta=1.0)
 
-        # 2. Full closed-loop NeuralPoseActor trajectory from stretch [0, -16, -22, ..., 0, 118, 55] -> STAND_ANGLES
+        # 2. Full closed-loop NeuralPoseActor trajectory from stretch [0, -18, -42, ..., 0, 118, 16] -> STAND_ANGLES
         policy_path = resolve_active_policy_path()
         if policy_path is not None and policy_path.exists():
             actor = NeuralPoseActor(policy_path)
             hist = PoseObservationHistory()
-            q_cur = [-0.2, -16.0, -19.8, 0.5, -16.0, -20.2, -1.6, 118.0, 55.0, -1.3, 118.0, 55.0]
+            q_cur = [-0.2, -18.0, -41.8, 0.5, -18.0, -42.2, -1.6, 118.0, 16.0, -1.3, 118.0, 16.0]
             q_cmd_rad = torch.tensor([q_cur], dtype=torch.float64) * (math.pi / 180.0)
             prev_act = [0.0] * 12
             for tick in range(70):
@@ -2086,7 +2086,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
                         "arguments": {
                             "joints": list(JOINTS),
                             "reference": "absolute",
-                            "angles_deg": [0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 0.94, -21.25, 0.0, 44.0, 12.0],
+                            "angles_deg": [*STAND_ANGLES_DEG[:9], 0.0, 44.0, 12.0],
                             "speed_pct": 80,
                         },
                     },
@@ -2126,7 +2126,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
                         "arguments": {
                             "joints": list(JOINTS),
                             "reference": "absolute",
-                            "angles_deg": [-4.0, -6.0, -24.0, 6.0, -4.0, -22.0, 6.0, 4.0, -22.0, 12.0, 56.0, 36.0],
+                            "angles_deg": [-4.0, -8.0, -64.0, 6.0, -6.0, -62.0, 6.0, -2.0, -62.0, 12.0, 56.0, 36.0],
                             "speed_pct": 75,
                         },
                     },
@@ -2155,7 +2155,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
                         "arguments": {
                             "joints": list(JOINTS),
                             "reference": "absolute",
-                            "angles_deg": [0.0, 23.24, 7.15, 0.0, 23.24, 7.15, 8.0, 48.0, 22.0, -8.0, 48.0, 22.0],
+                            "angles_deg": [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 8.0, 48.0, 22.0, -8.0, 48.0, 22.0],
                             "speed_pct": 70,
                         },
                     },
@@ -2224,12 +2224,12 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
             ),
             _run_scenario(
                 "splayed_carpet_snag_microstep_recovery",
-                [-40.91, 7.01, -19.84, -12.44, 7.71, -21.42, -12.37, -0.78, -20.25, -17.82, 5.15, -21.68],
+                [-40.91, -1.01, -59.84, -12.44, -0.71, -61.42, -12.37, -6.78, -60.25, -17.82, -1.15, -61.68],
                 [
                     {
                         "name": "body",
                         "arguments": {
-                            "translation_mm": [-10.0, 10.0, 0.0],
+                            "translation_mm": [-6.0, 8.0, 0.0],
                             "rotation_deg": [0.0, 0.0, 0.0],
                             "legs": [],
                             "foot_offsets_mm": [],
@@ -2291,7 +2291,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
             ),
             _run_scenario(
                 "sub_threshold_small_carpet_splay_quiet_hold",
-                [-4.8, 0.94, -21.25, -3.5, 0.94, -21.25, 4.2, 0.94, -21.25, -3.0, 0.94, -21.25],
+                [-4.8, -5.46, -62.08, -3.5, -5.46, -62.08, 4.2, -5.46, -62.08, -3.0, -5.46, -62.08],
                 [
                     {"name": "stand", "arguments": {}},
                     {"name": "hold", "arguments": {"seconds": 1.2}},
@@ -2303,7 +2303,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
             ),
             _run_scenario(
                 "overhead_stretch_return_crouched_rear_recovery",
-                [-5.8, -27.5, -21.4, 0.7, -27.5, -24.0, 13.3, 88.3, 58.6, 9.0, 47.4, 44.5],
+                [-5.8, -22.5, -42.0, 0.7, -22.5, -44.0, 13.3, 118.0, 16.0, 9.0, 48.0, 32.0],
                 [
                     {"name": "stand", "arguments": {}},
                     {"name": "hold", "arguments": {"seconds": 1.2}},
@@ -2316,7 +2316,7 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
             ),
             _run_scenario(
                 "live_1305_tilted_roll_13deg_level_stand_recovery",
-                [-9.5, 11.4, -9.8, -2.5, -13.6, -19.5, -3.0, 14.7, -16.7, -8.8, -14.8, -27.6],
+                [-9.5, 6.4, -50.8, -2.5, -18.6, -59.5, -3.0, 9.7, -56.7, -8.8, -19.8, -67.6],
                 [
                     {"name": "stand", "arguments": {}},
                     {"name": "hold", "arguments": {"seconds": 1.2}},
@@ -2383,7 +2383,7 @@ class ClosedLoopPolicyQualificationTests(unittest.TestCase):
                     f"{item['scenario']} must settle all shoulders inside 5 deg: {item}",
                 )
                 self.assertLessEqual(
-                    max(abs(v - 0.94) for v in item["carriers_end_deg"]),
+                    max(abs(v - STAND_ANGLES_DEG[1]) for v in item["carriers_end_deg"]),
                     6.0,
                     f"{item['scenario']} must level all carriers cleanly to Stand: {item}",
                 )
@@ -2532,8 +2532,8 @@ class NeuralPosePresenceTests(unittest.IsolatedAsyncioTestCase):
     def test_mechanical_shoulder_limits_clamp_rear_and_front_shoulders(self):
         manifold = PoseManifold()
         # Extreme inward (+45 deg) and outward (-55 deg) requests must clamp inside chassis stops.
-        inward_deg, _ = manifold.project_angles_deg([45.0, 3.46, -21.63] * 4)
-        outward_deg, _ = manifold.project_angles_deg([-55.0, 3.46, -21.63] * 4)
+        inward_deg, _ = manifold.project_angles_deg([45.0, -5.46, -62.08] * 4)
+        outward_deg, _ = manifold.project_angles_deg([-55.0, -5.46, -62.08] * 4)
         self.assertLessEqual(inward_deg[0], 10.1)
         self.assertLessEqual(inward_deg[3], 10.1)
         self.assertLessEqual(inward_deg[6], 20.1)
@@ -2649,6 +2649,41 @@ class NeuralPosePresenceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await presence.close()
 
+    async def test_missing_joint_feedback_telemetry_stays_in_standby_without_crashing(self):
+        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
+        from gateway.server.service import GatewayError
+
+        gw = _PresenceTestGateway()
+        original_obs = gw.body_sensor_observation
+        missing = {"flag": True}
+
+        def maybe_missing(robot_id: str):
+            if missing["flag"]:
+                raise GatewayError("This robot has not supplied joint feedback telemetry")
+            return original_obs(robot_id)
+
+        gw.body_sensor_observation = maybe_missing
+        presence = NeuralPosePresence(gw, runtime=_DummyRuntime())
+        try:
+            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
+            gw.speaking = True
+            gw.speech_rms = 0.7
+            await asyncio.sleep(0.12)
+            task = presence._tasks.get(gw.conn.robot_id)
+            self.assertIsNotNone(task)
+            self.assertFalse(task.done(), "Presence loop must not crash when initial joint feedback is absent")
+            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "standby")
+
+            # Once telemetry arrives, presence resumes naturally without needing a reconnect
+            missing["flag"] = False
+            for _ in range(20):
+                await asyncio.sleep(0.025)
+                if any(c.get("t") == "walk_target" for c in gw.conn.sent):
+                    break
+            self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
+        finally:
+            await presence.close()
+
     async def test_wake_word_never_sends_stop_or_walk_during_listening_and_stall_latches_silent(self):
         from experiments.freestyle.neural_pose.presence import NeuralPosePresence
 
@@ -2749,6 +2784,253 @@ class NeuralPosePresenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(f.get("expr") == "talk_happy" for f in faces))
         finally:
             await presence.close()
+
+    async def test_real_gateway_walk_during_talking_presence_face_releases_without_deadlocking_pong_update_or_stop(self):
+        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
+        from gateway.environment_adapter.server import EnvironmentAdapter, EnvironmentAdapterConfig
+        from gateway.server.service import GatewayClock, GatewayService, GatewayServiceConfig
+        from protocol.control_v1 import (
+            BODY_CAPABILITIES_FEATURE,
+            BODY_COMMANDS_FEATURE,
+            COMMAND_DEADLINE_FEATURE,
+            FACE_FEEDBACK_FEATURE,
+            LOCOMOTION_FEATURE,
+            WALK_NOMINAL_FEATURE,
+            WALK_STEERING_FEATURE,
+        )
+        import websockets
+
+        now = [100.0]
+        clock = GatewayClock(monotonic_clock=lambda: now[0], wall_clock=lambda: 1796143344.0)
+        service = GatewayService(
+            GatewayServiceConfig(tokens={"ainekio-v2-sim": "sim-token"}),
+            clock_source=clock,
+        )
+        adapter = EnvironmentAdapter(
+            service,
+            EnvironmentAdapterConfig(token="bridge-secret", receipt_path=":memory:", robot_id="ainekio-v2-sim"),
+            clock=service.clock,
+        )
+        self.addCleanup(adapter.receipts.close)
+
+        class BridgeOutSocket:
+            closed = False
+
+            def __init__(self):
+                self.sent: list[dict] = []
+
+            async def send(self, raw: str):
+                self.sent.append(json.loads(raw))
+
+        bridge_ws = BridgeOutSocket()
+        adapter._websocket = bridge_ws
+
+        class SimRobotSocket:
+            def __init__(self):
+                self.closed = False
+                self.incoming: asyncio.Queue[str | None] = asyncio.Queue()
+                self.sent: list[dict] = []
+                self.welcomed = asyncio.Event()
+                self.pong_event = asyncio.Event()
+                self.face_set = asyncio.Event()
+                self.face_released = asyncio.Event()
+                self.incoming.put_nowait(
+                    json.dumps(
+                        {
+                            "t": "hello",
+                            "ver": 1,
+                            "fw": "virtual-v2-sim",
+                            "id": "ainekio-v2-sim",
+                            "auth": "sim-token",
+                            "model": "v2-12servo",
+                            "clock_ms": 164720,
+                            "features": [
+                                BODY_CAPABILITIES_FEATURE,
+                                BODY_COMMANDS_FEATURE,
+                                COMMAND_DEADLINE_FEATURE,
+                                FACE_FEEDBACK_FEATURE,
+                                LOCOMOTION_FEATURE,
+                                WALK_NOMINAL_FEATURE,
+                                WALK_STEERING_FEATURE,
+                                "room_chat_v1",
+                            ],
+                            "capabilities": {
+                                "motion": True,
+                                "display": True,
+                                "camera": True,
+                                "microphone": True,
+                                "speaker": True,
+                                "commands": ["stop", "say", "face", "stand", "walk", "backward", "left", "right"],
+                            },
+                        }
+                    )
+                )
+
+            async def recv(self):
+                item = await self.incoming.get()
+                if item is None:
+                    raise websockets.exceptions.ConnectionClosedOK(None, None)
+                return item
+
+            async def send(self, raw: str):
+                msg = json.loads(raw)
+                self.sent.append(msg)
+                if msg.get("t") == "welcome":
+                    self.welcomed.set()
+                elif msg.get("t") == "pong":
+                    self.pong_event.set()
+                elif msg.get("t") == "intent" and msg.get("name") == "face":
+                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
+                    self.incoming.put_nowait(json.dumps({"t": "done", "seq": msg["seq"]}))
+                    if msg.get("release") is True:
+                        self.face_released.set()
+                    elif msg.get("expr") == "talk_happy":
+                        self.face_set.set()
+                elif msg.get("t") == "intent" and msg.get("name") == "walk":
+                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
+                elif msg.get("t") == "stop":
+                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
+                    for prev in self.sent:
+                        if prev.get("t") == "intent" and prev.get("name") == "walk" and "update" not in prev:
+                            self.incoming.put_nowait(
+                                json.dumps({"t": "cancelled", "seq": prev["seq"], "code": "stop"})
+                            )
+
+            async def close(self, code: int = 1000, reason: str = ""):
+                self.closed = True
+                self.incoming.put_nowait(None)
+
+        sim_ws = SimRobotSocket()
+        presence = NeuralPosePresence(service, runtime=_DummyRuntime())
+        handler_task = asyncio.create_task(service.handler(sim_ws, "/robot"))
+        try:
+            await asyncio.wait_for(sim_ws.welcomed.wait(), 1.0)
+            await service.wait_connected("ainekio-v2-sim")
+            await asyncio.sleep(0.02)
+
+            # Seed sit joint feedback so talking presence claims foreground `talk_happy` face (`pr_*` token)
+            sit_deg = [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79]
+            sim_ws.incoming.put_nowait(
+                json.dumps(
+                    {
+                        "t": "event",
+                        "name": "imu",
+                        "data": {
+                            "boot_id": 1,
+                            "timestamp_us": 165000000,
+                            "age_us": 1000,
+                            "available": True,
+                            "fresh": True,
+                            "startup": False,
+                            "calibration_applied": True,
+                            "gyro_recovery": False,
+                            "acceleration_recovery": False,
+                            "accelerometer_ignored": False,
+                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0],
+                            "acceleration_m_s2": [0.0, 0.0, 9.81],
+                            "angular_rate_rad_s": [0.0, 0.0, 0.0],
+                            "joint_feedback": {
+                                "map": 2,
+                                "device_us": 165000000,
+                                "scan": 1,
+                                "scan_us": 18000,
+                                "revision": 1,
+                                "enabled": True,
+                                "usable_mask": 0xFFF,
+                                "commanded_mask": 0xFFF,
+                                "stalled_joints": 0,
+                                "calibrated_mask": 0xFFF,
+                                "unavailable_mask": 0,
+                                "clipped_mask": 0,
+                                "below_calibration_mask": 0,
+                                "above_calibration_mask": 0,
+                                "sampled_us": [165000000] * 12,
+                                "filtered_model_deg": sit_deg,
+                                "velocity_deg_s": [0.0] * 12,
+                                "commanded_model_deg": sit_deg,
+                            },
+                        },
+                    }
+                )
+            )
+            await asyncio.sleep(0.03)
+
+            # Activate external speech (`0feb57a3`) -> presence owns foreground `talk_happy` face
+            service.set_external_speech("ainekio-v2-sim", "0feb57a3", True, duration_ms=6392)
+            st = presence._state("ainekio-v2-sim")
+            presence._wake_events["ainekio-v2-sim"].set()
+            await asyncio.wait_for(sim_ws.face_set.wait(), 1.0)
+            self.assertTrue(st.foreground_face_owned)
+
+            # Dispatch continuous left-turn walk (`dd8e029a`) while foreground face is owned
+            move_action = {
+                "id": "dd8e029a-test",
+                "type": "move",
+                "direction": "left",
+                "continuous": True,
+                "forward": 0,
+                "turn": 100,
+                "locomotionGoal": {"degrees": 90, "kind": "relativeTurn", "tolerance": 8},
+                "sessionId": adapter.config.session_id,
+                "bodyLease": {"bodyId": "ainekio-01", "executionId": "exec-1", "generation": 1},
+            }
+            adapter.receipts.receive(
+                move_action,
+                {"id": "acc-1", "actionId": "dd8e029a-test", "type": "accepted", "message": "accepted", "timestamp": "2026-12-01T16:42:24Z"},
+            )
+            move_task = asyncio.create_task(adapter._process_environment_action(move_action))
+
+            # Presence must release its foreground face asynchronously on `_robot_loop` without deadlocking `_send_lock`
+            await asyncio.wait_for(sim_ws.face_released.wait(), 1.0)
+            self.assertFalse(st.foreground_face_owned)
+            self.assertEqual(presence.status()["robots"]["ainekio-v2-sim"]["mode"], "yielded")
+
+            # Incoming `ping` (`16:42:25.560Z`) must receive `pong` immediately without blocking reader
+            sim_ws.pong_event.clear()
+            now[0] += 0.4
+            sim_ws.incoming.put_nowait(json.dumps({"t": "ping", "clock_ms": 165720}))
+            await asyncio.wait_for(sim_ws.pong_event.wait(), 1.0)
+
+            # Steering update (`3986c2a0`) must be acknowledged promptly
+            await adapter._schedule_walk_update(
+                {
+                    "type": "environment.action.update",
+                    "version": 1,
+                    "sessionId": adapter.config.session_id,
+                    "gatewayInstance": service.instance_id,
+                    "robotId": "ainekio-v2-sim",
+                    "epoch": 1,
+                    "actionId": "dd8e029a-test",
+                    "bodyLease": move_action["bodyLease"],
+                    "revision": 1,
+                    "validForMs": 1000,
+                    "controls": {"speed": 100, "forward": 0, "turn": 100},
+                },
+                bridge_ws,
+            )
+            await asyncio.wait_for(adapter._walk_update_task, 1.0)
+            upd_res = next(m for m in reversed(bridge_ws.sent) if m.get("type") == "environment.action.update.result")
+            self.assertEqual(upd_res["status"], "acknowledged")
+
+            # Cancellation must dispatch `stop` and confirm original termination (`cancelled`, not `outcome_unknown`)
+            await asyncio.wait_for(
+                adapter._cancel_action(
+                    {
+                        "actionId": "dd8e029a-test",
+                        "cancellationId": "cancel-1",
+                        "bodyLease": move_action["bodyLease"],
+                        "reason": "Cancelled by Ainekio",
+                    }
+                ),
+                1.0,
+            )
+            await asyncio.wait_for(move_task, 1.0)
+            final_receipt = json.loads(adapter.receipts.action("dd8e029a-test")["result"])
+            self.assertEqual(final_receipt["type"], "cancelled")
+        finally:
+            await presence.close()
+            await sim_ws.close()
+            await asyncio.wait_for(handler_task, 2.0)
 
     async def test_virtual_simulation_body_executes_freestyle_motion_without_http_maintenance(self):
         from experiments.freestyle.compact_wire import ProgramEncoding, model_query

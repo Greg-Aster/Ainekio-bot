@@ -51,7 +51,7 @@ Authoritative CAD-exported geometry package:
 | Upper / lower link vectors (FR nominal) | Hip→Knee `[28.0, +6.744, +6.1] mm`; Knee→Foot `[-12.270, +2.685, -66.24] mm` (inward-curved lower blade; mirrored symmetrically for FL/RR/RL) |
 | Assembled mass (estimated) | **Estimated `0.376 kg`** (`mass_measured: false`: torso `0.270 kg`, 4× upper leg `0.022 kg`, 4× lower leg `0.0045 kg` from CAD volumes + datasheets). Replace with physical scale measurement once assembled. |
 | Joint count/order | Eight, frozen map-1 order: `0=R1 (FR hip), 1=R2 (RR hip), 2=L1 (FL hip), 3=L2 (RL hip), 4=R4 (RR knee), 5=R3 (FR knee), 6=L3 (FL knee), 7=L4 (RL knee)` |
-| Mechanical joint limits (model) | Hips `[-45°, +45°]`, knees `[-15°, +115°]` (`0°` = standing CAD pose; `+` knee folds foot inward/upward) |
+| Mechanical joint limits (model) | Hips `[-45°, +45°]`, knees `[-15°, +115°]` (`0°` = standing CAD pose; `+` knee splays/lifts foot outward and upward) |
 | Calibration and usable travel | Device-owned per-joint NVS calibration (`home_us`, `invert`, `us_per_degree`, 4th-wire ADC slope/offset); datasheet values do not prove installed hardware travel |
 
 ## Joint and peripheral connections (V1-on-P4)
@@ -78,7 +78,7 @@ Source: [config.c](../../Slave/firmware/esp32p4-wifi6/main/config.c),
 
 ## Neural gait and neural pose (simulation-only status)
 
-- **Embedded Neural Gait (`ainekio-v1-neural-gait-v2-cpg`)**: Trained in GPU MuJoCo (`mjlab`) against `v1-p4-clockspring-20261121` using [v1_microduck.py](../../Master/gateway/neural_gait/v1_microduck.py) (`38×8=304` obs with `3.0 Hz` CPG phase, `128→64→32→8` ELU/Tanh), compiled to int8 C weights via [compile_v1_microduck.py](../../Slave/software/models/v1-8servo/tools/compile_v1_microduck.py) into [v1_microduck_data.c](../../Slave/software/models/v1-8servo/motions/microduck/v1_microduck_data.c) and executed on-device by [body_v1.c](../../Slave/firmware/esp32p4-wifi6/main/body_v1.c). **Simulation-only (`physical_qualified: false`) until bench and floor qualification.**
+- **Embedded Neural Gait (`ainekio-v1-neural-gait-v2-cpg`)**: Trained in GPU MuJoCo (`mjlab`) against `v1-p4-clockspring-20261121` using [v1_microduck.py](../../Master/gateway/neural_gait/v1_microduck.py) (`38×8=304` obs with `1.8 Hz` CPG phase, `128→64→32→8` ELU/Tanh), compiled to int8 C weights via [compile_v1_microduck.py](../../Slave/software/models/v1-8servo/tools/compile_v1_microduck.py) into [v1_microduck_data.c](../../Slave/software/models/v1-8servo/motions/microduck/v1_microduck_data.c) and executed on-device by [body_v1.c](../../Slave/firmware/esp32p4-wifi6/main/body_v1.c). **Simulation-only (`physical_qualified: false`) until bench and floor qualification.**
 - **Freestyle Neural Pose (`ainekio-v1-neural-pose-v1`)**: Reflection-equivariant goal-anchored residual policy (`54×15=810` obs, `256→128→64→8`) trained via [v1_trainer.py](../../experiments/freestyle/neural_pose/v1_trainer.py) and [v1_contract.py](../../experiments/freestyle/neural_pose/v1_contract.py) for 8-DOF whole-body posture control. **Simulation-only (`physical_qualified: false`).**
 
 ## Power

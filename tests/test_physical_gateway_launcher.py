@@ -70,7 +70,8 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
             + 'printf "%s\\n" "$@" > ' + shlex.quote(str(self.gateway_args)) + '\nexit 0\nfi\n'
             + 'exec ' + shlex.quote(sys.executable) + ' "$@"\n')
         for name, body in [("ss", "exit 0"), ("hostname", "echo 192.0.2.20"),
-                           ("ip", "echo '1.1.1.1 via 192.0.2.1 dev test src 192.0.2.20'")]:
+                           ("ip", "echo '1.1.1.1 via 192.0.2.1 dev test src 192.0.2.20'"),
+                           ("systemctl", 'if [ "$1" = "--user" ] && [ "$2" = "cat" ]; then exit 1; fi\ntouch ' + shlex.quote(str(self.marker)) + '\nexit 99')]:
             exe = self.bin / name
             exe.write_text('#!/bin/sh\n' + body + '\n')
             exe.chmod(0o755)
@@ -114,7 +115,8 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         self.prepare_start()
         calls = self.root / "relay-calls"
         (self.bin / "systemctl").write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '\n')
+            '#!/bin/sh\nif [ "$1" = "--user" ] && [ "$2" = "cat" ]; then exit 1; fi\n'
+            + 'printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '\n')
         (self.root / ".env").write_text(
             "AINEKIO_CLOUDFLARE_RELAY_SERVICE=ainekio-cloudflare-relay.service\n")
         for _ in range(2):
@@ -327,6 +329,75 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
             if dummy.poll() is None:
                 dummy.kill()
                 dummy.wait()
+
+    def test_stop_force_kills_hung_gateway_and_clears_pid_file(self):
+        (self.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        data_dir = self.root / "build/gateway/physical"
+        data_dir.mkdir(parents=True)
+        hung = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+                "-m",
+                "gateway.server",
+                "--port",
+                "18792",
+                "--data-dir",
+                str(data_dir),
+            ],
+            cwd=self.root,
+        )
+        try:
+            (data_dir / "physical-gateway.pid").write_text(f"{hung.pid}\n")
+            env = dict(self.env, AINEKIO_GATEWAY_PORT="18792", AINEKIO_STOP_TIMEOUT="1")
+            result = subprocess.run(
+                ["bash", str(self.root / "Master/stop-physical-gateway.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Physical Ainekio gateway stopped", result.stdout)
+            self.assertFalse((data_dir / "physical-gateway.pid").exists())
+            self.assertIsNotNone(hung.wait(timeout=5))
+        finally:
+            if hung.poll() is None:
+                hung.kill()
+                hung.wait()
+
+    def test_restart_flag_stops_existing_gateway_before_starting(self):
+        self.prepare_start()
+        self.env["AINEKIO_DASHBOARD_CONNECTION"] = "local"
+        self.env["AINEKIO_STOP_TIMEOUT"] = "1"
+        (self.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+        data_dir = self.root / "build/gateway/physical"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        hung = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+                "-m",
+                "gateway.server",
+                "--port",
+                "8790",
+                "--data-dir",
+                str(data_dir),
+            ],
+            cwd=self.root,
+        )
+        try:
+            (data_dir / "physical-gateway.pid").write_text(f"{hung.pid}\n")
+            result = self.run_launcher("--restart")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIsNotNone(hung.wait(timeout=5))
+            self.assertTrue(self.gateway_args.exists())
+        finally:
+            if hung.poll() is None:
+                hung.kill()
+                hung.wait()
 
     def test_explicit_environment_retains_precedence_over_dotenv(self):
         (self.root / ".env").write_text("AINEKIO_ENVIRONMENT_ADAPTER_TOKEN=''\n")

@@ -264,7 +264,7 @@ def source_motion(name):
     compiler,clips=legacy_sources();clip=clips[name];rows=clip['positions']
     clip_source=json.loads((ROOT/'motions/gestures'/name/'source.json').read_text())['samples']
     number=lambda value:round(value/100,2)
-    initial_row=list(rows[0]) if name=='crouch' else [0,94,-2125]*4
+    initial_row=list(rows[0]) if name=='crouch' else ([0,-546,-6208]*4 if name=='stretch' else [0,94,-2125]*4)
     entry=[number(v) for v in initial_row]
     if name=='stretch':
         program=prog_full_body_stretch(50,1.5)
@@ -345,29 +345,33 @@ def demonstration(family, side='right', cycles=2, scale=1., observation=None):
     other='front_'+('left' if side=='right' else 'right')
     sign=1 if side=='left' else -1
     hands=['front_left','front_right']
-    h=round(30*scale,3); d=round(20*scale,3)
-    lift=lambda ls:feet(ls,[[0,0,h] for _ in ls])
-    lower=lambda ls:feet(ls,[[0,0,-h] for _ in ls])
+    h=round(30*scale,3); d=round(20*scale,3); lift_dx=round(38*scale,3)
+    in_h=round(20*scale,3); in_dx=round(18*scale,3)
+    lift=lambda ls:feet(ls,[[lift_dx,0,h] for _ in ls])
+    lower=lambda ls:feet(ls,[[-lift_dx,0,-h] for _ in ls])
+    in_lift=lambda ls:feet(ls,[[in_dx,0,in_h] for _ in ls])
+    in_lower=lambda ls:feet(ls,[[-in_dx,0,-in_h] for _ in ls])
     hold=call('hold',seconds=.6)
     if family in ('drinking','saluting'):
-        from .kinematics import ROOT, foot_positions
+        from .kinematics import foot_positions
+        from .neural_pose.goals import STAND_ANGLES_DEG
         from .runtime import JOINTS
         if observation is None:
-            source=json.loads((ROOT/'motions/gestures/wave/source.json').read_text())
-            values=[math.degrees(q) for limb in source['samples'][0]['actuator_angles_rad'] for q in limb]
-            positions=dict(zip(JOINTS,values))
+            positions=dict(zip(JOINTS,STAND_ANGLES_DEG))
         else:
             positions={j:observation['joints'][j]['model_deg'] for j in JOINTS}
         initial=foot_positions(positions)[leg]
         # A reachable point beside the head, above the 80.96 mm shoulder
-        # reference. An arbitrary 40-50 mm lift did not reach this region.
+        # reference. Swing forward/outward around the Study A shoulder minimum-radius sphere.
         head=[round(b-a,3) for a,b in zip(initial,[95,sign*90,105])]
+        head_via=[round(38*scale,3),round(sign*26*scale,3),h]
     if family=='clapping':
         # Deliberate in/out mime; contact between hands is not claimed.
-        return [lift(hands)]+[a for _ in range(cycles) for a in (
-            feet(hands,[[0,-d,0],[0,d,0]],.35),feet(hands,[[0,d,0],[0,-d,0]],.35))]+[lower(hands)]
+        return [in_lift(hands)]+[a for _ in range(cycles) for a in (
+            feet(hands,[[0,-d,0],[0,d,0]],.35),feet(hands,[[0,d,0],[0,-d,0]],.35))]+[in_lower(hands)]
     if family=='hand_circle':
-        return [body(rotation=(0,4,0)),lift([leg])]+circle(leg,d/2,cycles=cycles)+[lower([leg]),body(rotation=(0,-4,0))]
+        c_lift=[round(38*scale,3),0,h]
+        return [body(rotation=(0,4,0)),feet([leg],[c_lift])]+circle(leg,d/2,cycles=cycles)+[feet([leg],[[-v for v in c_lift]]),body(rotation=(0,-4,0))]
     if family=='alternating_side_stretch':
         result=[]
         for limb,s in [(leg,sign),(other,-sign)]:
@@ -379,33 +383,36 @@ def demonstration(family, side='right', cycles=2, scale=1., observation=None):
         return [lift(hands)]+[a for _ in range(cycles) for a in (
             feet(hands,[[direction*d,0,0]]*2),hold,feet(hands,[[-direction*d,0,0]]*2))]+[lower(hands)]
     if family=='drinking':
-        return path(leg,[[0,0,0],[d,0,h],head])+[hold]+path(leg,[head,[d,0,h],[0,0,0]])
+        return path(leg,[[0,0,0],head_via,head])+[hold]+path(leg,[head,head_via,[0,0,0]])
     if family=='draw_then_pull':
         # Place the drawing plane outward from the chosen shoulder. Its left-to-
         # right stroke still spans d mm; neither the vertical nor pull is cut.
         end_y=sign*d
-        return path(leg,[[0,0,0],[d,end_y+d,h],[d,end_y,h],[d,end_y,h+d],
-                         [0,end_y,h+d],[0,end_y,0],[0,0,0]])
+        return path(leg,[[0,0,0],[d,end_y+d,h],[d,end_y,h],[d+lift_dx,end_y,h+d],
+                         [lift_dx,end_y,h+d],[0,end_y,0],[0,0,0]])
     if family=='drumming':
         return [a for _ in range(cycles) for limb in [leg,other]
-                for a in (feet([limb],[[d/2,0,h]],.3),feet([limb],[[-d/2,0,-h]],.25))]
+                for a in (feet([limb],[[lift_dx,0,h]],.3),feet([limb],[[-lift_dx,0,-h]],.25))]
     if family=='saluting':
         # Lowering the torso raises fixed foot coordinates by 8 mm relative to
         # it. Compute the reach from that changed pose, then preserve returns.
         reach=[head[0],head[1],round(head[2]-8,3)]
+        salute_via=[head_via[0],head_via[1],round(h-4*scale,3)]
         return [body((0,0,-8))]+[a for _ in range(cycles) for a in (
-            feet([leg],[reach],.5),hold,feet([leg],[[-v for v in reach]],.5))]+[body((0,0,8))]
+            *path(leg,[[0,0,0],salute_via,reach],.35),hold,*path(leg,[reach,salute_via,[0,0,0]],.35))]+[body((0,0,8))]
     if family=='wiping':
-        return [lift([leg])]+[a for _ in range(cycles) for a in (
-            feet([leg],[[0,d,0]],.4),feet([leg],[[0,-2*d,0]],.7),feet([leg],[[0,d,0]],.4))]+[lower([leg])]
+        return [in_lift([leg])]+[a for _ in range(cycles) for a in (
+            feet([leg],[[0,d,0]],.4),feet([leg],[[0,-2*d,0]],.7),feet([leg],[[0,d,0]],.4))]+[in_lower([leg])]
     if family=='stirring':
-        return [body(rotation=(0,4,0)),lift([leg])]+circle(leg,d/2,cycles=cycles)+[lower([leg]),body(rotation=(0,-4,0))]
+        c_lift=[round(38*scale,3),0,h]
+        return [body(rotation=(0,4,0)),feet([leg],[c_lift])]+circle(leg,d/2,cycles=cycles)+[feet([leg],[[-v for v in c_lift]]),body(rotation=(0,-4,0))]
     if family=='guitar_strumming':
         # One hand holds the imaginary neck; the other makes vertical strokes.
-        return [feet([other,leg],[[d,0,h],[d,0,h+d]])]+[
+        hi_dx=round(62*scale,3)
+        return [feet([other,leg],[[lift_dx,0,h],[hi_dx,0,h+d]])]+[
             a for _ in range(cycles) for a in (
                 feet([leg],[[0,0,-d]],.3),feet([leg],[[0,0,d]],.3))]+[
-            feet([other,leg],[[-d,0,-h],[-d,0,-h-d]])]
+            feet([other,leg],[[-lift_dx,0,-h],[-hi_dx,0,-h-d]])]
     if family=='bird_mime':
         return [feet(hands,[[0,d,h],[0,-d,h]])]+[
             a for _ in range(cycles) for a in (
@@ -417,14 +424,15 @@ def demonstration(family, side='right', cycles=2, scale=1., observation=None):
                 body(rotation=(4,0,0)),hold,body(rotation=(-8,0,0)),hold,
                 body(rotation=(4,0,0)),feet(hands,[[0,-d,-h],[0,d,-h]])]
     if family=='two_hand_window_wiping':
-        return [lift(hands)]+[a for _ in range(cycles) for a in (
+        return [in_lift(hands)]+[a for _ in range(cycles) for a in (
             feet(hands,[[0,d,0]]*2,.4),feet(hands,[[0,-2*d,0]]*2,.7),
-            feet(hands,[[0,d,0]]*2,.4))]+[lower(hands)]
+            feet(hands,[[0,d,0]]*2,.4))]+[in_lower(hands)]
     if family=='hammering':
-        return [feet([other,leg],[[d/2,0,h/2],[d,0,h+d]])]+[
+        hi_dx=round(62*scale,3)
+        return [feet([other,leg],[[d/2,0,h/2],[hi_dx,0,h+d]])]+[
             a for _ in range(cycles) for a in (
                 feet([leg],[[0,0,-d]],.25),feet([leg],[[0,0,d]],.5))]+[
-            feet([other,leg],[[-d/2,0,-h/2],[-d,0,-h-d]])]
+            feet([other,leg],[[-d/2,0,-h/2],[-hi_dx,0,-h-d]])]
     if family=='swat_then_shrug':
         return [lift([leg])]+[a for _ in range(cycles) for a in (
             feet([leg],[[0,sign*d,0]],.3),feet([leg],[[0,-sign*d,0]],.5))]+[
@@ -440,8 +448,9 @@ def demonstration(family, side='right', cycles=2, scale=1., observation=None):
         return [lift(hands)]+[a for _ in range(cycles) for limb in [leg,other]
                 for a in (feet([limb],[[d,0,0]],.3),feet([limb],[[-d,0,0]],.4))]+[lower(hands)]
     if family=='beckoning':
-        return [lift([leg]),feet([leg],[[d,0,0]])]+[a for _ in range(cycles) for a in (
-            feet([leg],[[-d,0,d/2]],.4),feet([leg],[[d,0,-d/2]],.4))]+[feet([leg],[[-d,0,0]]),lower([leg])]
+        beck_lift=[round(50*scale,3),0,h]
+        return [feet([leg],[beck_lift]),feet([leg],[[d,0,0]])]+[a for _ in range(cycles) for a in (
+            feet([leg],[[-d,0,d/2]],.4),feet([leg],[[d,0,-d/2]],.4))]+[feet([leg],[[-d,0,0]]),feet([leg],[[-v for v in beck_lift]])]
     if family=='conducting':
         return [lift(hands)]+[a for _ in range(cycles) for a in (
             feet(hands,[[0,d,d/2],[0,-d,d/2]],.4),
@@ -457,12 +466,12 @@ def demonstration(family, side='right', cycles=2, scale=1., observation=None):
     if family=='bowing':
         return [body(rotation=(0,6,0)),hold,body(rotation=(0,-6,0))]
     if family=='tapping':
-        return [a for _ in range(cycles) for a in (feet([leg],[[0,0,h]],.3),feet([leg],[[0,0,-h]],.3))]
+        return [a for _ in range(cycles) for a in (feet([leg],[[lift_dx,0,h]],.3),feet([leg],[[-lift_dx,0,-h]],.3))]
     if family=='cross_reach':
-        return [lift([leg]),feet([leg],[[d,-sign*d,0]]),hold,feet([leg],[[-d,sign*d,0]]),lower([leg])]
+        return [in_lift([leg]),feet([leg],[[d,-sign*d,0]]),hold,feet([leg],[[-d,sign*d,0]]),in_lower([leg])]
     if family=='windshield':
-        return [lift(hands)]+[a for _ in range(cycles) for a in (
-            feet(hands,[[0,d,0]]*2,.4),feet(hands,[[0,-2*d,0]]*2,.8),feet(hands,[[0,d,0]]*2,.4))]+[lower(hands)]
+        return [in_lift(hands)]+[a for _ in range(cycles) for a in (
+            feet(hands,[[0,d,0]]*2,.4),feet(hands,[[0,-2*d,0]]*2,.8),feet(hands,[[0,d,0]]*2,.4))]+[in_lower(hands)]
     raise ValueError(f'No authored teaching example for {family}')
 
 

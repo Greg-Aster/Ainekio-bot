@@ -119,8 +119,8 @@ static struct {
 } body;
 
 /* Max command twist scaling for V1 MG90S quadruped (full supported speed). */
-#define V1_WALK_MAX_VX_M_S 0.18f
-#define V1_WALK_MAX_VY_M_S 0.10f
+#define V1_WALK_MAX_VX_M_S 0.20f
+#define V1_WALK_MAX_VY_M_S 0.12f
 #define V1_WALK_MAX_WZ_RAD_S 1.50f
 #define V1_TICK_US UINT64_C(20000)
 #define V1_TICK_S 0.02f
@@ -520,9 +520,13 @@ static void configure_walk_twist(const ainekio_intent_t *intent)
     else if (w->gait == AINEKIO_GAIT_RUN) gain = 1.25f;
 
     float speed_scale = 1.0f;
-    if (w->controls == 1U && isfinite(w->speed_percent) && w->speed_percent > 0.0f) {
-        speed_scale = w->speed_percent / 100.0f;
-        if (speed_scale > 2.0f) speed_scale = 2.0f;
+    if (w->controls == 1U && isfinite(w->speed_percent)) {
+        if (w->speed_percent <= 0.0f) {
+            speed_scale = 0.0f;
+        } else {
+            speed_scale = w->speed_percent / 100.0f;
+            if (speed_scale > 2.0f) speed_scale = 2.0f;
+        }
     } else if (w->controls == 2U && isfinite(w->stride_percent) && w->stride_percent > 0.0f) {
         speed_scale = w->stride_percent / 100.0f;
         if (speed_scale > 2.0f) speed_scale = 2.0f;
@@ -552,7 +556,7 @@ static void configure_walk_twist(const ainekio_intent_t *intent)
     body.walk_twist[2] = wz;
     body.walk_stride_pct = speed_scale * 100.0f;
     body.walk_rate = (w->controls == 2U && isfinite(w->motion_rate) && w->motion_rate > 0.1f)
-        ? w->motion_rate : (1.5f * gain);
+        ? w->motion_rate : (float)(AINEKIO_V1_MICRODUCK_GAIT_HZ * gain);
 }
 
 static esp_err_t handle_request(const body_request_t *req, uint64_t now)
@@ -649,15 +653,48 @@ static esp_err_t handle_request(const body_request_t *req, uint64_t now)
 
     /* Walk intent */
     if (req->intent.kind == AINEKIO_INTENT_WALK) {
+        const bool is_finish = req->intent.data.walk.controls == 1U &&
+            isfinite(req->intent.data.walk.speed_percent) &&
+            req->intent.data.walk.speed_percent <= 0.0f;
         const bool is_update = req->intent.data.walk.update_sequence != 0U &&
             body.kind == MOTION_WALK && body.sequence == req->intent.data.walk.update_sequence &&
             body.connection == req->connection;
         if (is_update) {
+            if (is_finish) {
+                float stand_deg[AINEKIO_V1_JOINT_COUNT] = {0};
+                ainekio_v1_posture_angles("stand", stand_deg);
+                for (unsigned j = 0; j < AINEKIO_V1_JOINT_COUNT; ++j)
+                    body.goal_cd[j] = stand_deg[j] * 100.0f;
+                body.pose_speed_cd_s = (float)ainekio_v2_gait_joint_speed_limit() * 100.0f;
+                body.walk_twist[0] = body.walk_twist[1] = body.walk_twist[2] = 0.0f;
+                body.kind = MOTION_POSE;
+                body.phase_name = "returning";
+                body.walk_host_nominal = false;
+                return ESP_OK;
+            }
             configure_walk_twist(&req->intent);
             return ESP_OK;
         }
         finish_motion(false, AINEKIO_CANCEL_STOP, ESP_OK, now);
         seed_current_from_outputs();
+        if (is_finish && req->intent.data.walk.steps > 0U) {
+            float stand_deg[AINEKIO_V1_JOINT_COUNT] = {0};
+            ainekio_v1_posture_angles("stand", stand_deg);
+            for (unsigned j = 0; j < AINEKIO_V1_JOINT_COUNT; ++j)
+                body.goal_cd[j] = stand_deg[j] * 100.0f;
+            body.pose_speed_cd_s = (float)ainekio_v2_gait_joint_speed_limit() * 100.0f;
+            body.kind = MOTION_POSE;
+            body.generation = req->generation;
+            body.connection = req->connection;
+            body.sequence = req->sequence;
+            body.started_us = now;
+            body.command_name = "walk";
+            body.activity_name = "walk";
+            body.phase_name = "returning";
+            body.pose_is_lay_down = false;
+            body.face_revision++;
+            return write_model_frame(req->generation, &body.current, true);
+        }
         configure_walk_twist(&req->intent);
         body.kind = MOTION_WALK;
         body.generation = req->generation;

@@ -1427,6 +1427,151 @@ class GatewayServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ActionExpiredError):
             await service.queue_intent("stand", received_at=10.0)
 
+    async def test_reentrant_command_subscriber_cannot_deadlock_send_lock_or_pong(self) -> None:
+        service = GatewayService(GatewayServiceConfig(tokens={"fixture-body": "test"}))
+        socket = LifecycleSocket(acknowledge=True)
+        sync_order: list[int] = []
+        service.subscribe_commands(lambda cmd: sync_order.append(int(cmd["seq"])))
+
+        async def release_face_on_stand(cmd: dict[str, object]) -> None:
+            if cmd.get("t") == "intent" and cmd.get("name") == "stand":
+                await service.queue_intent("face", {"expr": "neutral"}, robot_id="fixture-body")
+
+        service.subscribe_commands(release_face_on_stand)
+        handler_task = asyncio.create_task(service.handler(socket, "/robot"))
+        try:
+            await asyncio.wait_for(socket.welcomed.wait(), 1.0)
+            stand_seq = await asyncio.wait_for(service.queue_intent("stand", robot_id="fixture-body"), 1.0)
+            self.assertEqual(stand_seq, 1)
+            self.assertEqual(sync_order, [1, 2])
+            socket.pong.clear()
+            socket.incoming.put_nowait(json.dumps({"t": "ping", "clock_ms": 10500}))
+            await asyncio.wait_for(socket.pong.wait(), 1.0)
+            self.assertEqual((await service.wait_terminal(stand_seq, robot_id="fixture-body", timeout=1.0))["t"], "done")
+        finally:
+            await socket.close()
+            await asyncio.wait_for(handler_task, 1.0)
+
+    async def test_blocked_subscriber_vs_simulator_disconnect_preserves_receipts_and_cleanup(self) -> None:
+        now = [0.0]
+        service = GatewayService(GatewayServiceConfig(tokens={"fixture-body": "test"}), clock=lambda: now[0])
+        socket = LifecycleSocket(acknowledge=True)
+        subscriber_entered = asyncio.Event()
+        release_subscriber = asyncio.Event()
+        delivered_imus: list[int] = []
+        sync_events: list[dict[str, object]] = []
+
+        service.subscribe_events(sync_events.append)
+
+        async def slow_or_blocked_subscriber(event: dict[str, object]) -> None:
+            if event.get("t") == "imu":
+                subscriber_entered.set()
+                await release_subscriber.wait()
+                delivered_imus.append(int(event["imu"]["timestamp_us"]))
+
+        service.subscribe_events(slow_or_blocked_subscriber)
+        handler_task = asyncio.create_task(service.handler(socket, "/robot"))
+        try:
+            await asyncio.wait_for(socket.welcomed.wait(), 1.0)
+            def make_imu(ts_us: int) -> str:
+                return json.dumps(
+                    {
+                        "t": "event",
+                        "name": "imu",
+                        "data": {
+                            "boot_id": 1,
+                            "timestamp_us": ts_us,
+                            "age_us": 1000,
+                            "available": True,
+                            "fresh": True,
+                            "startup": False,
+                            "calibration_applied": True,
+                            "gyro_recovery": False,
+                            "acceleration_recovery": False,
+                            "accelerometer_ignored": False,
+                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0],
+                            "acceleration_m_s2": [0.0, 0.0, 9.80665],
+                            "angular_rate_rad_s": [0.0, 0.0, 0.0],
+                        },
+                    }
+                )
+
+            socket.incoming.put_nowait(make_imu(100_000))
+            await asyncio.wait_for(subscriber_entered.wait(), 1.0)
+            for ts_us in (120_000, 140_000, 160_000):
+                socket.incoming.put_nowait(make_imu(ts_us))
+
+            # 1. Blocked/slow subscriber must NOT block command dispatch, stop receipts, or heartbeats
+            stand_seq = await asyncio.wait_for(service.queue_intent("stand", robot_id="fixture-body"), 1.0)
+            self.assertEqual(await service.wait_terminal(stand_seq, robot_id="fixture-body", timeout=1.0), {"t": "done", "seq": stand_seq})
+            stop_seq = await asyncio.wait_for(service.estop(robot_id="fixture-body"), 1.0)
+            self.assertEqual((await service.wait_terminal(stop_seq, robot_id="fixture-body", timeout=1.0))["t"], "ack")
+
+            # 2. Slow host equipment: clock jumps past CONTROL_STALE_SECONDS while a robot ping is buffered -> NO false disconnect
+            socket.pong.clear()
+            socket.incoming.put_nowait(json.dumps({"t": "ping", "clock_ms": 15000}))
+            now[0] = 5.5
+            await asyncio.wait_for(socket.pong.wait(), 1.0)
+            self.assertFalse(socket.closed)
+            self.assertEqual(service.status()["robots"]["fixture-body"]["connection_state"], "online")
+
+            # Unblocking slow subscriber delivers first + coalesced freshest IMU rather than every stale intermediate
+            release_subscriber.set()
+            for _ in range(20):
+                if delivered_imus == [100_000, 160_000]:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(delivered_imus, [100_000, 160_000])
+
+            # 3. Re-block subscriber, leave a command pending, then simulate genuine robot disconnect (heartbeat silence)
+            release_subscriber.clear()
+            subscriber_entered.clear()
+            socket.acknowledge = False
+            pending_seq = await service.queue_intent("stand", robot_id="fixture-body")
+            socket.incoming.put_nowait(
+                json.dumps(
+                    {
+                        "t": "event",
+                        "name": "imu",
+                        "data": {
+                            "boot_id": 1,
+                            "timestamp_us": 200_000,
+                            "age_us": 1000,
+                            "available": True,
+                            "fresh": True,
+                            "startup": False,
+                            "calibration_applied": True,
+                            "gyro_recovery": False,
+                            "acceleration_recovery": False,
+                            "accelerometer_ignored": False,
+                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0],
+                            "acceleration_m_s2": [0.0, 0.0, 9.80665],
+                            "angular_rate_rad_s": [0.0, 0.0, 0.0],
+                        },
+                    }
+                )
+            )
+            await asyncio.wait_for(subscriber_entered.wait(), 1.0)
+
+            now[0] = 10.0  # > CONTROL_STALE_SECONDS with empty socket -> true heartbeat loss
+            await asyncio.wait_for(socket.close_started.wait(), 1.0)
+            await asyncio.wait_for(handler_task, 1.5)
+            self.assertNotIn("fixture-body", service._connections)
+            self.assertTrue(
+                any(
+                    ev.get("t") == "connection" and ev.get("status") == "disconnected" and ev.get("epoch") == 1
+                    for ev in sync_events
+                )
+            )
+            self.assertTrue(
+                any(item["seq"] == pending_seq and item["result"]["outcome_unknown"] for item in service.terminals)
+            )
+        finally:
+            release_subscriber.set()
+            await socket.close()
+            if not handler_task.done():
+                await asyncio.wait_for(handler_task, 1.5)
+
 
 class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_cold_camera_delivers_latest_depth_to_moving_neural_walk(self):
@@ -2317,6 +2462,8 @@ class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("servo_stall", move_feedback["message"])
             self.assertEqual(len(forwarded_events), 1)
             self.assertTrue(forwarded_events[0]["data"]["outputs_released"])
+            self.assertTrue(forwarded_events[0]["data"]["motion_stopped"])
+            self.assertEqual(forwarded_events[0]["data"]["stopped_commands"], ["walk"])
 
             # 2. Active `requestMotion` action also terminates with `failed` when outputs are released
             freestyle_wait = asyncio.get_running_loop().create_future()
@@ -2354,6 +2501,8 @@ class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("servo_stall", motion_feedback["message"])
             self.assertEqual(cancelled_jobs, ["fs-job-1"])
             self.assertEqual(len(forwarded_events), 2)
+            self.assertTrue(forwarded_events[1]["data"]["motion_stopped"])
+            self.assertEqual(forwarded_events[1]["data"]["stopped_commands"], ["requestMotion"])
             conn.cancel_pending()
 
 

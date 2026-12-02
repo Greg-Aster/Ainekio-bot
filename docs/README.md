@@ -31,6 +31,7 @@ Source code establishes software implementation; recorded board markings, saved 
 | [Startup Runbook](STARTUP.md) | Starting physical Body Control alongside local or remote Ainekio OS |
 | [V2 Specifications](v2-12servo/SPECIFICATIONS.md) | Active 12-servo ESP32-P4 hardware, CAD dimensions, 4th-wire feedback map, power, and network topology |
 | [V2 Hardware Overview](v2-12servo/README.md) | V2 component summary, wiring diagram index, CAD assets, and current firmware/locomotion overview |
+| [V2 Leg Assembly Guide](v2-12servo/LEG_ASSEMBLY.md) | Study A (`28/16/31/37`) horn indexing, Rearward Home (`-30.87° / -130.00°`), and visual bench diagram |
 | [V2 Firmware Design](v2-12servo/FIRMWARE_DESIGN.md) | ESP32-P4/PCA9685 architecture, bus reservations, and staged bring-up design |
 | [V2 Walking System](v2-12servo/WALKING_SYSTEM.md) | Locomotion control contracts, IMU balance, recovery, and neural gait boundaries |
 | [Gateway & Body Control](../Master/gateway/README.md) | Python `protocol-v1` server, operator dashboard, perception, Microduck neural gait, and `/environment` bridge |

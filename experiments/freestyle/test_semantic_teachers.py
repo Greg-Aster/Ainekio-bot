@@ -13,9 +13,8 @@ from .program import compile_motion
 class SemanticTeacherTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        source=json.loads((ROOT/'motions/gestures/wave/source.json').read_text())
-        q=[math.degrees(angle) for leg in source['samples'][0]['actuator_angles_rad'] for angle in leg]
-        cls.state={'joints':{joint:{'model_deg':angle,'home_deg':angle} for joint,angle in zip(JOINTS,q)},
+        from .neural_pose.goals import STAND_ANGLES_DEG
+        cls.state={'joints':{joint:{'model_deg':angle,'home_deg':angle} for joint,angle in zip(JOINTS,STAND_ANGLES_DEG)},
                    'joint_speed_limit_deg_s':180}
 
     def test_five_claps_have_five_full_symmetric_closures_and_returns(self):

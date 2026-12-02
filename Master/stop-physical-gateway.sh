@@ -150,7 +150,24 @@ while IFS= read -r candidate; do
   add_gateway_pid "$candidate"
 done < <(pgrep -f ' -m gateway\.server( |$)' 2>/dev/null || true)
 
+pid_still_alive() {
+  local pid="$1"
+  local state
+  kill -0 "$pid" 2>/dev/null || return 1
+  state="$(awk '/^State:/ {print $2; exit}' "/proc/$pid/status" 2>/dev/null || true)"
+  [[ -n "$state" && "$state" != "Z" ]]
+}
+
+stop_orphan_discovery() {
+  local disc_pid
+  while IFS= read -r disc_pid; do
+    [[ -n "$disc_pid" && "$disc_pid" != "$$" ]] || continue
+    kill -TERM "$disc_pid" 2>/dev/null || true
+  done < <(pgrep -u "$(id -u)" -f "avahi-publish-service .* _ainekio\._tcp ${GATEWAY_PORT}( |$)" 2>/dev/null || true)
+}
+
 if (( ${#gateway_pids[@]} == 0 )); then
+  stop_orphan_discovery
   rm -f "$PID_FILE"
   if (( service_changed )); then
     echo "Physical Ainekio gateway stopped."
@@ -164,23 +181,54 @@ echo "Stopping the physical Ainekio gateway (PID(s): ${gateway_pids[*]})..."
 for pid in "${gateway_pids[@]}"; do
   kill -TERM "$pid" 2>/dev/null || true
 done
+stop_orphan_discovery
 
+force_killed=0
 deadline=$((SECONDS + STOP_TIMEOUT))
 while :; do
   still_running=0
   for pid in "${gateway_pids[@]}"; do
-    if process_matches_gateway "$pid"; then
+    if pid_still_alive "$pid"; then
       still_running=1
       break
     fi
   done
   (( still_running )) || break
   if (( SECONDS >= deadline )); then
-    echo "Gateway did not stop within ${STOP_TIMEOUT} seconds; it was not force-killed." >&2
-    exit 1
+    echo "Gateway did not stop within ${STOP_TIMEOUT} seconds; sending SIGKILL..." >&2
+    force_killed=1
+    for pid in "${gateway_pids[@]}"; do
+      if pid_still_alive "$pid"; then
+        if command -v pkill >/dev/null 2>&1; then
+          pkill -KILL -P "$pid" 2>/dev/null || true
+        fi
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+    done
+    kill_deadline=$((SECONDS + 5))
+    while :; do
+      still_running=0
+      for pid in "${gateway_pids[@]}"; do
+        if pid_still_alive "$pid"; then
+          still_running=1
+          break
+        fi
+      done
+      (( still_running )) || break
+      if (( SECONDS >= kill_deadline )); then
+        echo "Gateway did not terminate after SIGKILL." >&2
+        exit 1
+      fi
+      sleep 0.1
+    done
+    break
   fi
   sleep 0.1
 done
 
 rm -f "${matched_pid_files[@]}"
-echo "Physical Ainekio gateway stopped."
+if (( force_killed )); then
+  echo "Physical Ainekio gateway stopped (force-killed after ${STOP_TIMEOUT}s)."
+else
+  echo "Physical Ainekio gateway stopped."
+fi

@@ -29,24 +29,24 @@ CONTRACT = [*TOOLS, face_tool()]
 ENCODING = ProgramEncoding(CONTRACT)
 VALIDATOR = Draft202012Validator(ENCODING.schema(argument_schema))
 
-STAND_ANGLES = [0.0, 0.94, -21.25] * 4
+STAND_ANGLES = [0.0, -5.46, -62.08] * 4
 SIT_ANGLES = [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79]
-CROUCH_ANGLES = [0.0, -21.5, -22.0, 0.0, -21.5, -22.0, 0.0, -21.5, -22.0, 0.0, -21.5, -22.0]
+CROUCH_ANGLES = [0.0, -21.5, -36.0, 0.0, -21.5, -36.0, 0.0, -21.5, -36.0, 0.0, -21.5, -36.0]
 REST_ANGLES = [0.0, -21.8, 19.98] * 4
-LAY_DOWN_ANGLES = [-32.52, 33.34, 50.91] * 4
-DEAD_ANGLES = [-32.52, 33.34, 50.91, -32.52, 33.34, 50.91, -23.33, 98.62, 65.62, -23.33, 98.62, 65.62]
+LAY_DOWN_ANGLES = [-28.0, 33.34, 50.91] * 4
+DEAD_ANGLES = [-28.0, 33.34, 50.91, -28.0, 33.34, 50.91, -23.33, 72.0, 62.0, -23.33, 72.0, 62.0]
 DEEP_SQUAT_ANGLES = [0.0, -14.0, 26.0, 0.0, -14.0, 26.0, 0.0, -12.0, 22.0, 0.0, -12.0, 22.0]
-WIDE_STANCE_ANGLES = [-14.0, 8.0, -24.0] * 4
+WIDE_STANCE_ANGLES = [-10.03, 7.75, -81.42] * 4
 
 SPLAYED_STAND_PRESETS = (
-    [-40.91, 7.01, -19.84, -12.44, 7.71, -21.42, -12.37, -0.78, -20.25, -17.82, 5.15, -21.68],
-    [-12.44, 7.71, -21.42, -40.91, 7.01, -19.84, -17.82, 5.15, -21.68, -12.37, -0.78, -20.25],
-    [-26.28, -0.14, -16.90, -3.85, -8.41, -20.46, -6.57, 12.23, -21.42, -14.20, 6.39, -28.86],
-    [-3.85, -8.41, -20.46, -26.28, -0.14, -16.90, -14.20, 6.39, -28.86, -6.57, 12.23, -21.42],
-    [22.0, 4.5, -20.0, -18.0, -3.5, -22.5, -28.0, 6.0, -19.5, 14.0, 2.0, -21.0],
-    [-18.0, -3.5, -22.5, 22.0, 4.5, -20.0, 14.0, 2.0, -21.0, -28.0, 6.0, -19.5],
-    [-14.0, 8.0, -24.0, -14.0, 8.0, -24.0, -14.0, 8.0, -24.0, -14.0, 8.0, -24.0],
-    [16.0, -4.0, -22.0, -22.0, 5.0, -19.0, 18.0, -2.0, -23.0, -31.0, 8.0, -18.5],
+    [-40.91, -1.01, -59.84, -12.44, -0.71, -61.42, -12.37, -6.78, -60.25, -17.82, -1.15, -61.68],
+    [-12.44, -0.71, -61.42, -40.91, -1.01, -59.84, -17.82, -1.15, -61.68, -12.37, -6.78, -60.25],
+    [-26.28, -6.14, -56.90, -3.85, -14.41, -60.46, -6.57, 6.23, -61.42, -14.20, 0.39, -68.86],
+    [-3.85, -14.41, -60.46, -26.28, -6.14, -56.90, -14.20, 0.39, -68.86, -6.57, 6.23, -61.42],
+    [22.0, -1.5, -60.0, -18.0, -9.5, -62.5, -28.0, 0.0, -59.5, 14.0, -4.0, -61.0],
+    [-18.0, -9.5, -62.5, 22.0, -1.5, -60.0, 14.0, -4.0, -61.0, -28.0, 0.0, -59.5],
+    [-10.03, 7.75, -81.42, -10.03, 7.75, -81.42, -10.03, 7.75, -81.42, -10.03, 7.75, -81.42],
+    [16.0, -10.0, -62.0, -22.0, -1.0, -59.0, 18.0, -8.0, -63.0, -31.0, 2.0, -58.5],
 )
 
 STARTING_POSES = {
@@ -131,23 +131,23 @@ def sit_brace_exit(speed_pct: int = 65):
                            'rear_right_carrier', 'rear_right_crank',
                            'front_left_carrier', 'front_left_crank',
                            'front_right_carrier', 'front_right_crank'],
-           angles_deg=[23.24, 7.15, 23.24, 7.15, 0.94, -21.25, 0.94, -21.25],
+           angles_deg=[23.24, 7.15, 23.24, 7.15, -5.46, -62.08, -5.46, -62.08],
            reference='absolute', speed_pct=speed_pct),
         op('pose', joints=['rear_left_carrier', 'rear_left_crank'],
-           angles_deg=[-8.32, -1.99], reference='absolute', speed_pct=speed_pct),
+           angles_deg=[-8.32, -32.0], reference='absolute', speed_pct=speed_pct),
         op('pose', joints=['rear_left_carrier', 'rear_left_crank'],
-           angles_deg=[0.94, -21.25], reference='absolute', speed_pct=speed_pct),
+           angles_deg=[-5.46, -62.08], reference='absolute', speed_pct=speed_pct),
         op('pose', joints=['rear_right_carrier', 'rear_right_crank'],
-           angles_deg=[-8.32, -1.99], reference='absolute', speed_pct=speed_pct),
+           angles_deg=[-8.32, -32.0], reference='absolute', speed_pct=speed_pct),
         op('pose', joints=['rear_right_carrier', 'rear_right_crank'],
-           angles_deg=[0.94, -21.25], reference='absolute', speed_pct=speed_pct),
+           angles_deg=[-5.46, -62.08], reference='absolute', speed_pct=speed_pct),
     ]
 
 
 def weight_shift_for(leg: str, speed_pct: int = 65):
     """Shift COM onto the three supporting legs before lifting one leg, plus inverse."""
-    dx = -10 if leg.startswith('front_') else 10
-    dy = 10 if leg.endswith('_right') else -10
+    dx = -8 if leg.startswith('front_') else 8
+    dy = 8 if leg.endswith('_right') else -8
     enter = op('body', translation_mm=[dx, dy, 0], rotation_deg=[0, 0, 0],
                legs=[], foot_offsets_mm=[], speed_pct=speed_pct)
     leave = op('body', translation_mm=[-dx, -dy, 0], rotation_deg=[0, 0, 0],
@@ -178,7 +178,7 @@ P4_FEATURES = [
 ]
 
 POSE_SEED_OFFSET = {'stand': 101, 'splayed_stand': 157, 'sit': 211, 'crouch': 307, 'rest': 401, 'lay_down': 509, 'dead': 613}
-JOINT_CLAMP_BOUNDS = ((-96.0, 86.5), (-22.1, 163.5), (-104.0, 75.0))
+JOINT_CLAMP_BOUNDS = ((-96.0, 86.5), (-23.0, 163.5), (-118.0, 75.0))
 
 
 def _euler_to_wxyz(roll_deg: float, pitch_deg: float, yaw_deg: float) -> list[float]:
@@ -239,9 +239,9 @@ def synthetic_observation(pose_name: str = 'stand', seed: int = 0):
     for idx, (name, base) in enumerate(zip(JOINTS, angles)):
         lo_bound, hi_bound = JOINT_CLAMP_BOUNDS[idx % 3]
         if installed_cal and pose_name == 'stand':
-            base_cmd = (0.0, 0.9, -21.29)[idx % 3]
+            base_cmd = (0.0, -5.46, -62.08)[idx % 3]
         elif firmware_stand:
-            base_cmd = (0.0, 3.42, -21.65)[idx % 3]
+            base_cmd = (0.0, -5.42, -62.12)[idx % 3]
         else:
             base_cmd = base
         cmd_jitter = rng.choice([-0.05, -0.02, 0.0, 0.02, 0.05]) if (p4_mode and (abs(base_cmd) > 0.01 or installed_cal or firmware_stand)) else 0.0
@@ -359,7 +359,7 @@ def validate_program(program: list[dict], start_pose_name: str = 'stand', *, obs
                         sh = frame[3 * leg_idx] / 100.0
                         ca = frame[3 * leg_idx + 1] / 100.0
                         cr = frame[3 * leg_idx + 2] / 100.0
-                        if not (-98.5 <= sh <= 89.0 and -22.5 <= ca <= 166.0 and -106.5 <= cr <= 77.5):
+                        if not (-98.5 <= sh <= 89.0 and -23.2 <= ca <= 166.0 and -122.0 <= cr <= 82.0):
                             raise ValueError(
                                 f'Step {index} ({name}) out of V2 bounds on leg {leg_idx}: '
                                 f'sh={sh:.2f}, ca={ca:.2f}, cr={cr:.2f}'
@@ -692,7 +692,7 @@ def prog_salute(side: str = 'right', cycles: int = 1, speed: int = 70):
 
 def prog_tap_paw(leg: str = 'front_right', cycles: int = 3, speed: int = 75):
     shift_in, shift_out = weight_shift_for(leg, speed)
-    dx = 14 if leg.startswith('front_') else 10
+    dx = 14 if leg.startswith('front_') else 18
     dz = 22 if leg.startswith('front_') else 16
     return [
         face('number_one' if cycles == 1 else ('number_two' if cycles == 2 else 'happy')),
@@ -837,8 +837,8 @@ def prog_rear_kick(side: str = 'right', cycles: int = 2, speed: int = 75):
         face('excited'),
         shift_in,
         *[a for _ in range(cycles) for a in (
-            op('pose', joints=leg_joints(leg), angles_deg=[-32.0, -10.0, -44.0], reference='absolute', speed_pct=min(100, speed + 10)),
-            op('pose', joints=leg_joints(leg), angles_deg=[0.0, 0.94, -21.25], reference='absolute', speed_pct=speed),
+            op('pose', joints=leg_joints(leg), angles_deg=[-26.0, -14.0, -44.0], reference='absolute', speed_pct=min(100, speed + 10)),
+            op('pose', joints=leg_joints(leg), angles_deg=[0.0, -5.46, -62.08], reference='absolute', speed_pct=speed),
         )],
         shift_out,
         face('stand'),
@@ -847,17 +847,17 @@ def prog_rear_kick(side: str = 'right', cycles: int = 2, speed: int = 75):
 
 def prog_scratch_ear(side: str = 'right', cycles: int = 4, speed: int = 80):
     leg = f'rear_{side}'
-    roll = -5 if side == 'right' else 5
+    roll = -2.5 if side == 'right' else 2.5
     shift_in, shift_out = weight_shift_for(leg, speed - 10)
     sign = 1 if side == 'left' else -1
     return [
         face('happy'),
         shift_in,
-        op('body', translation_mm=[0, 0, 0], rotation_deg=[roll, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
-        op('feet', legs=[leg], offsets_mm=[[18, sign * 22, 46]], speed_pct=speed),
+        op('body', translation_mm=[0, 0, 2], rotation_deg=[roll, 1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+        op('feet', legs=[leg], offsets_mm=[[18, sign * 16, 40]], speed_pct=speed),
         op('oscillate', joint=f'{leg}_crank', amplitude_deg=14, cycles=cycles, speed_pct=min(100, speed + 10)),
-        op('feet', legs=[leg], offsets_mm=[[-18, -sign * 22, -46]], speed_pct=speed),
-        op('body', translation_mm=[0, 0, 0], rotation_deg=[-roll, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+        op('feet', legs=[leg], offsets_mm=[[-18, -sign * 16, -40]], speed_pct=speed),
+        op('body', translation_mm=[0, 0, -2], rotation_deg=[-roll, -1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
         shift_out,
         face('stand'),
     ]
@@ -870,12 +870,12 @@ def prog_swat_fly(side: str = 'right', cycles: int = 3, speed: int = 85):
     return [
         face('curious'),
         shift_in,
-        op('feet', legs=[leg], offsets_mm=[[18, sign * 24, 44]], speed_pct=speed),
+        op('feet', legs=[leg], offsets_mm=[[16, sign * 8, 46]], speed_pct=speed),
         *[a for _ in range(cycles) for a in (
-            op('feet', legs=[leg], offsets_mm=[[6, -sign * 20, 8]], speed_pct=min(100, speed + 10)),
-            op('feet', legs=[leg], offsets_mm=[[-6, sign * 20, -8]], speed_pct=speed),
+            op('feet', legs=[leg], offsets_mm=[[8, sign * 6, 8]], speed_pct=min(100, speed + 10)),
+            op('feet', legs=[leg], offsets_mm=[[-8, -sign * 6, -8]], speed_pct=speed),
         )],
-        op('feet', legs=[leg], offsets_mm=[[-18, -sign * 24, -44]], speed_pct=speed - 10),
+        op('feet', legs=[leg], offsets_mm=[[-16, -sign * 8, -46]], speed_pct=speed - 10),
         shift_out,
         face('stand'),
     ]
@@ -883,14 +883,13 @@ def prog_swat_fly(side: str = 'right', cycles: int = 3, speed: int = 85):
 
 def prog_cross_reach(side: str = 'right', speed: int = 65):
     leg = f'front_{side}'
-    sign = 1 if side == 'left' else -1
     shift_in, shift_out = weight_shift_for(leg, speed)
     return [
         face('stretch'),
         shift_in,
-        op('feet', legs=[leg], offsets_mm=[[22, -sign * 14, 38]], speed_pct=speed),
+        op('pose', joints=leg_joints(leg), angles_deg=[18.0, 46.0, 22.0], reference='absolute', speed_pct=speed),
         hold(0.6),
-        op('feet', legs=[leg], offsets_mm=[[-22, sign * 14, -38]], speed_pct=speed),
+        op('pose', joints=leg_joints(leg), angles_deg=[-5.87, 10.58, -60.25], reference='absolute', speed_pct=speed),
         shift_out,
         face('stand'),
     ]
@@ -901,9 +900,9 @@ def prog_lift_leg(leg: str = 'front_right', height: str = 'normal', hold_s: floa
     shift_in, shift_out = weight_shift_for(leg, speed)
     sign = 1 if leg.endswith('_left') else -1
     is_front = leg.startswith('front_')
-    dx = 16 if is_front else (18 if height == 'high' else 14)
-    dy = sign * (14 if (height == 'high' and is_front) else 12)
-    dz = (56 if height == 'high' else 44) if is_front else (42 if height == 'high' else 34)
+    dx = 16 if is_front else (28 if height == 'high' else 24)
+    dy = sign * (14 if (height == 'high' and is_front) else 10)
+    dz = (56 if height == 'high' else 44) if is_front else (38 if height == 'high' else 30)
     return [
         face('happy'),
         shift_in,
@@ -960,9 +959,9 @@ def prog_leg_stretch_shake(leg: str = 'front_right', kind: str = 'stretch', spee
     sign = 1 if leg.endswith('_left') else -1
     is_front = leg.startswith('front_')
     if kind == 'shake':
-        dx = 16 if is_front else 14
-        dy = sign * 12
-        dz = 44 if is_front else 34
+        dx = 16 if is_front else 24
+        dy = sign * 10
+        dz = 44 if is_front else 30
         return [
             face('excited'),
             shift_in,
@@ -985,9 +984,9 @@ def prog_leg_stretch_shake(leg: str = 'front_right', kind: str = 'stretch', spee
     return [
         face('stretch'),
         shift_in,
-        op('pose', joints=leg_joints(leg), angles_deg=[-26.0, -12.0, -46.0], reference='absolute', speed_pct=speed),
+        op('pose', joints=leg_joints(leg), angles_deg=[-26.0, -14.0, -46.0], reference='absolute', speed_pct=speed),
         hold(0.9),
-        op('pose', joints=leg_joints(leg), angles_deg=[0.0, 0.94, -21.25], reference='absolute', speed_pct=speed),
+        op('pose', joints=leg_joints(leg), angles_deg=[0.0, -5.46, -62.08], reference='absolute', speed_pct=speed),
         shift_out,
         face('stand'),
     ]
@@ -1039,85 +1038,85 @@ def prog_alternate_limbs(legs_seq: tuple[str, ...], hold_s: float = 0.4, speed: 
 
 def prog_look(direction: str = 'up', speed: int = 55, hold_s: float = 0.8):
     if direction == 'up':
-        rot = [0, -8, 0]; expr = 'curious'
+        rot = [0, -6, 0]; expr = 'curious'
     elif direction == 'down':
-        rot = [0, 12, 0]; expr = 'curious'
+        rot = [0, 7, 0]; expr = 'curious'
     elif direction == 'left':
-        rot = [0, 0, 12]; expr = 'turn_left_90'
+        rot = [0, 0, 9]; expr = 'turn_left_90'
     elif direction == 'right':
-        rot = [0, 0, -12]; expr = 'turn_right_90'
+        rot = [0, 0, -9]; expr = 'turn_right_90'
     elif direction == 'scan':
         return [
             face('listening'),
-            op('body', translation_mm=[0, 0, 4], rotation_deg=[0, -3, 12], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 2.5], rotation_deg=[0, -0.5, 8], legs=[], foot_offsets_mm=[], speed_pct=speed),
             hold(0.55),
-            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -24], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -16], legs=[], foot_offsets_mm=[], speed_pct=speed),
             hold(0.55),
-            op('body', translation_mm=[0, 0, -4], rotation_deg=[0, 3, 12], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, -2.5], rotation_deg=[0, 0.5, 8], legs=[], foot_offsets_mm=[], speed_pct=speed),
             face('stand'),
         ]
     else:
         raise ValueError(direction)
     return [
         face(expr),
-        op('body', translation_mm=[0, 0, 0], rotation_deg=rot, legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+        op('body', translation_mm=[0, 0, 3], rotation_deg=rot, legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
         hold(hold_s),
-        op('body', translation_mm=[0, 0, 0], rotation_deg=[-v for v in rot], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+        op('body', translation_mm=[0, 0, -3], rotation_deg=[-v for v in rot], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
         face('stand'),
     ]
 
 
 def prog_head_tilt(side: str = 'right', cycles: int = 1, speed: int = 55):
-    roll = 8 if side == 'right' else -8
+    roll = 5 if side == 'right' else -5
     if side == 'both':
         return [
             face('confused'),
             *[a for _ in range(cycles) for a in (
-                op('body', translation_mm=[4, 0, 0], rotation_deg=[8, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[2, 0, 2], rotation_deg=[5, -1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
                 hold(0.45),
-                op('body', translation_mm=[0, 0, 0], rotation_deg=[-16, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, 0, 0], rotation_deg=[-10, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
                 hold(0.45),
-                op('body', translation_mm=[-4, 0, 0], rotation_deg=[8, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[-2, 0, -2], rotation_deg=[5, 1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
             )],
             face('stand'),
         ]
     return [
         face('curious'),
-        op('body', translation_mm=[4, 0, 4], rotation_deg=[roll, -4, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+        op('body', translation_mm=[2, 0, 2], rotation_deg=[roll, -1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
         hold(0.85),
-        op('body', translation_mm=[-4, 0, -4], rotation_deg=[-roll, 4, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+        op('body', translation_mm=[-2, 0, -2], rotation_deg=[-roll, 1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
         face('stand'),
     ]
 
 
 def prog_peek_corner(side: str = 'right', speed: int = 60):
-    dy = -16 if side == 'right' else 16
-    yaw = -8 if side == 'right' else 8
-    roll = 4 if side == 'right' else -4
+    dy = -6 if side == 'right' else 6
+    yaw = -4 if side == 'right' else 4
+    roll = 2 if side == 'right' else -2
     return [
         face('curious'),
-        op('body', translation_mm=[6, 0, -6], rotation_deg=[0, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
-        op('body', translation_mm=[4, dy, 6], rotation_deg=[roll, -2, yaw], legs=[], foot_offsets_mm=[], speed_pct=speed - 10),
+        op('body', translation_mm=[1, 0, -2], rotation_deg=[0, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+        op('body', translation_mm=[1, dy, 3], rotation_deg=[roll, -1, yaw], legs=[], foot_offsets_mm=[], speed_pct=speed - 10),
         hold(0.8),
         face('surprised'),
-        op('body', translation_mm=[-10, -dy, 0], rotation_deg=[-roll, 2, -yaw], legs=[], foot_offsets_mm=[], speed_pct=min(100, speed + 25)),
+        op('body', translation_mm=[-2, -dy, -1], rotation_deg=[-roll, 1, -yaw], legs=[], foot_offsets_mm=[], speed_pct=min(100, speed + 25)),
         face('stand'),
     ]
 
 
 def prog_lean_attitude(kind: str = 'forward', speed: int = 60):
     if kind == 'forward':
-        t, r, expr = [16, 0, 4], [0, 5, 0], 'listening'
+        t, r, expr = [12, 0, 0], [0, 4, 0], 'listening'
     elif kind == 'back':
-        t, r, expr = [-22, 0, 4], [0, -6, 0], 'surprised'
+        t, r, expr = [-16, 0, 0], [0, -5, 0], 'surprised'
     elif kind == 'side_to_side':
         return [
             face('happy'),
-            op('body', translation_mm=[0, 18, 0], rotation_deg=[-5, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 11, 3], rotation_deg=[-3.5, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
             hold(0.4),
-            op('body', translation_mm=[0, -36, 0], rotation_deg=[10, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, -22, 0], rotation_deg=[7, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
             hold(0.4),
-            op('body', translation_mm=[0, 18, 0], rotation_deg=[-5, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 11, -3], rotation_deg=[-3.5, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
             face('stand'),
         ]
     else:
@@ -1134,9 +1133,9 @@ def prog_lean_attitude(kind: str = 'forward', speed: int = 60):
 def prog_tiptoe_tall(speed: int = 55):
     return [
         face('excited'),
-        op('body', translation_mm=[0, 0, 16], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
+        op('body', translation_mm=[0, 0, 10], rotation_deg=[0, -1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
         hold(1.0),
-        op('body', translation_mm=[0, 0, -16], rotation_deg=[0, 2, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
+        op('body', translation_mm=[0, 0, -10], rotation_deg=[0, 1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
         face('stand'),
     ]
 
@@ -1144,12 +1143,12 @@ def prog_tiptoe_tall(speed: int = 55):
 def prog_sneak_prowl(speed: int = 35):
     return [
         face('curious'),
-        op('body', translation_mm=[-4, 0, -10], rotation_deg=[0, 4, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
-        op('body', translation_mm=[0, 8, 0], rotation_deg=[-2, 0, 8], legs=[], foot_offsets_mm=[], speed_pct=speed),
+        op('body', translation_mm=[-3, 0, -6], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+        op('body', translation_mm=[0, 6, 0], rotation_deg=[-1.5, 0, 6], legs=[], foot_offsets_mm=[], speed_pct=speed),
         hold(0.45),
-        op('body', translation_mm=[0, -16, 0], rotation_deg=[4, 0, -16], legs=[], foot_offsets_mm=[], speed_pct=speed),
+        op('body', translation_mm=[0, -12, 0], rotation_deg=[3, 0, -12], legs=[], foot_offsets_mm=[], speed_pct=speed),
         hold(0.45),
-        op('body', translation_mm=[4, 8, 10], rotation_deg=[-2, -4, 8], legs=[], foot_offsets_mm=[], speed_pct=min(85, speed + 20), taper_deg=2),
+        op('body', translation_mm=[3, 6, 6], rotation_deg=[-1.5, -3, 6], legs=[], foot_offsets_mm=[], speed_pct=min(85, speed + 20), taper_deg=2),
         face('stand'),
     ]
 
@@ -1161,7 +1160,7 @@ def prog_full_body_stretch(speed: int = 50, hold_s: float = 1.5):
         op(
             'pose',
             joints=list(JOINTS),
-            angles_deg=[0.0, -16.0, -22.0, 0.0, -16.0, -22.0, 0.0, 40.0, 46.0, 0.0, 40.0, 46.0],
+            angles_deg=[0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 48.0, 32.0, 0.0, 48.0, 32.0],
             reference='absolute',
             speed_pct=speed,
         ),
@@ -1169,7 +1168,7 @@ def prog_full_body_stretch(speed: int = 50, hold_s: float = 1.5):
         op(
             'pose',
             joints=front_joints(),
-            angles_deg=[0.0, 115.0, 56.0, 0.0, 115.0, 56.0],
+            angles_deg=[0.0, 126.0, 16.0, 0.0, 126.0, 16.0],
             reference='absolute',
             speed_pct=max(20, speed - 5),
         ),
@@ -1184,18 +1183,20 @@ def prog_yes_no(kind: str = 'yes', cycles: int = 3, speed: int = 75):
         return [
             face('nod'),
             *[a for _ in range(cycles) for a in (
-                op('body', translation_mm=[0, 0, -4], rotation_deg=[0, 10, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
-                op('body', translation_mm=[0, 0, 4], rotation_deg=[0, -10, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, 0, -2], rotation_deg=[0, 7, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, 0, 2], rotation_deg=[0, -7, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
             )],
             face('stand'),
         ]
     return [
         face('angry' if speed >= 85 else 'confused'),
+        op('body', translation_mm=[0, 0, 3], rotation_deg=[0, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, 10], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -20], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, 10], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, 8], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -16], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, 8], legs=[], foot_offsets_mm=[], speed_pct=speed),
         )],
+        op('body', translation_mm=[0, 0, -3], rotation_deg=[0, 0, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
         face('stand'),
     ]
 
@@ -1203,13 +1204,13 @@ def prog_yes_no(kind: str = 'yes', cycles: int = 3, speed: int = 75):
 def prog_shiver_cold(cycles: int = 4, speed: int = 90):
     return [
         face('sad'),
-        op('body', translation_mm=[-6, 0, -12], rotation_deg=[0, 4, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
+        op('body', translation_mm=[-4, 0, -6], rotation_deg=[0, 2, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[0, 4, 0], rotation_deg=[3, 0, 3], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[0, -8, 0], rotation_deg=[-6, 0, -6], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[0, 4, 0], rotation_deg=[3, 0, 3], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 3, 0], rotation_deg=[2, 0, 2], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, -6, 0], rotation_deg=[-4, 0, -4], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 3, 0], rotation_deg=[2, 0, 2], legs=[], foot_offsets_mm=[], speed_pct=speed),
         )],
-        op('body', translation_mm=[6, 0, 12], rotation_deg=[0, -4, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
+        op('body', translation_mm=[4, 0, 6], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
         face('stand'),
     ]
 
@@ -1217,12 +1218,12 @@ def prog_shiver_cold(cycles: int = 4, speed: int = 90):
 def prog_laugh_giggle(cycles: int = 4, speed: int = 85):
     return [
         face('excited'),
-        op('body', translation_mm=[-6, 0, 4], rotation_deg=[0, -4, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
+        op('body', translation_mm=[-4, 0, 2], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[0, 0, -10], rotation_deg=[0, 6, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[0, 0, 10], rotation_deg=[0, -6, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, -7], rotation_deg=[0, 5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[0, 0, 7], rotation_deg=[0, -5, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
         )],
-        op('body', translation_mm=[6, 0, -4], rotation_deg=[0, 4, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+        op('body', translation_mm=[4, 0, -2], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
         face('happy'),
     ]
 
@@ -1230,12 +1231,12 @@ def prog_laugh_giggle(cycles: int = 4, speed: int = 85):
 def prog_sigh_slump(speed: int = 35):
     return [
         face('sleepy'),
-        op('body', translation_mm=[0, 0, 16], rotation_deg=[0, -5, 0], legs=[], foot_offsets_mm=[], speed_pct=45, taper_deg=3),
+        op('body', translation_mm=[0, 0, 8], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=45, taper_deg=3),
         hold(0.5),
         face('bored'),
-        op('body', translation_mm=[-8, 0, -28], rotation_deg=[0, 12, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=4),
+        op('body', translation_mm=[-6, 0, -14], rotation_deg=[0, 6, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=4),
         hold(1.1),
-        op('body', translation_mm=[8, 0, 12], rotation_deg=[0, -7, 0], legs=[], foot_offsets_mm=[], speed_pct=50, taper_deg=2),
+        op('body', translation_mm=[6, 0, 6], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=50, taper_deg=2),
         face('stand'),
     ]
 
@@ -1327,13 +1328,13 @@ def prog_salsa_dance(cycles: int = 3, speed: int = 80):
     steps = [face('salsa')]
     for _ in range(cycles):
         steps.extend([
-            op('body', translation_mm=[3, 9, 0], rotation_deg=[-3, 0, 5], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[2, 7, -2], rotation_deg=[-2.5, 0, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
             op('feet', legs=['front_right'], offsets_mm=[[12, 0, 15]], speed_pct=speed + 10),
             op('feet', legs=['front_right'], offsets_mm=[[-12, 0, -15]], speed_pct=speed + 10),
-            op('body', translation_mm=[-6, -18, 0], rotation_deg=[6, 0, -10], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[-4, -14, 0], rotation_deg=[5, 0, -8], legs=[], foot_offsets_mm=[], speed_pct=speed),
             op('feet', legs=['front_left'], offsets_mm=[[12, 0, 15]], speed_pct=speed + 10),
             op('feet', legs=['front_left'], offsets_mm=[[-12, 0, -15]], speed_pct=speed + 10),
-            op('body', translation_mm=[3, 9, 0], rotation_deg=[-3, 0, 5], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[2, 7, 2], rotation_deg=[-2.5, 0, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
         ])
     steps.extend([stand_pose(speed_pct=65), face('stand')])
     return steps
@@ -1402,12 +1403,12 @@ def prog_robot_poplock(speed: int = 95):
 def prog_headbang_rock(cycles: int = 4, speed: int = 95):
     return [
         face('excited'),
-        op('body', translation_mm=[-4, 0, -2], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
+        op('body', translation_mm=[-3, 0, -2], rotation_deg=[0, 2, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[3, 0, -2], rotation_deg=[0, 8, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
-            op('body', translation_mm=[-3, 0, 2], rotation_deg=[0, -8, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[2, 0, -1], rotation_deg=[0, 6, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
+            op('body', translation_mm=[-2, 0, 1], rotation_deg=[0, -6, 0], legs=[], foot_offsets_mm=[], speed_pct=speed),
         )],
-        op('body', translation_mm=[4, 0, 2], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+        op('body', translation_mm=[3, 0, 2], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
         face('stand'),
     ]
 
@@ -1417,28 +1418,28 @@ def prog_cornering_ride(kind: str = 'motorcycle', cycles: int = 3, speed: int = 
     if kind == 'slalom':
         return [
             face('excited'),
-            op('body', translation_mm=[2, 0, 2], rotation_deg=[0, 2, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+            op('body', translation_mm=[1, 0, 1], rotation_deg=[0, 1, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
             *[a for _ in range(cycles) for a in (
-                op('body', translation_mm=[0, 8, 0], rotation_deg=[-4, 0, 6], legs=[], foot_offsets_mm=[], speed_pct=speed),
-                op('body', translation_mm=[0, -16, 0], rotation_deg=[8, 0, -12], legs=[], foot_offsets_mm=[], speed_pct=speed),
-                op('body', translation_mm=[0, 8, 0], rotation_deg=[-4, 0, 6], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, 4, 0], rotation_deg=[-2.5, 0, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, -8, 0], rotation_deg=[5, 0, -8], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[0, 4, 0], rotation_deg=[-2.5, 0, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
             )],
-            op('body', translation_mm=[-2, 0, -2], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
+            op('body', translation_mm=[-1, 0, -1], rotation_deg=[0, -1, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
             face('stand'),
         ]
     # Motorcycle / racecar mountain-pass banking: forward lean, smooth banking left/right + throttle pitch
     return [
         face('excited'),
-        op('body', translation_mm=[5, 0, 4], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=65, taper_deg=2),
+        op('body', translation_mm=[2, 0, 1], rotation_deg=[0, 1, 0], legs=[], foot_offsets_mm=[], speed_pct=65, taper_deg=2),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[-1, 9, 0], rotation_deg=[-5, 1, 6], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+            op('body', translation_mm=[-1, 4, 0], rotation_deg=[-2.5, 0.5, 4], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
             hold(0.25),
-            op('body', translation_mm=[1, -9, 0], rotation_deg=[5, -1, -6], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
-            op('body', translation_mm=[-1, -9, 0], rotation_deg=[5, 1, -6], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+            op('body', translation_mm=[1, -4, 0], rotation_deg=[2.5, -0.5, -4], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+            op('body', translation_mm=[-1, -4, 0], rotation_deg=[2.5, 0.5, -4], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
             hold(0.25),
-            op('body', translation_mm=[1, 9, 0], rotation_deg=[-5, -1, 6], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
+            op('body', translation_mm=[1, 4, 0], rotation_deg=[-2.5, -0.5, 4], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=2),
         )],
-        op('body', translation_mm=[-5, 0, -4], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=2),
+        op('body', translation_mm=[-2, 0, -1], rotation_deg=[0, -1, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=2),
         face('stand'),
     ]
 
@@ -1475,9 +1476,9 @@ def prog_hamlet_scene(speed: int = 55):
         # Lower hand and return to standing for curtain-call bow
         *sit_brace_exit(speed),
         face('bow'),
-        op('body', translation_mm=[-10, 0, -10], rotation_deg=[0, 14, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
+        op('body', translation_mm=[-6, 0, -3], rotation_deg=[0, 8, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
         hold(0.9),
-        op('body', translation_mm=[10, 0, 10], rotation_deg=[0, -14, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
+        op('body', translation_mm=[6, 0, 3], rotation_deg=[0, -8, 0], legs=[], foot_offsets_mm=[], speed_pct=speed, taper_deg=3),
         face('stand'),
     ]
 
@@ -1723,13 +1724,13 @@ def prog_wash_windows(hands_mode: str = 'one', side: str = 'right', cycles: int 
     return [
         face('happy'),
         shift_in,
-        op('feet', legs=[leg], offsets_mm=[[22, sign * 18, 48]], speed_pct=speed),
+        op('feet', legs=[leg], offsets_mm=[[20, sign * 14, 48]], speed_pct=speed),
         *[a for _ in range(cycles) for a in (
-            op('feet', legs=[leg], offsets_mm=[[0, sign * 18, 6]], speed_pct=speed),
-            op('feet', legs=[leg], offsets_mm=[[0, -sign * 32, -6]], speed_pct=speed),
-            op('feet', legs=[leg], offsets_mm=[[0, sign * 14, 0]], speed_pct=speed),
+            op('feet', legs=[leg], offsets_mm=[[0, sign * 12, 6]], speed_pct=speed),
+            op('feet', legs=[leg], offsets_mm=[[0, -sign * 18, -6]], speed_pct=speed),
+            op('feet', legs=[leg], offsets_mm=[[0, sign * 6, 0]], speed_pct=speed),
         )],
-        op('feet', legs=[leg], offsets_mm=[[-22, -sign * 18, -48]], speed_pct=speed),
+        op('feet', legs=[leg], offsets_mm=[[-20, -sign * 14, -48]], speed_pct=speed),
         shift_out,
         face('stand'),
     ]
@@ -1866,16 +1867,16 @@ def prog_cast_fishing(speed: int = 80):
 def prog_dig_hole(cycles: int = 4, speed: int = 85):
     steps = [
         face('excited'),
-        op('body', translation_mm=[-6, 0, -10], rotation_deg=[0, 6, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
+        op('body', translation_mm=[-4, 0, -5], rotation_deg=[0, 4, 0], legs=[], foot_offsets_mm=[], speed_pct=70),
     ]
     for _ in range(cycles):
         for leg in ('front_right', 'front_left'):
             steps.extend([
-                op('feet', legs=[leg], offsets_mm=[[22, 0, 20]], speed_pct=speed),
-                op('feet', legs=[leg], offsets_mm=[[-22, 0, -20]], speed_pct=min(100, speed + 10)),
+                op('feet', legs=[leg], offsets_mm=[[18, 0, 18]], speed_pct=speed),
+                op('feet', legs=[leg], offsets_mm=[[-18, 0, -18]], speed_pct=min(100, speed + 10)),
             ])
     steps.extend([
-        op('body', translation_mm=[6, 0, 10], rotation_deg=[0, -6, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
+        op('body', translation_mm=[4, 0, 5], rotation_deg=[0, -4, 0], legs=[], foot_offsets_mm=[], speed_pct=65),
         face('stand'),
     ])
     return steps
@@ -1919,37 +1920,37 @@ def prog_cat_dog_antics(kind: str = 'play_bow', cycles: int = 3, speed: int = 80
         return [
             face('curious'),
             # Low stalk crouch + pre-pounce butt wiggle!
-            op('body', translation_mm=[-10, 0, -14], rotation_deg=[0, 5, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
+            op('body', translation_mm=[-6, 0, -6], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=60),
             *[a for _ in range(cycles) for a in (
-                op('body', translation_mm=[0, 10, 0], rotation_deg=[0, 0, -6], legs=[], foot_offsets_mm=[], speed_pct=85),
-                op('body', translation_mm=[0, -20, 0], rotation_deg=[0, 0, 12], legs=[], foot_offsets_mm=[], speed_pct=85),
-                op('body', translation_mm=[0, 10, 0], rotation_deg=[0, 0, -6], legs=[], foot_offsets_mm=[], speed_pct=85),
+                op('body', translation_mm=[0, 7, 0], rotation_deg=[0, 0, -5], legs=[], foot_offsets_mm=[], speed_pct=85),
+                op('body', translation_mm=[0, -14, 0], rotation_deg=[0, 0, 10], legs=[], foot_offsets_mm=[], speed_pct=85),
+                op('body', translation_mm=[0, 7, 0], rotation_deg=[0, 0, -5], legs=[], foot_offsets_mm=[], speed_pct=85),
             )],
             hold(0.35),
             face('excited'),
             # Pounce forward and settle back to stand!
-            op('body', translation_mm=[28, 0, 18], rotation_deg=[0, -8, 0], legs=[], foot_offsets_mm=[], speed_pct=100),
-            op('body', translation_mm=[-18, 0, -4], rotation_deg=[0, 3, 0], legs=[], foot_offsets_mm=[], speed_pct=75, taper_deg=3),
+            op('body', translation_mm=[14, 0, 10], rotation_deg=[0, -4, 0], legs=[], foot_offsets_mm=[], speed_pct=100),
+            op('body', translation_mm=[-8, 0, -4], rotation_deg=[0, 1, 0], legs=[], foot_offsets_mm=[], speed_pct=75, taper_deg=3),
             face('stand'),
         ]
     # Dog play-bow + happy closed-chain tail wag (no planted shoulder scrubbing)!
     wag_spd = min(100, speed + 10)
     return [
         face('happy'),
-        op('body', translation_mm=[-4, 0, 2], rotation_deg=[0, 6, 0], legs=[], foot_offsets_mm=[], speed_pct=70, taper_deg=2),
+        op('body', translation_mm=[-4, 0, -2], rotation_deg=[0, 5, 0], legs=[], foot_offsets_mm=[], speed_pct=70, taper_deg=2),
         *[a for _ in range(cycles) for a in (
-            op('body', translation_mm=[0, 6, 0], rotation_deg=[-2, 0, -5], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
-            op('body', translation_mm=[0, -12, 0], rotation_deg=[4, 0, 10], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
-            op('body', translation_mm=[0, 6, 0], rotation_deg=[-2, 0, -5], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
+            op('body', translation_mm=[0, 5, 0], rotation_deg=[-2, 0, -4], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
+            op('body', translation_mm=[0, -10, 0], rotation_deg=[4, 0, 8], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
+            op('body', translation_mm=[0, 5, 0], rotation_deg=[-2, 0, -4], legs=[], foot_offsets_mm=[], speed_pct=wag_spd),
         )],
-        op('body', translation_mm=[4, 0, -2], rotation_deg=[0, -6, 0], legs=[], foot_offsets_mm=[], speed_pct=70, taper_deg=2),
+        op('body', translation_mm=[4, 0, 2], rotation_deg=[0, -5, 0], legs=[], foot_offsets_mm=[], speed_pct=70, taper_deg=2),
         face('stand'),
     ]
 
 
 def prog_crab_turtle(kind: str = 'crab', speed: int = 75):
     if kind == 'turtle':
-        peek_pose = [0.0, 2.0, -16.0] * 4
+        peek_pose = [0.0, -4.0, -62.08] * 4
         return [
             face('surprised'),
             # Retract quickly into shell!
@@ -1958,9 +1959,9 @@ def prog_crab_turtle(kind: str = 'crab', speed: int = 75):
             # Cautiously peek out!
             face('curious'),
             op('pose', joints=list(JOINTS), angles_deg=peek_pose, reference='absolute', speed_pct=30, taper_deg=3),
-            op('body', translation_mm=[8, 0, 6], rotation_deg=[0, -4, 8], legs=[], foot_offsets_mm=[], speed_pct=30),
+            op('body', translation_mm=[5, 0, 4], rotation_deg=[0, -2, 6], legs=[], foot_offsets_mm=[], speed_pct=30),
             hold(0.6),
-            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -16], legs=[], foot_offsets_mm=[], speed_pct=30),
+            op('body', translation_mm=[0, 0, 0], rotation_deg=[0, 0, -12], legs=[], foot_offsets_mm=[], speed_pct=30),
             hold(0.6),
             stand_pose(speed_pct=55),
             face('stand'),
@@ -1985,7 +1986,7 @@ def prog_dramatic_theater(scene: str = 'romeo'):
         hero_crouch = [-14.0, -18.0, 22.0, -14.0, -18.0, 22.0, -24.0, -16.0, 14.0, 8.0, 22.0, 28.0]
         return [
             face('angry'),
-            op('body', translation_mm=[0, 0, 14], rotation_deg=[0, -3, 0], legs=[], foot_offsets_mm=[], speed_pct=85),
+            op('body', translation_mm=[0, 0, 7], rotation_deg=[0, -1.5, 0], legs=[], foot_offsets_mm=[], speed_pct=85),
             op('pose', joints=list(JOINTS), angles_deg=hero_crouch, reference='absolute', speed_pct=95, taper_deg=3),
             hold(1.0),
             face('stand'),
@@ -2009,12 +2010,12 @@ def prog_dramatic_theater(scene: str = 'romeo'):
     if scene == 'detective':
         return [
             face('thinking'),
-            op('body', translation_mm=[8, 0, 4], rotation_deg=[0, 9, 8], legs=[], foot_offsets_mm=[], speed_pct=45),
+            op('body', translation_mm=[4, 0, 3], rotation_deg=[0, 5, 6], legs=[], foot_offsets_mm=[], speed_pct=45),
             hold(0.7),
-            op('body', translation_mm=[0, -12, 0], rotation_deg=[0, 0, -16], legs=[], foot_offsets_mm=[], speed_pct=45),
+            op('body', translation_mm=[0, -8, 0], rotation_deg=[0, 0, -12], legs=[], foot_offsets_mm=[], speed_pct=45),
             hold(0.7),
             face('excited'),
-            op('body', translation_mm=[-8, 12, -4], rotation_deg=[0, -9, 8], legs=[], foot_offsets_mm=[], speed_pct=75),
+            op('body', translation_mm=[-4, 8, -3], rotation_deg=[0, -5, 6], legs=[], foot_offsets_mm=[], speed_pct=75),
             face('stand'),
         ]
     # Romeo reaching up to Juliet's balcony
@@ -2109,9 +2110,9 @@ def prog_trex(speed: int = 80):
 def prog_karate(speed: int = 90):
     return [
         face('bow'),
-        op('body', translation_mm=[-6, 0, 4], rotation_deg=[0, 11, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=2),
+        op('body', translation_mm=[-5, 0, -2], rotation_deg=[0, 7, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=2),
         hold(0.5),
-        op('body', translation_mm=[6, 0, -4], rotation_deg=[0, -11, 0], legs=[], foot_offsets_mm=[], speed_pct=65, taper_deg=2),
+        op('body', translation_mm=[5, 0, 2], rotation_deg=[0, -7, 0], legs=[], foot_offsets_mm=[], speed_pct=65, taper_deg=2),
         face('angry'),
         *sit_brace_enter(75),
         op('pose', joints=front_joints(),
@@ -2160,17 +2161,17 @@ def prog_typing_keyboard(cycles: int = 4, speed: int = 95):
 def prog_sneeze():
     return [
         face('surprised'),
-        op('body', translation_mm=[-3, 0, 3], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=45),
+        op('body', translation_mm=[-2, 0, 1.5], rotation_deg=[0, -1.0, 0], legs=[], foot_offsets_mm=[], speed_pct=45),
         hold(0.35),
-        op('body', translation_mm=[-3, 0, 3], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=50),
+        op('body', translation_mm=[-2, 0, 1.5], rotation_deg=[0, -1.0, 0], legs=[], foot_offsets_mm=[], speed_pct=50),
         hold(0.35),
-        op('body', translation_mm=[-3, 0, 3], rotation_deg=[0, -2, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
+        op('body', translation_mm=[-2, 0, 1.5], rotation_deg=[0, -1.0, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
         hold(0.45),
         face('excited'),
-        op('body', translation_mm=[14, 0, -12], rotation_deg=[0, 11, 0], legs=[], foot_offsets_mm=[], speed_pct=100),
+        op('body', translation_mm=[9, 0, -6.5], rotation_deg=[0, 6.0, 0], legs=[], foot_offsets_mm=[], speed_pct=100),
         hold(0.5),
         face('happy'),
-        op('body', translation_mm=[-5, 0, 3], rotation_deg=[0, -5, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
+        op('body', translation_mm=[-3, 0, 2.0], rotation_deg=[0, -3.0, 0], legs=[], foot_offsets_mm=[], speed_pct=55),
         face('stand'),
     ]
 
@@ -2203,9 +2204,9 @@ def prog_opera_singer(speed: int = 55):
         hold(1.2),
         *sit_brace_exit(60),
         face('bow'),
-        op('body', translation_mm=[-6, 0, 4], rotation_deg=[0, 11, 0], legs=[], foot_offsets_mm=[], speed_pct=55, taper_deg=3),
+        op('body', translation_mm=[-5, 0, -2], rotation_deg=[0, 7, 0], legs=[], foot_offsets_mm=[], speed_pct=55, taper_deg=3),
         hold(0.7),
-        op('body', translation_mm=[6, 0, -4], rotation_deg=[0, -11, 0], legs=[], foot_offsets_mm=[], speed_pct=55, taper_deg=3),
+        op('body', translation_mm=[5, 0, 2], rotation_deg=[0, -7, 0], legs=[], foot_offsets_mm=[], speed_pct=55, taper_deg=3),
         face('stand'),
     ]
 
@@ -2214,7 +2215,7 @@ def prog_polite_bow(speed: int = 55, hold_s: float = 1.0):
     return [
         face('bow'),
         op('pose', joints=list(JOINTS),
-           angles_deg=[0.0, 14.0, -8.0, 0.0, 14.0, -8.0, 0.0, -21.0, -22.0, 0.0, -21.0, -22.0],
+           angles_deg=[0.0, 12.0, -68.0, 0.0, 12.0, -68.0, 0.0, -21.0, -28.0, 0.0, -21.0, -28.0],
            reference='absolute', speed_pct=speed, taper_deg=2),
         hold(hold_s),
         stand_pose(speed_pct=speed, taper_deg=2),
@@ -2324,9 +2325,9 @@ def prog_party_collapse(ending: str = 'dead', style: str = 'party', speed: int =
         seq.extend([
             stand_pose(70),
             *[a for _ in range(3) for a in (
-                op('body', translation_mm=[2, 8, 2], rotation_deg=[-4, 1, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
-                op('body', translation_mm=[-4, -16, 0], rotation_deg=[8, -2, -8], legs=[], foot_offsets_mm=[], speed_pct=speed),
-                op('body', translation_mm=[2, 8, -2], rotation_deg=[-4, 1, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[2, 6, -2], rotation_deg=[-3, 1, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[-4, -12, 0], rotation_deg=[6, -2, -8], legs=[], foot_offsets_mm=[], speed_pct=speed),
+                op('body', translation_mm=[2, 6, 2], rotation_deg=[-3, 1, 4], legs=[], foot_offsets_mm=[], speed_pct=speed),
             )],
             *prog_wave_hand('right', cycles=2, speed=speed, quick=True)[1:-1],
             stand_pose(65),
@@ -2334,8 +2335,8 @@ def prog_party_collapse(ending: str = 'dead', style: str = 'party', speed: int =
     # Dizzy closed-chain wobble before collapsing into held terminal posture
     seq.extend([
         face('confused'),
-        op('body', translation_mm=[0, 6, 2], rotation_deg=[-4, 2, 4], legs=[], foot_offsets_mm=[], speed_pct=45),
-        op('body', translation_mm=[0, -6, -2], rotation_deg=[4, -2, -4], legs=[], foot_offsets_mm=[], speed_pct=40),
+        op('body', translation_mm=[0, 5, -2], rotation_deg=[-3, 1.5, 4], legs=[], foot_offsets_mm=[], speed_pct=45),
+        op('body', translation_mm=[0, -5, 2], rotation_deg=[3, -1.5, -4], legs=[], foot_offsets_mm=[], speed_pct=40),
     ])
     if ending == 'lay_down':
         seq.extend([
@@ -2633,7 +2634,7 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
         ('Unload your rear left leg and oscillate the rear left shoulder twice by 12 degrees.',
          [stand_pose(speed_pct=60),
           weight_shift_for('rear_left', 60)[0],
-          op('feet', legs=['rear_left'], offsets_mm=[[12, 10, 28]], speed_pct=60),
+          op('feet', legs=['rear_left'], offsets_mm=[[24, 10, 28]], speed_pct=60),
           op('oscillate', joint='rear_left_shoulder', amplitude_deg=12, cycles=2, speed_pct=50),
           stand_pose(speed_pct=60)]),
         ('Sit back and wiggle both front shoulders outward and back together.',
@@ -3116,9 +3117,9 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
          [*prog_look('scan', 65)[:-1], *prog_clapping(3, 80)]),
         ('Give a polite bow, pause briefly, and salute with your right hand.',
          [face('bow'),
-          op('body', translation_mm=[-8, 0, -8], rotation_deg=[0, 12, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=3),
+          op('body', translation_mm=[-5, 0, -2], rotation_deg=[0, 7, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=3),
           hold(0.7),
-          op('body', translation_mm=[8, 0, 8], rotation_deg=[0, -12, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=3),
+          op('body', translation_mm=[5, 0, 2], rotation_deg=[0, -7, 0], legs=[], foot_offsets_mm=[], speed_pct=60, taper_deg=3),
           hold(0.4),
           *prog_salute('right', 1, 75)]),
         ('Tap your left paw twice, tap your right paw twice, then jump up tall!',

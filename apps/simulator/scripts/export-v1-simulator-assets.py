@@ -514,7 +514,7 @@ def _load_v1_ml_deps():
     import numpy as np
     import onnx
     from onnx import numpy_helper
-    import onnxruntime as ort
+    from onnx.reference import ReferenceEvaluator
     from gateway.neural_gait.v1_environment import (
         V1_JOINT_CODES,
         V1_JOINTS,
@@ -657,8 +657,8 @@ def export_v1_neural_policies(policies_dir: Path) -> None:
     ]
     layers_g = [(inits_g[w].astype(np.float32), inits_g[b].astype(np.float32), act) for w, b, act in layer_specs]
 
-    sess_g = ort.InferenceSession(str(gait_onnx), providers=["CPUExecutionProvider"])
-    in_g, out_g = sess_g.get_inputs()[0].name, sess_g.get_outputs()[0].name
+    sess_g = ReferenceEvaluator(m_g)
+    in_g, out_g = m_g.graph.input[0].name, m_g.graph.output[0].name
     rng = np.random.default_rng(20261121)
     golden_g = []
     max_err_g = 0.0
@@ -678,6 +678,7 @@ def export_v1_neural_policies(policies_dir: Path) -> None:
         lmeta_g.append({"weight": f"w{i}", "bias": f"b{i}", "inDim": int(w.shape[1]), "outDim": int(w.shape[0]), "activation": act})
     blob_g, layout_g = _pack_tensors(packed_g)
     (policies_dir / "v1-neural-gait.bin").write_bytes(blob_g)
+    gait_hz = float(meta_g.get("ainekio_gait_hz", gait_meta_file.get("gait_hz", 1.8)))
     gait_manifest = {
         "schemaVersion": 1,
         "kind": "v1-microduck-mjlab",
@@ -686,14 +687,14 @@ def export_v1_neural_policies(policies_dir: Path) -> None:
         "checkpointSha256": meta_g.get("checkpoint_sha256", ""),
         "geometryId": gait_meta_file["geometry_id"],
         "controlHz": 50,
-        "gaitHz": 3.0,
+        "gaitHz": gait_hz,
         "obsDim": int(mean_g.size),
         "featureDim": 38,
         "historySamples": 8,
         "actionScaleDeg": [float(v) for v in gait_meta_file["action_scale_deg"]],
         "jointMinDeg": list(V1_JOINT_MIN_DEG),
         "jointMaxDeg": list(V1_JOINT_MAX_DEG),
-        "defaultProfile": {"forwardMS": 0.16, "lateralMS": 0.09, "yawRadS": 1.2},
+        "defaultProfile": {"forwardMS": 0.20, "lateralMS": 0.12, "yawRadS": 1.5},
         "weightsFile": "/sim/policies/v1-neural-gait.bin",
         "layers": lmeta_g,
         "tensors": layout_g,
@@ -727,8 +728,8 @@ def export_v1_neural_policies(policies_dir: Path) -> None:
         residual = 0.5 * (r1 + r2)
         return np.clip(goal_norm + residual_scale * residual, -1.0, 1.0)
 
-    sess_p = ort.InferenceSession(str(pose_onnx), providers=["CPUExecutionProvider"])
-    in_p, out_p = sess_p.get_inputs()[0].name, sess_p.get_outputs()[0].name
+    sess_p = ReferenceEvaluator(m_p)
+    in_p, out_p = m_p.graph.input[0].name, m_p.graph.output[0].name
     golden_p = []
     max_err_p = 0.0
     for idx in range(3):
@@ -793,9 +794,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Export Ainekio V1 static-web simulator assets")
     parser.add_argument("--blend-file", type=Path, default=BLEND_FILE, help="Path to source .blend file")
     parser.add_argument("--glb-only", action="store_true", help="Export only public/assets/robots/ainekio-v1.glb")
+    parser.add_argument("--policies-only", action="store_true", help="Export only V1 MuJoCo XML/config and neural policy bundles")
     args = parser.parse_args()
 
-    export_v1_glb(SIM_ROOT / "public/assets/robots/ainekio-v1.glb", blend_file=args.blend_file)
+    if not args.policies_only:
+        export_v1_glb(SIM_ROOT / "public/assets/robots/ainekio-v1.glb", blend_file=args.blend_file)
     if args.glb_only:
         return 0
 

@@ -1,19 +1,28 @@
 # V2 servo mounting and calibration
 
-## Fourth-wire reference capture (2026-10-18)
+## Fourth-wire rearward assembly reference (Study A 28-16-31-37)
 
-Body Control Joint Calibration now offers **Rearward assembly pose** when
-capturing a measured Home. The shared local model references are **-30.87° for
-carriers** and **-117.68° for cranks**. All corresponding joints must physically
-occupy that matching rearward pose. Their measured Home pulses remain individual;
-inversion still accounts for mirrored servo mounting. Shoulders default to a
-custom explicit reference angle and are not changed by leg calibration.
+Visual bench guide and step-by-step horn placement:
+[V2 Leg Assembly Guide](../../../../docs/v2-12servo/LEG_ASSEMBLY.md)
+([annotated diagram](../../../../docs/v2-12servo/Leg_Assembly_Guide.png)).
+
+Body Control Joint Calibration offers **Rearward assembly pose** when capturing
+a measured Home. On the Study A (`28 / 16 / 31 / 37 / 55 mm`) linkage, the shared
+local model references are **-30.87° for carriers** (carrier pointing straight
+horizontally backward, `-179.24°` world) and **-130.00° for cranks** (`+12.38°`
+above forward horizontal, right where `Part_009` just touches/clears the top of
+`Part_023` / the carrier snout; hard mesh contact begins at `-131.0°`). All
+corresponding joints must physically occupy that matching rearward pose. Their
+measured Home pulses remain individual (nominally `2800 µs` Left `Invert=On`,
+`500 µs` Right `Invert=Off`); inversion accounts for mirrored servo mounting.
+Shoulders default to a custom explicit reference angle (`0°`) and are not changed
+by leg calibration.
 
 The carrier reference follows the original mapping at left 2800 / right 500 µs:
-`1.17° - (2800 - 2444) / (1000 / 90) = -30.87°`. The crank value is the
-photo-derived reindexed reference described below. Neither is a new independent
-measurement of the installed linkage angle. The sensor measures each shaft;
-matching the physical reference poses establishes the mapping to the model.
+`1.17° - (2800 - 2444) / (1000 / 90) = -30.87°`. The `-130.00°` crank reference
+uses the repeatable physical touch-off landmark on Study A CAD rather than the
+earlier `-117.68°` photo estimate. The sensor measures each shaft; matching the
+physical reference poses establishes the mapping to the model.
 
 Capture assigns the selected reference angle to the measured pulse; it no
 longer shifts the reference angle using the previous calibration. The previous

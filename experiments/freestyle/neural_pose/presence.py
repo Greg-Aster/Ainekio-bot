@@ -72,7 +72,7 @@ def _standing_posture_ok(measured_deg: list[float], imu: dict[str, Any] | None =
     if not _imu_upright_ok(imu):
         return False
     max_stand_diff = max(abs(measured_deg[i] - STAND_ANGLES_DEG[i]) for i in range(12))
-    prone_legs = sum(1 for leg in range(4) if measured_deg[3 * leg + 2] > 5.0)
+    prone_legs = sum(1 for leg in range(4) if measured_deg[3 * leg + 2] > -25.0)
     return max_stand_diff <= 26.0 and prone_legs == 0
 
 
@@ -255,7 +255,7 @@ class NeuralPosePresence:
                 st.owned_sequences = set(sorted(st.owned_sequences)[-64:])
         return res
 
-    async def _on_command(self, message: dict[str, Any]) -> None:
+    def _on_command(self, message: dict[str, Any]) -> None:
         if NEURAL_POSE_PRESENCE_OWNER.get():
             return
         robot_id = message.get("robot_id")
@@ -291,12 +291,12 @@ class NeuralPosePresence:
             st.manual_stopped = False
             st.stalled_released = False
         # Drop our walk_seq immediately WITHOUT sending a conflicting `stop` so the incoming
-        # walk/emote/Freestyle command keeps clean ownership on ESP32-P4.
+        # walk/emote/Freestyle command keeps clean ownership on ESP32-P4. `_robot_loop` owns
+        # releasing any active presence foreground face asynchronously on wakeup.
         self._reset_stream_state(st)
         st.mode = "yielded"
-        connection = self.gateway._connections.get(robot_id)
-        if connection is not None and st.foreground_face_owned:
-            await self._release_foreground_face(robot_id, connection, st)
+        if st.foreground_face_owned:
+            self._ensure_robot_task(robot_id)
         wake = self._wake_events.get(robot_id)
         if wake is not None:
             wake.set()
@@ -319,7 +319,10 @@ class NeuralPosePresence:
             elif status == "disconnected":
                 task = self._tasks.pop(robot_id, None)
                 if task is not None:
-                    task.cancel()
+                    if not task.done():
+                        task.cancel()
+                    elif not task.cancelled():
+                        task.exception()
                 st = self._states.get(robot_id)
                 if st is not None:
                     self._reset_stream_state(st)
@@ -699,7 +702,10 @@ class NeuralPosePresence:
                 continue
 
             # 5. Read live sensors & verify armed/unstalled hardware
-            sensor = self.gateway.body_sensor_observation(robot_id)
+            try:
+                sensor = self.gateway.body_sensor_observation(robot_id)
+            except Exception:
+                sensor = None
             if sensor is None:
                 st.mode = "standby"
                 await self._sleep_next(t_tick, wake_event, idle=True)
@@ -800,9 +806,10 @@ class NeuralPosePresence:
             await asyncio.wait_for(wake_event.wait(), timeout=rem)
         except asyncio.TimeoutError:
             return
-        left = (started_at + interval) - self.gateway.clock()
-        if left > 0.002:
-            await asyncio.sleep(left)
+        if not idle:
+            left = (started_at + interval) - self.gateway.clock()
+            if left > 0.002:
+                await asyncio.sleep(left)
 
     async def close(self) -> None:
         self._closed = True

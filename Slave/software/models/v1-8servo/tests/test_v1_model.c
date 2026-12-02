@@ -69,21 +69,56 @@ static void test_postures_and_walk(void)
 static void test_microduck_step(void)
 {
     assert(ainekio_v1_microduck_model_valid(&ainekio_v1_microduck_default_model));
-    ainekio_v1_microduck_state_t st;
-    ainekio_v1_microduck_reset(&st);
-    const float pos[AINEKIO_V1_JOINT_COUNT] = {0};
-    const float vel[AINEKIO_V1_JOINT_COUNT] = {0};
+    assert(ainekio_v1_microduck_default_model.trained);
+    assert(fabs(AINEKIO_V1_MICRODUCK_GAIT_HZ - 1.8) < 1e-6);
+
+    /* Zero-twist command must suppress CPG phase oscillator cleanly. */
+    float feat_zero[AINEKIO_V1_MICRODUCK_FEATURES] = {0};
+    const float zeros8[AINEKIO_V1_JOINT_COUNT] = {0};
     const float quat[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
     const float gyro[3] = { 0.0f, 0.0f, 0.0f };
     const float accel[3] = { 0.0f, 0.0f, 9.81f };
-    const float cmd[3] = { 0.08f, 0.0f, 0.0f };
+    const float cmd_zero[3] = { 0.0f, 0.0f, 0.0f };
+    assert(ainekio_v1_microduck_features(zeros8, zeros8, quat, gyro, accel, cmd_zero, zeros8, 0.37, feat_zero));
+    assert(feat_zero[36] == 0.0f && feat_zero[37] == 0.0f);
+
+    /* Unloaded synthetic-IMU rollout at 0.20 m/s must produce real swing lifts & hip sweeps. */
+    ainekio_v1_microduck_state_t st;
+    ainekio_v1_microduck_reset(&st);
+    float pos[AINEKIO_V1_JOINT_COUNT] = {0};
+    float vel[AINEKIO_V1_JOINT_COUNT] = {0};
+    const float cmd_walk[3] = { 0.20f, 0.0f, 0.0f };
     float targets[AINEKIO_V1_JOINT_COUNT];
-    for (int t = 0; t < 20; ++t) {
-        assert(ainekio_v1_microduck_step(&st, &ainekio_v1_microduck_default_model,
-                                         0.02 * (double)t, pos, vel, quat, gyro, accel, cmd, targets));
-        for (uint8_t j = 0; j < AINEKIO_V1_JOINT_COUNT; ++j)
-            assert(isfinite(targets[j]));
+    float min_q[AINEKIO_V1_JOINT_COUNT], max_q[AINEKIO_V1_JOINT_COUNT];
+    for (uint8_t j = 0; j < AINEKIO_V1_JOINT_COUNT; ++j) {
+        min_q[j] = 1e6f;
+        max_q[j] = -1e6f;
     }
+    const float max_step_deg = AINEKIO_V1_MAX_SPEED_DEG_S * 0.02f; /* 12 deg/tick @ 600 deg/s */
+    for (int t = 0; t < 100; ++t) {
+        assert(ainekio_v1_microduck_step(&st, &ainekio_v1_microduck_default_model,
+                                         0.02 * (double)t, pos, vel, quat, gyro, accel, cmd_walk, targets));
+        for (uint8_t j = 0; j < AINEKIO_V1_JOINT_COUNT; ++j) {
+            assert(isfinite(targets[j]));
+            float delta = targets[j] - pos[j];
+            if (delta > max_step_deg) delta = max_step_deg;
+            if (delta < -max_step_deg) delta = -max_step_deg;
+            vel[j] = delta / 0.02f;
+            pos[j] += delta;
+            if (t >= 20) {
+                if (pos[j] < min_q[j]) min_q[j] = pos[j];
+                if (pos[j] > max_q[j]) max_q[j] = pos[j];
+            }
+        }
+    }
+    float hip_p2p_sum = 0.0f, knee_p2p_sum = 0.0f;
+    for (uint8_t j = 0; j < 4; ++j) hip_p2p_sum += (max_q[j] - min_q[j]);
+    for (uint8_t j = 4; j < 8; ++j) {
+        knee_p2p_sum += (max_q[j] - min_q[j]);
+        assert(max_q[j] >= 35.0f);
+    }
+    assert((hip_p2p_sum / 4.0f) >= 15.0f);
+    assert((knee_p2p_sum / 4.0f) >= 40.0f);
 }
 
 int main(void)

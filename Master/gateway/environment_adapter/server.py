@@ -185,6 +185,35 @@ class EnvironmentAdapter:
         gateway.subscribe_frames(self._handle_gateway_frame)
         gateway.subscribe_transcripts(self._handle_gateway_transcript)
 
+    async def aclose(self) -> None:
+        self._bridge_ready = False
+        self._disconnect_settings()
+        self._cancel_orphan_walk_timer()
+        unsubscribe_events = getattr(self.gateway, "unsubscribe_events", None)
+        if callable(unsubscribe_events):
+            unsubscribe_events(self._handle_gateway_event)
+        unsubscribe_frames = getattr(self.gateway, "unsubscribe_frames", None)
+        if callable(unsubscribe_frames):
+            unsubscribe_frames(self._handle_gateway_frame)
+        pending_tasks = [
+            task
+            for task in (
+                *self._action_tasks,
+                *self._computer_speech.values(),
+                self._camera_delivery_task,
+                self._microphone_level_task,
+                self._walk_update_task,
+            )
+            if task is not None and not task.done()
+        ]
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        self._action_tasks.clear()
+        self._computer_speech.clear()
+        await asyncio.to_thread(self.receipts.close)
+
     async def _request_settings(self, kind: str, values: dict[str, object]) -> dict[str, object]:
         if not self._bridge_ready or self._websocket is None:
             raise GatewayError("MetaHuman Environment Bridge is disconnected")
@@ -680,7 +709,7 @@ class EnvironmentAdapter:
         if (request.get("gatewayInstance") != self.gateway.instance_id
             or robot is None or robot_id != request.get("robotId") or robot.get("epoch") != request.get("epoch")):
             raise GatewayError("walk update belongs to an ended control session")
-        if (robot.get("model") not in ("v2-12servo", "v3-12servo")
+        if (robot.get("model") not in ("v1-8servo", "v2-12servo", "v3-12servo")
             or not {LOCOMOTION_FEATURE, COMMAND_DEADLINE_FEATURE}.issubset(robot.get("features", []))
             or robot.get("connection_state") != "online"
             or not isinstance(robot.get("capabilities"), Mapping) or robot["capabilities"].get("motion") is not True):
@@ -754,14 +783,21 @@ class EnvironmentAdapter:
                 return self.receipts.walk_update_dispatch(action_id, request.get("bodyLease"), context,
                     revision, assigned, before_send)
 
-            await self.gateway.queue_intent("walk", params, robot_id=request["robotId"],
-                received_at=received_at, on_sequence=guard, valid_for_ms=validity_ms)
+            dispatch_timeout_s = max(WALK_UPDATE_ACK_TIMEOUT_SECONDS, validity_ms / 1000.0)
+            await asyncio.wait_for(
+                self.gateway.queue_intent("walk", params, robot_id=request["robotId"],
+                    received_at=received_at, on_sequence=guard, valid_for_ms=validity_ms),
+                timeout=dispatch_timeout_s,
+            )
             terminal = await self.gateway.wait_terminal(sequence, robot_id=request["robotId"],
                 epoch=request["epoch"], timeout=WALK_UPDATE_ACK_TIMEOUT_SECONDS)
             status = "acknowledged" if terminal.get("t") == "ack" else "rejected"
             message = str(terminal.get("code", terminal.get("t")))
         except (GatewayError, ProtocolValidationError, TimeoutError, ConnectionClosed, OSError) as error:
-            status, message = ("outcome_unknown" if dispatched else "rejected"), str(error)
+            status = "outcome_unknown" if dispatched else "rejected"
+            message = str(error) or (
+                "walk update acknowledgement timed out" if dispatched else "walk update expired before dispatch"
+            )
         await self._send_walk_update_result(websocket, request, status, message, sequence=sequence)
 
     async def _send_walk_update_result(self, websocket: Any, request: Mapping[str, object],
@@ -1209,6 +1245,8 @@ class EnvironmentAdapter:
         ]
         detail = f" ({', '.join(joints)})" if joints else ""
         error_msg = f"servo_stall: body released servo outputs{detail}"
+        aborted_waiter = False
+        aborted_freestyle = False
         for r_id, ep, seq, _job_id, fut in tuple(self._motion_stall_aborts.values()):
             if fut.done():
                 continue
@@ -1218,7 +1256,18 @@ class EnvironmentAdapter:
                 continue
             if seq is not None and type(ev_seq) is int and ev_seq > 0 and seq != ev_seq:
                 continue
+            aborted_waiter = True
+            if _job_id:
+                aborted_freestyle = True
             fut.set_result({"error": error_msg, "data": dict(data)})
+        if aborted_waiter and isinstance(data, dict):
+            data["motion_stopped"] = True
+            stopped = [str(item) for item in (data.get("stopped_commands") or []) if item]
+            label = "requestMotion" if aborted_freestyle else ("move" if not stopped else "")
+            if label and label not in stopped:
+                stopped.append(label)
+            if stopped:
+                data["stopped_commands"] = stopped
 
     def _motion_result(self, action_id, result):
         status = {"completed": "completed", "superseded": "cancelled", "error": "failed"}[result["state"]]
@@ -2284,7 +2333,8 @@ class EnvironmentAdapter:
             declared if isinstance(declared, Mapping) else None,
         ) if robot is not None else ()
         motion_ready = body_authenticated and (supported is None or any(name != "stop" for name in supported))
-        updates_available = bool(motion_ready and robot and robot.get("model") in ("v2-12servo", "v3-12servo")
+        updates_available = bool(motion_ready and robot and robot.get("model") in ("v1-8servo", "v2-12servo", "v3-12servo")
+            and isinstance(declared, Mapping) and declared.get("motion") is True
             and {LOCOMOTION_FEATURE, COMMAND_DEADLINE_FEATURE}.issubset(robot.get("features", []))
             and robot.get("connection_state") == "online")
         speaker_ready = self._speech_target == "computer" or (body_authenticated and (not isinstance(declared, Mapping) or declared.get("speaker") is True))

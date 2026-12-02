@@ -14,20 +14,22 @@ SENSOR_GROUPS = {
 
 class MicroduckActor:
     def __init__(self, path):
-        import onnxruntime as ort
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = int(os.environ.get("AINEKIO_GAIT_INFERENCE_THREADS", "1"))
-        options.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(str(path), sess_options=options,
-                                            providers=["CPUExecutionProvider"])
-        self.input = self.session.get_inputs()[0]
-        self.output = self.session.get_outputs()[0]
-        metadata = self.session.get_modelmeta().custom_metadata_map
+        import onnx
+        from onnx.reference import ReferenceEvaluator
+        model = onnx.load(str(path))
+        inp = model.graph.input[0]
+        out = model.graph.output[0]
+        in_shape = [d.dim_value for d in inp.type.tensor_type.shape.dim]
+        out_shape = [d.dim_value for d in out.type.tensor_type.shape.dim]
+        metadata = {prop.key: prop.value for prop in model.metadata_props}
         self.schema = metadata.get("ainekio_schema")
         if (self.schema not in (DEPTH_SCHEMA, PROPRIO_SCHEMA)
-                or self.input.shape != [1, observation_size(self.schema)] or self.output.shape != [1, 12]
+                or in_shape != [1, observation_size(self.schema)] or out_shape != [1, 12]
                 or metadata.get("ainekio_action") != "normalized-foot-offsets-v1"):
             raise ValueError("MicroDuck export does not match Ainekio's sensor/foot-action contract")
+        self.evaluator = ReferenceEvaluator(model)
+        self.input_name = inp.name
+        self.output_name = out.name
 
     def predict(self, observations, deterministic=True):
         if not deterministic:
@@ -37,8 +39,10 @@ class MicroduckActor:
         batch = values[None, :] if single else values
         if batch.ndim != 2 or batch.shape[1] != observation_size(self.schema) or not np.isfinite(batch).all():
             raise ValueError("Expected finite observations matching the exported Ainekio schema")
-        action = np.concatenate([self.session.run([self.output.name], {self.input.name: row[None, :]})[0]
-                                 for row in batch])
+        action = np.concatenate([
+            self.evaluator.run([self.output_name], {self.input_name: row[None, :]})[0]
+            for row in batch
+        ])
         # Exactly the same action-space boundary used by RslRlVecEnvWrapper.
         action = np.clip(action, -1., 1.)
         return (action[0] if single else action), None

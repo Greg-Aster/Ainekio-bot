@@ -23,6 +23,7 @@ from .contract import SCHEMA, SCHEMAS, PROPRIO_SCHEMA, foot_offsets, vector
 from .artifacts import save_json, summarize_commands
 
 SUPPORTED_KINDS = ("microduck-mjlab",)
+CATALOG_KINDS = ("microduck-mjlab", "v1-microduck-mjlab", "v3-microduck-mjlab")
 
 
 def evaluation_summary(value):
@@ -35,6 +36,24 @@ def evaluation_summary(value):
             {key: item for key, item in row.items() if key != "progress_intervals"}
             for row in result["episodes"]
         ]
+    if "command_results" not in result and isinstance(result.get("scenarios"), dict):
+        rows = []
+        for scenario in result["scenarios"].values():
+            if not isinstance(scenario, dict) or "cmd_vx_vy_wz" not in scenario:
+                continue
+            rows.append(
+                {
+                    "command": list(scenario["cmd_vx_vy_wz"]),
+                    "measured_velocity_command_m_s": [
+                        float(scenario.get("achieved_vx_m_s", 0.0)),
+                        float(scenario.get("achieved_vy_m_s", 0.0)),
+                    ],
+                    "measured_yaw_rate_rad_s": float(scenario.get("achieved_wz_rad_s", 0.0)),
+                    "seconds": float(scenario.get("seconds", 6.0)),
+                }
+            )
+        if rows:
+            result["command_results"] = rows
     for key in ("baseline", "candidate"):
         if key in result:
             result[key] = evaluation_summary(result[key])
@@ -99,14 +118,18 @@ class Runtime:
             manifest_path = path.with_name("manifest.json")
             manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
             kind = manifest.get("kind")
-            if kind not in SUPPORTED_KINDS and path.parent.name != training_id:
+            if not kind and manifest.get("model") == "v3-12servo" and not path.parent.name.endswith("-backup"):
+                kind = "v3-microduck-mjlab"
+            if kind not in CATALOG_KINDS and path.parent.name != training_id:
                 continue
             progress = path.with_name("progress.json")
             value = (
                 json.loads(progress.read_text())
                 if progress.exists()
-                else {"state": "starting"}
+                else ({"state": "complete"} if (path.parent / "policy.onnx").is_file() else {"state": "starting"})
             )
+            if "steps" not in value and isinstance(manifest.get("iterations"), int) and isinstance(manifest.get("num_envs"), int):
+                value["steps"] = manifest["iterations"] * manifest["num_envs"] * 24
             value.pop("evaluation", None)
             evaluation = path.with_name("evaluation.json")
             rendering = renders.get(path.parent.name)
@@ -128,20 +151,24 @@ class Runtime:
             video = path.with_name("progress-video.json")
             if path.parent.name == training_id and training.poll() not in (None, 0):
                 value.update(state="error", exit_code=training.returncode)
+            policy_name = manifest.get("policy") or ("policy.onnx" if kind in ("v1-microduck-mjlab", "v3-microduck-mjlab") else None)
             runs.append(
                 dict(
                     id=path.parent.name,
                     **{**value, **({"kind": kind} if kind else {})},
+                    model=manifest.get("model"),
+                    gait_hz=manifest.get("gait_hz"),
                     algorithm=manifest.get("algorithm"),
                     recipe=manifest.get("recipe"),
                     training_device=manifest.get("device"),
-                    simulation_workers=manifest.get("simulation_workers"),
+                    simulation_workers=manifest.get("simulation_workers", manifest.get("num_envs")),
                     evaluation=(
                         evaluation_summary(json.loads(evaluation.read_text()))
                         if evaluation.exists()
                         else None
                     ),
-                    has_policy=bool(manifest.get("policy") and (path.parent / manifest["policy"]).is_file()),
+                    has_policy=bool(policy_name and (path.parent / policy_name).is_file()),
+                    host_loadable=kind in SUPPORTED_KINDS and bool(manifest.get("policy") and (path.parent / manifest["policy"]).is_file()),
                     has_replay=path.with_name("replay.mp4").exists(),
                     has_footage=any(
                         clip.is_file() and ".tmp." not in clip.name
@@ -161,6 +188,8 @@ class Runtime:
         path = self.run_path(identifier)
         manifest = json.loads((path / "manifest.json").read_text())
         kind = manifest.get("kind")
+        if kind == "v1-microduck-mjlab" or manifest.get("model") == "v3-12servo":
+            raise ValueError("V1 and V3 MicroDuck policies execute at 50 Hz directly on the P4 controller and simulator (select On-chip MicroDuck)")
         if kind not in SUPPORTED_KINDS:
             raise ValueError("Select a MicroDuck checkpoint")
         if not manifest.get("policy"):

@@ -25,9 +25,9 @@ static void path(const ainekio_v2_frame_t *from,const ainekio_v2_frame_t *to)
 static void workspace_bounds(void)
 {
     ainekio_v2_frame_t reference={0},pose={0};
-    for(unsigned leg=0;leg<4;leg++){reference.position[3*leg+1]=346;reference.position[3*leg+2]=-2163;}
-    /* Calibrated command-domain endpoints from the 2026-11-04 native trial,
-     * rounded outward in centidegrees. Feedback sensor validity is separate. */
+    for(unsigned leg=0;leg<4;leg++){reference.position[3*leg+1]=-546;reference.position[3*leg+2]=-6208;}
+    /* Calibrated command-domain endpoints rounded outward in centidegrees.
+     * Feedback sensor validity is separate. */
     float low[12]={-13140.01f,-3537.01f,-11138.01f,-12150.01f,-2322.01f,-11228.01f,
         -12150.01f,-3627.01f,-12218.01f,-12600.01f,-3627.01f,-12443.01f};
     float high[12]={11160.01f,17163.01f,9562.01f,12150.01f,18378.01f,9472.01f,
@@ -35,13 +35,12 @@ static void workspace_bounds(void)
     float lower[4][3],upper[4][3],origin[4][3],feet[4][3];
     assert(ainekio_v2_feet_forward(&reference,origin)==15);
     assert(ainekio_v2_foot_offset_bounds(&reference,low,high,lower,upper));
-    /* This physical native output needs 53.808mm X travel. The former 30mm
-     * model action box could not express it. It is a range regression, not
-     * a claim that the already-leveled pose is a nominal teaching action. */
-    const float recorded[12]={-540,1053,-1229,225,-2178,-6089,-774,-1737,-12218,360,-900,-4235};
+    /* Study A (28/16/37/31/55) reaches 81.56 mm X travel inside these bounds,
+     * exceeding the former 30 mm model action box. */
+    const float recorded[12]={0,13700,-4000,0,13700,-4000,0,13700,-4000,0,13700,-4000};
     for(unsigned j=0;j<12;j++)pose.position[j]=recorded[j];
     assert(ainekio_v2_feet_forward(&pose,feet)==15);
-    assert(fabsf(feet[2][0]-origin[2][0])>53.8f);
+    assert(fabsf(feet[2][0]-origin[2][0])>80.f);
     for(unsigned leg=0;leg<4;leg++)for(unsigned axis=0;axis<3;axis++) {
         const float offset=feet[leg][axis]-origin[leg][axis];
         assert(offset>=lower[leg][axis]&&offset<=upper[leg][axis]);
@@ -84,14 +83,21 @@ int main(void)
     for(unsigned j=0;j<12;j++)assert(endpoint.position[j]==to[j]);
     assert(ainekio_v2_transition(&boundary_to,&boundary_from,0.,&endpoint));
     for(unsigned j=0;j<12;j++)assert(endpoint.position[j]==to[j]);
-    ainekio_v2_frame_t center={0},stand={0},invalid={0};
-    for(unsigned j=0;j<12;j++)center.position[j]=(float)(100.*ainekio_v2_center_degrees(j));
+    ainekio_v2_frame_t center={0},stand={0},sweep0={0},sweep2={0},invalid={0};
+    for(unsigned j=0;j<12;j++) {
+        center.position[j]=(float)(100.*ainekio_v2_center_degrees(j));
+        stand.position[j]=(float[]){0.f,-546.f,-6208.f}[j%3];
+        sweep0.position[j]=(float[]){-2400.f,-1975.f,-4593.f}[j%3];
+        sweep2.position[j]=(float[]){0.f,1168.f,-9922.f}[j%3];
+    }
     for(unsigned j=0;j<12;j++)assert(ainekio_v2_pulse_reference(j)==(j%3==0?1650:j%3==1?856:723));
     assert(ainekio_v2_limits_frame(&center));
-    /* Compact 35/20/28/38 linkage: at carrier 120 degrees and crank zero,
-     * knee-to-crank distance is 71.586 mm, beyond the 66 mm rod + pickup.
-     * The old 60-degree fixture closes with this installed geometry. */
-    invalid.position[1]=12000;
+    /* Study A V2_INPUT (16 mm) < base (16.985 mm) servo auto-calibration sweeps. */
+    path(&stand,&sweep0);path(&sweep0,&stand);
+    path(&stand,&sweep2);path(&sweep0,&sweep2);
+    /* Study A 28/16/37/31 linkage: at carrier -120 degrees and crank -100 degrees,
+     * knee-to-crank distance drops below |rod - pickup| (6 mm). */
+    invalid.position[1]=-12000;invalid.position[2]=-10000;
     assert(!ainekio_v2_limits_frame(&invalid));
     assert(!ainekio_v2_transition(&invalid,&center,.5,&stand));
     invalid.position[1]=NAN;assert(!ainekio_v2_limits_frame(&invalid));

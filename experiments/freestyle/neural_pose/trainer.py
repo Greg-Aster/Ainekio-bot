@@ -332,40 +332,40 @@ class PoseAction(ActionTerm):
                     max_mag = 52.0 if sh_sign < 0.0 else 38.0
                     splay_base[row_i, leg_i, 0] = sh_sign * (12.0 + (max_mag - 12.0) * torch.rand((), generator=splay_gen).item())
                 if row_i < 176:
-                    # Keep splayed stance foot planted on the floor (models carpet/floor friction splays)
-                    splay_base[row_i, leg_i, 1] = -6.0 + 15.0 * torch.rand((), generator=splay_gen).item()
-                    splay_base[row_i, leg_i, 2] = -25.0 + 10.0 * torch.rand((), generator=splay_gen).item()
+                    # Keep splayed stance foot planted on the floor (models Study A carpet/floor friction splays)
+                    splay_base[row_i, leg_i, 1] = -14.0 + 18.0 * torch.rand((), generator=splay_gen).item()
+                    splay_base[row_i, leg_i, 2] = -72.0 + 22.0 * torch.rand((), generator=splay_gen).item()
                 else:
-                    splay_base[row_i, leg_i, 1] += -28.0 + 50.0 * torch.rand((), generator=splay_gen).item()
-                    splay_base[row_i, leg_i, 2] += -20.0 + 62.0 * torch.rand((), generator=splay_gen).item()
+                    splay_base[row_i, leg_i, 1] += -22.0 + 50.0 * torch.rand((), generator=splay_gen).item()
+                    splay_base[row_i, leg_i, 2] += -28.0 + 82.0 * torch.rand((), generator=splay_gen).item()
         live_splays = torch.tensor(
             [
-                [-40.77, 18.37, 13.27, 2.97, -25.05, -18.65, -3.55, 20.07, -12.97, -16.36, 0.14, -31.21],
-                [2.97, -25.05, -18.65, -40.77, 18.37, 13.27, -16.36, 0.14, -31.21, -3.55, 20.07, -12.97],
-                [-26.28, -0.14, 4.90, -3.85, -11.41, -20.46, -6.57, 17.23, -21.42, -12.20, 8.39, -36.86],
-                [-3.85, -11.41, -20.46, -26.28, -0.14, 4.90, -12.20, 8.39, -36.86, -6.57, 17.23, -21.42],
-                [-40.91, 7.01, -19.84, -12.44, 7.71, -21.42, -12.37, -0.78, -20.25, -17.82, 5.15, -21.68],
-                [-12.44, 7.71, -21.42, -40.91, 7.01, -19.84, -17.82, 5.15, -21.68, -12.37, -0.78, -20.25],
-                [-12.37, -0.78, -20.25, -17.82, 5.15, -21.68, -40.91, 7.01, -19.84, -12.44, 7.71, -21.42],
-                [-17.82, 5.15, -21.68, -12.37, -0.78, -20.25, -12.44, 7.71, -21.42, -40.91, 7.01, -19.84],
-                [-31.25, 1.09, -3.96, -9.87, -0.03, -19.67, -4.67, 2.46, -11.17, -8.62, -1.46, -23.74],
-                [-9.87, -0.03, -19.67, -31.25, 1.09, -3.96, -8.62, -1.46, -23.74, -4.67, 2.46, -11.17],
+                [-40.77, 18.37, 13.27, 2.97, -25.05, -58.65, -3.55, 20.07, -52.97, -16.36, 0.14, -71.21],
+                [2.97, -25.05, -58.65, -40.77, 18.37, 13.27, -16.36, 0.14, -71.21, -3.55, 20.07, -52.97],
+                [-26.28, -6.14, -54.90, -3.85, -14.41, -60.46, -6.57, 11.23, -61.42, -12.20, 2.39, -76.86],
+                [-3.85, -14.41, -60.46, -26.28, -6.14, -54.90, -12.20, 2.39, -76.86, -6.57, 11.23, -61.42],
+                [-40.91, -1.01, -59.84, -12.44, -0.71, -61.42, -12.37, -6.78, -60.25, -17.82, -1.15, -61.68],
+                [-12.44, -0.71, -61.42, -40.91, -1.01, -59.84, -17.82, -1.15, -61.68, -12.37, -6.78, -60.25],
+                [-12.37, -6.78, -60.25, -17.82, -1.15, -61.68, -40.91, -1.01, -59.84, -12.44, -0.71, -61.42],
+                [-17.82, -1.15, -61.68, -12.37, -6.78, -60.25, -12.44, -0.71, -61.42, -40.91, -1.01, -59.84],
+                [-28.00, -4.09, -43.96, -9.87, -6.03, -59.67, -4.67, -3.46, -51.17, -8.62, -7.46, -63.74],
+                [-9.87, -6.03, -59.67, -28.00, -4.09, -43.96, -8.62, -7.46, -63.74, -4.67, -3.46, -51.17],
                 [-50.30, 35.00, 32.38, -33.18, 37.97, 22.25, -37.98, 32.21, 19.19, -33.42, 27.44, 20.05],
                 [-33.18, 37.97, 22.25, -50.30, 35.00, 32.38, -33.42, 27.44, 20.05, -37.98, 32.21, 19.19],
-                [-27.13, 1.13, 58.44, -13.64, -34.49, -14.37, -20.00, -21.86, 1.84, -30.14, -36.36, -27.89],
-                [-13.64, -34.49, -14.37, -27.13, 1.13, 58.44, -30.14, -36.36, -27.89, -20.00, -21.86, 1.84],
-                [-53.44, -27.26, -2.23, -21.91, -41.15, -34.95, -46.66, -13.00, -8.87, -47.66, -28.55, -34.11],
-                [-21.91, -41.15, -34.95, -53.44, -27.26, -2.23, -47.66, -28.55, -34.11, -46.66, -13.00, -8.87],
-                [-15.20, -12.80, -18.10, -6.60, -14.50, -30.50, -14.40, 26.40, -25.30, -19.30, 25.90, -35.80],
-                [-6.60, -14.50, -30.50, -15.20, -12.80, -18.10, -19.30, 25.90, -35.80, -14.40, 26.40, -25.30],
-                # Exact 15:56:55.98 overhead stretch return (rear crouched at -34 deg, front at +88/+47 deg) + mirror
-                [-5.80, -27.50, -21.40, 0.70, -27.50, -24.00, 13.30, 88.30, 58.60, 9.00, 47.40, 44.50],
-                [0.70, -27.50, -24.00, -5.80, -27.50, -21.40, 9.00, 47.40, 44.50, 13.30, 88.30, 58.60],
-                [-13.80, -22.00, -12.00, 2.70, -22.00, -16.00, -8.40, 0.94, -21.25, -1.60, 0.94, -21.25],
-                [2.70, -22.00, -16.00, -13.80, -22.00, -12.00, -1.60, 0.94, -21.25, -8.40, 0.94, -21.25],
-                # Exact 13:05:16 +13 deg right-roll lock-in state (left carriers extended, right compressed) + mirror
-                [-9.50, 11.40, -9.80, -2.50, -13.60, -19.50, -3.00, 14.70, -16.70, -8.80, -14.80, -27.60],
-                [-2.50, -13.60, -19.50, -9.50, 11.40, -9.80, -8.80, -14.80, -27.60, -3.00, 14.70, -16.70],
+                [-27.13, 1.13, 58.44, -13.64, -23.00, -44.37, -20.00, -21.86, 1.84, -30.14, -27.50, -57.89],
+                [-13.64, -23.00, -44.37, -27.13, 1.13, 58.44, -30.14, -27.50, -57.89, -20.00, -21.86, 1.84],
+                [-53.44, -23.00, -22.23, -21.91, -23.00, -54.95, -46.66, -13.00, -28.87, -47.66, -27.50, -54.11],
+                [-21.91, -23.00, -54.95, -53.44, -23.00, -22.23, -47.66, -27.50, -54.11, -46.66, -13.00, -28.87],
+                [-15.20, -12.80, -58.10, -6.60, -14.50, -70.50, -14.40, 20.40, -65.30, -19.30, 19.90, -75.80],
+                [-6.60, -14.50, -70.50, -15.20, -12.80, -58.10, -19.30, 19.90, -75.80, -14.40, 20.40, -65.30],
+                # Overhead stretch return (rear crouched, front extended on Study A) + mirror
+                [-5.80, -22.50, -42.00, 0.70, -22.50, -44.00, 13.30, 118.00, 16.00, 9.00, 48.00, 32.00],
+                [0.70, -22.50, -44.00, -5.80, -22.50, -42.00, 9.00, 48.00, 32.00, 13.30, 118.00, 16.00],
+                [-13.80, -22.00, -38.00, 2.70, -22.00, -42.00, -8.40, -5.46, -62.08, -1.60, -5.46, -62.08],
+                [2.70, -22.00, -42.00, -13.80, -22.00, -38.00, -1.60, -5.46, -62.08, -8.40, -5.46, -62.08],
+                # +13 deg right-roll lock-in state (left carriers extended, right compressed on Study A) + mirror
+                [-9.50, 6.40, -50.80, -2.50, -18.60, -59.50, -3.00, 9.70, -56.70, -8.80, -19.80, -67.60],
+                [-2.50, -18.60, -59.50, -9.50, 6.40, -50.80, -8.80, -19.80, -67.60, -3.00, 9.70, -56.70],
             ],
             dtype=torch.float32,
         )
@@ -1327,6 +1327,9 @@ def _calibrate_critic_on_actor(runner, wrapped, device: str, *, rollout_steps: i
                     critic_opt.step()
         with torch.no_grad():
             critic_mse = float((critic_mlp(c_all[:8192]) - ret_all[:8192]).square().mean().item())
+        del c_obs_list, next_c_obs_list, rew_list, done_list, timeout_list, c_all, ret_all
+        if torch.device(device).type == "cuda":
+            torch.cuda.empty_cache()
     finally:
         actor.obs_normalizer.train(True)
         critic.obs_normalizer.train(True)
@@ -1422,42 +1425,61 @@ def _kinematic_warmstart(runner, wrapped, env, device: str):
     return {"warmstart_action_mae": warmstart_mae, "warmstart_critic_mse": critic_mse}
 
 
-def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict, prev_scale: float, device: str):
-    """Distill v4 teacher + closed-loop friction-unloading micro-steps + rigid-jam recoil via DAgger."""
+def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict | None, prev_scale: float, device: str):
+    """Distill teacher + closed-loop friction-unloading micro-steps + rigid-jam recoil via DAgger."""
     pose_term: PoseAction = env.action_manager.get_term("pose")
     actor = runner.alg.actor
     critic = runner.alg.critic
     mlp = actor.mlp
 
-    t_sd = raw_ckpt["actor_state_dict"]
-    t_mean = t_sd["obs_normalizer._mean"].to(device)
-    t_std = t_sd["obs_normalizer._std"].to(device)
-    w0, b0 = t_sd["mlp.0.weight"], t_sd["mlp.0.bias"]
-    w1, b1 = t_sd["mlp.2.weight"], t_sd["mlp.2.bias"]
-    w2, b2 = t_sd["mlp.4.weight"], t_sd["mlp.4.bias"]
-    w3, b3 = t_sd["mlp.6.weight"], t_sd["mlp.6.bias"]
-    teacher_mlp = torch.nn.Sequential(
-        torch.nn.Linear(w0.shape[1], w0.shape[0]),
-        torch.nn.ELU(),
-        torch.nn.Linear(w1.shape[1], w1.shape[0]),
-        torch.nn.ELU(),
-        torch.nn.Linear(w2.shape[1], w2.shape[0]),
-        torch.nn.ELU(),
-        torch.nn.Linear(w3.shape[1], w3.shape[0]),
-    ).to(device)
-    for idx, (w, b) in ((0, (w0, b0)), (2, (w1, b1)), (4, (w2, b2)), (6, (w3, b3))):
-        teacher_mlp[idx].weight.data.copy_(w.to(device))
-        teacher_mlp[idx].bias.data.copy_(b.to(device))
-    teacher_mlp.eval()
+    teacher_mlp = None
+    t_mean = None
+    t_std = None
+    if raw_ckpt is not None:
+        t_sd = raw_ckpt["actor_state_dict"]
+        t_mean = t_sd["obs_normalizer._mean"].to(device)
+        t_std = t_sd["obs_normalizer._std"].to(device)
+        w0, b0 = t_sd["mlp.0.weight"], t_sd["mlp.0.bias"]
+        w1, b1 = t_sd["mlp.2.weight"], t_sd["mlp.2.bias"]
+        w2, b2 = t_sd["mlp.4.weight"], t_sd["mlp.4.bias"]
+        w3, b3 = t_sd["mlp.6.weight"], t_sd["mlp.6.bias"]
+        teacher_mlp = torch.nn.Sequential(
+            torch.nn.Linear(w0.shape[1], w0.shape[0]),
+            torch.nn.ELU(),
+            torch.nn.Linear(w1.shape[1], w1.shape[0]),
+            torch.nn.ELU(),
+            torch.nn.Linear(w2.shape[1], w2.shape[0]),
+            torch.nn.ELU(),
+            torch.nn.Linear(w3.shape[1], w3.shape[0]),
+        ).to(device)
+        for idx, (w, b) in ((0, (w0, b0)), (2, (w1, b1)), (4, (w2, b2)), (6, (w3, b3))):
+            teacher_mlp[idx].weight.data.copy_(w.to(device))
+            teacher_mlp[idx].bias.data.copy_(b.to(device))
+        teacher_mlp.eval()
 
     opt = torch.optim.AdamW(mlp.parameters(), lr=1.0e-3, weight_decay=1e-5)
     scale_ratio = float(prev_scale) / float(POSE_RESIDUAL_SCALE)
+    stance_shift_u = 0.048 / float(POSE_RESIDUAL_SCALE)
     dagger_mae = 0.0
     jam_dagger_mae = 0.0
 
     def _compute_expert_u(obs_raw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        t_norm = (obs_raw - t_mean) / t_std.clamp_min(1e-6)
-        u_teacher = (teacher_mlp(t_norm).clamp(-8.0, 8.0).tanh() * scale_ratio).clamp(-0.95, 0.95)
+        if teacher_mlp is not None and t_mean is not None and t_std is not None:
+            t_norm = (obs_raw - t_mean) / t_std.clamp_min(1e-6)
+            u_teacher = (teacher_mlp(t_norm).clamp(-8.0, 8.0).tanh() * scale_ratio).clamp(-0.95, 0.95)
+        else:
+            u_teacher = torch.zeros_like(pose_term.applied_action)
+            sup = pose_term.leg_support
+            partial = (sup.sum(dim=-1) < 3.5) & (~pose_term.is_suspended)
+            if bool(partial.any()):
+                free_left = ((sup[:, 0] < 0.5) | (sup[:, 2] < 0.5)) & partial
+                free_right = ((sup[:, 1] < 0.5) | (sup[:, 3] < 0.5)) & partial
+                shift_u_y = torch.where(free_left, stance_shift_u, torch.where(free_right, -stance_shift_u, 0.0))
+                for leg_i in range(4):
+                    stance_i = (sup[:, leg_i] > 0.5) & partial
+                    u_teacher[:, leg_i * 3 + 1] = torch.where(
+                        stance_i, shift_u_y.clamp(-0.90, 0.90), u_teacher[:, leg_i * 3 + 1]
+                    )
         q_true = pose_term._entity.data.joint_pos[:, pose_term.joint_ids]
         delay_gate = pose_term.obs_delay_ticks.unsqueeze(-1) + 2
         ready_leg = pose_term.jam_leg_mask & pose_term.jam_contacted & (pose_term.jam_contact_age >= delay_gate)
@@ -1490,10 +1512,21 @@ def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict, prev_scale: floa
         step_leg_oh = torch.where(has_latched, latched_ready, fb_oh)
         has_step = step_leg_oh.any(dim=-1)
 
-        # Sub-6.5 deg locked carpet splays OR deeply crouched stance legs hold calm zero-lift goal tracking
+        # Sub-6.5 deg locked carpet splays OR deeply crouched stance legs hold calm zero-lift goal tracking;
+        # unobstructed near-goal static holds also get elevated weight so 180 ms Wi-Fi crank ringing is ignored.
         hold_or_stand = active_locked.any(dim=-1) & (~has_step) & (~ready_leg.any(dim=-1))
         u_out = torch.where(hold_or_stand.unsqueeze(-1), torch.zeros_like(u_out), u_out)
-        sample_w = torch.where(hold_or_stand.unsqueeze(-1), torch.full_like(sample_w, 6.0), sample_w)
+        near_quiet = (
+            (~active_locked.any(dim=-1))
+            & (~has_step)
+            & (~ready_leg.any(dim=-1))
+            & ((pose_term.current_goal_rad - q_true).abs().amax(dim=-1) < 0.28)
+        )
+        sample_w = torch.where(
+            hold_or_stand.unsqueeze(-1),
+            torch.full_like(sample_w, 6.0),
+            torch.where(near_quiet.unsqueeze(-1), torch.full_like(sample_w, 4.5), sample_w),
+        )
 
         if bool(has_step.any()):
             _, curr_foot = pose_term.manifold.project_batch_rad(q_true)
@@ -1502,11 +1535,24 @@ def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict, prev_scale: floa
             in_contact = env.scene["feet_ground_contact"].data.found > 0  # (N, 4)
             airborne = getattr(pose_term, "stance_jam_airborne", ~in_contact)
 
-            # Full calibrated carpet-clearing lift (bounded strictly inside -27.87 deg by PoseManifold)
+            # Full calibrated carpet-clearing lift (with forward +X swing so Study A 28 mm carrier
+            # achieves full +36 mm vertical clearance inside the -27.87 deg carrier mechanical stop)
             # paired with full tripod CoM shift/diagonal brace to unload the stepping leg cleanly.
-            xy_contact = 0.50 * curr_f43[..., :2] + 0.50 * goal_f43[..., :2]
+            xy_contact = torch.stack(
+                (
+                    (0.50 * curr_f43[..., 0] + 0.50 * goal_f43[..., 0] + 0.22).clamp(-1.0, 1.0),
+                    0.50 * curr_f43[..., 1] + 0.50 * goal_f43[..., 1],
+                ),
+                dim=-1,
+            )
             z_contact = (curr_f43[..., 2] + 0.20).clamp(-1.0, 0.85)
-            xy_air = goal_f43[..., :2]
+            xy_air = torch.stack(
+                (
+                    (goal_f43[..., 0] + 0.16).clamp(-1.0, 1.0),
+                    goal_f43[..., 1],
+                ),
+                dim=-1,
+            )
             z_air = (torch.maximum(curr_f43[..., 2], goal_f43[..., 2]) + 0.16).clamp(-1.0, 0.84)
 
             step_xy = torch.where((~airborne).unsqueeze(-1), xy_contact, xy_air)
@@ -1641,6 +1687,9 @@ def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict, prev_scale: floa
                     jam_dagger_mae = float(torch.cat(jm_errs).mean().item()) if jm_errs else 0.0
                 else:
                     jam_dagger_mae = 0.0
+            del xs, ys, ws, x_all, y_all, w_all, y_tanh
+            if torch.device(device).type == "cuda":
+                torch.cuda.empty_cache()
     finally:
         globals()["DEFAULT_JAM_EPISODE_PROB"] = saved_jam_prob
         actor.obs_normalizer.train(True)
@@ -1648,7 +1697,7 @@ def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict, prev_scale: floa
 
     critic_mse = _calibrate_critic_on_actor(runner, wrapped, device, rollout_steps=200, sweeps=6)
     if hasattr(actor.distribution, "log_std_param"):
-        actor.distribution.log_std_param.data.fill_(math.log(0.06))
+        actor.distribution.log_std_param.data.fill_(math.log(0.04))
     runner.alg.optimizer.state.clear()
     if torch.device(device).type == "cuda":
         torch.cuda.empty_cache()
@@ -1668,6 +1717,7 @@ def train(
     actor_hidden_dims=DEFAULT_HIDDEN_DIMS,
     critic_hidden_dims=DEFAULT_HIDDEN_DIMS,
     warmstart: bool = True,
+    dagger_warmstart: bool = False,
 ):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -1763,7 +1813,7 @@ def train(
                 with torch.no_grad():
                     runner.alg.actor.mlp[-1].weight.mul_(scale_ratio)
                     runner.alg.actor.mlp[-1].bias.mul_(scale_ratio)
-            if not critic_compatible:
+            if not critic_compatible or dagger_warmstart:
                 save_json(
                     directory / "progress.json",
                     {"state": "dagger_jam_warmstart", "iterations": iterations, "steps": 0},
@@ -1794,9 +1844,25 @@ def train(
                     group["lr"] = runner.alg.learning_rate
             save_json(directory / "manifest.json", manifest)
         elif warmstart:
-            save_json(directory / "progress.json", {"state": "warmstart", "iterations": iterations, "steps": 0})
-            ws_info = _kinematic_warmstart(runner, wrapped, env, device)
-            manifest["warmstart"] = ws_info
+            if dagger_warmstart:
+                save_json(
+                    directory / "progress.json",
+                    {"state": "dagger_jam_warmstart", "iterations": iterations, "steps": 0},
+                )
+                ws_info = _dagger_jam_warmstart(runner, wrapped, env, None, POSE_RESIDUAL_SCALE, device)
+                manifest["warmstart"] = {
+                    "teacher": "analytical_studya_com_step_jam",
+                    "new_residual_scale": POSE_RESIDUAL_SCALE,
+                    **ws_info,
+                }
+                if hasattr(runner, "alg") and hasattr(runner.alg, "learning_rate"):
+                    runner.alg.learning_rate = 8.0e-5
+                    for group in runner.alg.optimizer.param_groups:
+                        group["lr"] = runner.alg.learning_rate
+            else:
+                save_json(directory / "progress.json", {"state": "warmstart", "iterations": iterations, "steps": 0})
+                ws_info = _kinematic_warmstart(runner, wrapped, env, device)
+                manifest["warmstart"] = ws_info
             save_json(directory / "manifest.json", manifest)
 
         original_log = runner.logger.log
@@ -1892,6 +1958,7 @@ def main():
     parser.add_argument("--actor-hidden-dims", default="512,256,128")
     parser.add_argument("--critic-hidden-dims", default="512,256,128")
     parser.add_argument("--no-warmstart", action="store_true")
+    parser.add_argument("--dagger-warmstart", action="store_true")
     args = parser.parse_args()
 
     actor_dims = tuple(int(x) for x in args.actor_hidden_dims.split(",") if x.strip())
@@ -1913,6 +1980,7 @@ def main():
         actor_hidden_dims=actor_dims,
         critic_hidden_dims=critic_dims,
         warmstart=not args.no_warmstart,
+        dagger_warmstart=args.dagger_warmstart,
     )
 
 

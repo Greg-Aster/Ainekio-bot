@@ -12,17 +12,22 @@ Single Body Control owner for:
   4. Running a managed headless Chromium/Chrome process on the Brain host so an
      autonomous robot can wander the virtual world and stay in a multiplayer room
      24/7 even when all operator browsers are closed.
+  5. Supervising an on-demand `/robot`-only Cloudflare tunnel connector so
+     `https://simulator.ainek.io` connects in one click from the Virtual
+     simulation tab without exposing `:8791` or `/environment`.
 """
 from __future__ import annotations
 
 import asyncio
 import atexit
 import base64
+import http.client
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -55,9 +60,14 @@ VALID_MP_MODES = ("solo", "host", "join")
 
 DEFAULT_REMOTE_SIMULATOR_URL = "https://simulator.ainek.io"
 DEFAULT_SIMULATOR_PORT = 8792
+DEFAULT_CLOUDFLARE_ROBOT_HOSTNAME = "robot-gateway.ainek.io"
 
 _ROOM_SANITIZE_RE = re.compile(r"[^a-z0-9-]+")
 _ROBOT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{3,64}$")
+_TUNNEL_UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+_SAFE_CRED_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_SAFE_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.-]+$")
+_UNSET: Any = object()
 
 _MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -111,6 +121,76 @@ def find_chrome_binary() -> str | None:
         if found:
             return found
     return None
+
+
+def find_cloudflared_binary() -> str | None:
+    env_bin = os.environ.get("AINEKIO_CLOUDFLARE_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
+    return shutil.which("cloudflared")
+
+
+def _load_repo_ainekio_env(repo_root: Path) -> dict[str, str]:
+    """Read AINEKIO_* defaults from repo `.env` without mutating `os.environ`."""
+    env_file = repo_root / ".env"
+    if not env_file.is_file():
+        return {}
+    values: dict[str, str] = {}
+    try:
+        lines = env_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, raw_val = line.split("=", 1)
+        key = key.strip()
+        if not key.startswith("AINEKIO_"):
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def _env_value(name: str, dotenv: dict[str, str], default: str = "") -> str:
+    if name in os.environ:
+        return os.environ[name]
+    return dotenv.get(name, default)
+
+
+def _probe_relay_ready(metrics_port: int | None, pidfile: Path | None) -> bool:
+    if pidfile is not None and pidfile.is_file():
+        try:
+            if pidfile.read_text(encoding="utf-8", errors="ignore").strip().isdigit():
+                return True
+        except OSError:
+            pass
+    if metrics_port is None or metrics_port <= 0:
+        return False
+    conn: http.client.HTTPConnection | None = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", metrics_port, timeout=0.3)
+        conn.request("GET", "/ready")
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status == 200
+    except OSError:
+        return False
+    except http.client.HTTPException:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def normalize_room_name(room: str) -> str:
@@ -263,7 +343,8 @@ def cleanup():
                             pass
         except OSError:
             pass
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        if profile_dir:
+            shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _on_signal(_signum, _frame):
@@ -288,7 +369,8 @@ except OSError as exc:
     except OSError:
         pass
     os.close(ready_fd)
-    shutil.rmtree(profile_dir, ignore_errors=True)
+    if profile_dir:
+        shutil.rmtree(profile_dir, ignore_errors=True)
     os._exit(127)
 
 try:
@@ -345,6 +427,10 @@ class SimulationManager:
         simulator_port: int | None = None,
         dist_dir: Path | None = None,
         chrome_bin: str | None = None,
+        cloudflared_bin: Any = _UNSET,
+        repo_root: Path | None = None,
+        relay_runtime_dir: Path | None = None,
+        relay_ready_timeout: float = 12.0,
         initial_settings: dict[str, Any] | None = None,
         save_settings_cb: Callable[[dict[str, Any]], None] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
@@ -362,12 +448,32 @@ class SimulationManager:
         )
         self._explicit_dist_dir = dist_dir.resolve() if dist_dir is not None else None
         self._chrome_bin = chrome_bin if chrome_bin is not None else find_chrome_binary()
+        self._cloudflared_bin: str | None = (
+            find_cloudflared_binary() if cloudflared_bin is _UNSET else cloudflared_bin
+        )
+        self._repo_root = (
+            repo_root.resolve() if repo_root is not None else Path(__file__).resolve().parents[2]
+        )
+        self._relay_runtime_dir = (
+            relay_runtime_dir.resolve()
+            if relay_runtime_dir is not None
+            else (self._repo_root / "build" / "gateway" / "cloudflare")
+        )
+        self._relay_ready_timeout = max(0.5, float(relay_ready_timeout))
         self._save_settings_cb = save_settings_cb
         self._on_event = on_event
         self._lock = threading.RLock()
+        self._relay_start_lock = threading.Lock()
 
-        default_cf_host = os.environ.get("AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME", "robot-gateway.ainek.io").strip()
-        default_remote_ws = f"wss://{default_cf_host}/robot" if default_cf_host else "wss://robot-gateway.ainek.io/robot"
+        dotenv = _load_repo_ainekio_env(self._repo_root)
+        default_cf_host = _env_value(
+            "AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME", dotenv, DEFAULT_CLOUDFLARE_ROBOT_HOSTNAME
+        ).strip()
+        default_remote_ws = (
+            f"wss://{default_cf_host}/robot"
+            if default_cf_host
+            else f"wss://{DEFAULT_CLOUDFLARE_ROBOT_HOSTNAME}/robot"
+        )
 
         saved = dict(initial_settings or {})
         model = str(saved.get("model") or "v2")
@@ -403,6 +509,16 @@ class SimulationManager:
         self._headless_config: dict[str, Any] | None = None
         self._headless_started_at: float | None = None
         self._headless_last_error: str | None = None
+
+        self._relay_proc: subprocess.Popen[bytes] | None = None
+        self._relay_lifeline_fd: int | None = None
+        self._relay_pid: int | None = None
+        self._relay_metrics_port: int | None = None
+        self._relay_pidfile: Path | None = None
+        self._relay_logfile: Path | None = None
+        self._relay_started_at: float | None = None
+        self._relay_ready: bool = False
+        self._relay_last_error: str | None = None
         atexit.register(_atexit_close_simulation, weakref.ref(self))
 
     def _emit(self, event: str, **data: Any) -> None:
@@ -555,6 +671,500 @@ class SimulationManager:
         if pdir is not None:
             shutil.rmtree(pdir, ignore_errors=True)
 
+    def _close_relay_lifeline_locked(self) -> None:
+        fd = self._relay_lifeline_fd
+        self._relay_lifeline_fd = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _reap_relay_locked(self) -> None:
+        proc = self._relay_proc
+        if proc is None:
+            return
+        rc = proc.poll()
+        if rc is None:
+            return
+        self._relay_proc = None
+        self._relay_pid = None
+        self._relay_metrics_port = None
+        self._relay_ready = False
+        self._relay_started_at = None
+        self._close_relay_lifeline_locked()
+        if self._relay_pidfile is not None:
+            try:
+                self._relay_pidfile.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if rc != 0 and self._relay_last_error is None:
+            self._relay_last_error = f"Cloudflare /robot relay exited (code {rc})"
+
+    def _resolve_relay_config(self) -> dict[str, Any]:
+        dotenv = _load_repo_ainekio_env(self._repo_root)
+        cloudflared_bin = self._cloudflared_bin
+        bin_ok = bool(
+            cloudflared_bin
+            and os.path.isfile(cloudflared_bin)
+            and os.access(cloudflared_bin, os.X_OK)
+        )
+        tunnel_id = _env_value("AINEKIO_CLOUDFLARE_TUNNEL_ID", dotenv).strip()
+        credentials_file = _env_value("AINEKIO_CLOUDFLARE_CREDENTIALS_FILE", dotenv).strip()
+        hostname = (
+            _env_value("AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME", dotenv, DEFAULT_CLOUDFLARE_ROBOT_HOSTNAME).strip()
+            or DEFAULT_CLOUDFLARE_ROBOT_HOSTNAME
+        )
+        environment_hostname = _env_value("AINEKIO_CLOUDFLARE_ENVIRONMENT_HOSTNAME", dotenv).strip()
+        public_ws_url = f"wss://{hostname}/robot"
+
+        base: dict[str, Any] = {
+            "configured": False,
+            "config_error": None,
+            "cloudflared_bin": cloudflared_bin if bin_ok else None,
+            "cloudflared_available": bin_ok,
+            "tunnel_id": tunnel_id,
+            "credentials_realpath": None,
+            "hostname": hostname,
+            "public_ws_url": public_ws_url,
+            "environment_hostname": environment_hostname,
+        }
+
+        if not tunnel_id and not credentials_file:
+            return base
+        if not bin_ok:
+            base["config_error"] = "cloudflared is required to run the remote /robot relay"
+            return base
+        if not _TUNNEL_UUID_RE.fullmatch(tunnel_id):
+            base["config_error"] = "AINEKIO_CLOUDFLARE_TUNNEL_ID must be a Cloudflare tunnel UUID"
+            return base
+        if not credentials_file or not credentials_file.startswith("/"):
+            base["config_error"] = "AINEKIO_CLOUDFLARE_CREDENTIALS_FILE must be an absolute path"
+            return base
+        if not _SAFE_CRED_PATH_RE.fullmatch(credentials_file):
+            base["config_error"] = "The Cloudflare credentials path contains unsupported characters"
+            return base
+        if not (os.path.isfile(credentials_file) and os.access(credentials_file, os.R_OK)):
+            base["config_error"] = "Cloudflare tunnel credentials file is not readable"
+            return base
+        try:
+            cred_real = Path(credentials_file).resolve()
+        except OSError:
+            base["config_error"] = "Could not resolve Cloudflare tunnel credentials file"
+            return base
+        if cred_real == self._repo_root or self._repo_root in cred_real.parents:
+            base["config_error"] = "Refusing Cloudflare credentials stored inside the repository"
+            return base
+        if not _SAFE_HOSTNAME_RE.fullmatch(hostname):
+            base["config_error"] = "Invalid AINEKIO_CLOUDFLARE_ROBOT_HOSTNAME"
+            return base
+        if environment_hostname and not _SAFE_HOSTNAME_RE.fullmatch(environment_hostname):
+            base["config_error"] = "Invalid AINEKIO_CLOUDFLARE_ENVIRONMENT_HOSTNAME"
+            return base
+
+        base["configured"] = True
+        base["credentials_realpath"] = cred_real
+        return base
+
+    def _find_external_relay_pid(self, tunnel_id: str, managed_pids: set[int]) -> int | None:
+        if not tunnel_id or not sys.platform.startswith("linux"):
+            return None
+        proc_root = Path("/proc")
+        if not proc_root.is_dir():
+            return None
+        try:
+            entries = os.listdir(proc_root)
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid in managed_pids:
+                continue
+            try:
+                raw = (proc_root / entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            args = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
+            if not args:
+                continue
+            exe_name = os.path.basename(args[0])
+            if exe_name == "cloudflared" and "tunnel" in args and "run" in args and tunnel_id in args:
+                return pid
+        return None
+
+    def _relay_status_locked(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        self._reap_relay_locked()
+        rcfg = self._resolve_relay_config()
+        managed_running = self._relay_proc is not None
+        if managed_running and not self._relay_ready:
+            if _probe_relay_ready(self._relay_metrics_port, self._relay_pidfile):
+                self._relay_ready = True
+        managed_pids = {
+            p
+            for p in (
+                self._relay_pid,
+                self._relay_proc.pid if self._relay_proc is not None else None,
+            )
+            if p is not None
+        }
+        ext_pid = (
+            None
+            if managed_running
+            else self._find_external_relay_pid(rcfg["tunnel_id"], managed_pids)
+        )
+        running = managed_running or (ext_pid is not None)
+        ready = (self._relay_ready if managed_running else False) or (ext_pid is not None)
+        pid = (
+            (self._relay_pid or self._relay_proc.pid)
+            if managed_running and self._relay_proc is not None
+            else ext_pid
+        )
+        relay_info = {
+            "configured": bool(rcfg["configured"]),
+            "cloudflared_available": bool(rcfg["cloudflared_available"]),
+            "running": running,
+            "ready": ready,
+            "external": ext_pid is not None,
+            "pid": pid,
+            "started_at": self._relay_started_at if managed_running else None,
+            "hostname": rcfg["hostname"],
+            "public_ws_url": rcfg["public_ws_url"],
+            "error": self._relay_last_error or rcfg["config_error"],
+        }
+        return rcfg, relay_info
+
+    def _write_and_validate_relay_config(self, rcfg: dict[str, Any]) -> Path:
+        runtime_dir = self._relay_runtime_dir
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(runtime_dir, 0o700)
+        except OSError:
+            pass
+        runtime_config = runtime_dir / "ainekio-robot.yml"
+        origin_service = f"http://127.0.0.1:{self._gateway_port}"
+        env_hostname = rcfg["environment_hostname"]
+        env_service = f"tcp://127.0.0.1:{self._gateway_port}"
+
+        lines = [
+            f"tunnel: {rcfg['tunnel_id']}",
+            f"credentials-file: {rcfg['credentials_realpath']}",
+            "",
+            "ingress:",
+            f"  - hostname: {rcfg['hostname']}",
+            "    path: ^/robot$",
+            f"    service: {origin_service}",
+        ]
+        if env_hostname:
+            lines.extend(
+                [
+                    f"  - hostname: {env_hostname}",
+                    f"    service: {env_service}",
+                ]
+            )
+        lines.append("  - service: http_status:404")
+        content = ("\n".join(lines) + "\n").encode("utf-8")
+
+        tmp_config = runtime_dir / f".ainekio-robot.{os.getpid()}.tmp"
+        fd = os.open(tmp_config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, content)
+        finally:
+            os.close(fd)
+        os.replace(tmp_config, runtime_config)
+
+        cf_bin = str(rcfg["cloudflared_bin"])
+        hostname = str(rcfg["hostname"])
+        try:
+            val_res = subprocess.run(
+                [cf_bin, "tunnel", "--config", str(runtime_config), "ingress", "validate"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if val_res.returncode != 0:
+                detail = (val_res.stderr or val_res.stdout or "ingress validate failed").strip()
+                raise GatewayError(f"Cloudflare relay ingress validation failed: {detail}")
+
+            robot_res = subprocess.run(
+                [
+                    cf_bin,
+                    "tunnel",
+                    "--config",
+                    str(runtime_config),
+                    "ingress",
+                    "rule",
+                    f"https://{hostname}/robot",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            robot_out = f"{robot_res.stdout}\n{robot_res.stderr}"
+            if robot_res.returncode != 0 or origin_service not in robot_out:
+                raise GatewayError("The /robot URL did not select the gateway origin rule")
+
+            env_res = subprocess.run(
+                [
+                    cf_bin,
+                    "tunnel",
+                    "--config",
+                    str(runtime_config),
+                    "ingress",
+                    "rule",
+                    f"https://{hostname}/environment",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            env_out = f"{env_res.stdout}\n{env_res.stderr}"
+            if env_res.returncode != 0 or "http_status:404" not in env_out:
+                raise GatewayError("The /environment URL did not select the blocking 404 rule")
+        except subprocess.TimeoutExpired as exc:
+            raise GatewayError("Timed out validating Cloudflare /robot relay ingress rules") from exc
+        except OSError as exc:
+            raise GatewayError(f"Failed to run cloudflared ingress validation: {exc}") from exc
+
+        return runtime_config
+
+    def ensure_remote_relay(self) -> bool:
+        """Ensure the Cloudflare `/robot` tunnel connector is running and edge-ready.
+
+        Returns True when a new managed connector was started by this call, or False
+        when an active managed/external connector was already ready.
+        """
+        with self._relay_start_lock:
+            with self._lock:
+                rcfg, relay_info = self._relay_status_locked()
+                if relay_info["running"] and relay_info["ready"]:
+                    self._relay_last_error = None
+                    return False
+                if not rcfg["configured"]:
+                    msg = (
+                        rcfg["config_error"]
+                        or "Remote /robot relay is not configured on this host (set AINEKIO_CLOUDFLARE_TUNNEL_ID and AINEKIO_CLOUDFLARE_CREDENTIALS_FILE in .env)"
+                    )
+                    self._relay_last_error = msg
+                    raise GatewayError(msg)
+                if self._relay_proc is not None:
+                    self.stop_remote_relay_locked()
+
+            try:
+                runtime_config = self._write_and_validate_relay_config(rcfg)
+            except GatewayError as exc:
+                with self._lock:
+                    self._relay_last_error = str(exc)
+                raise
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                metrics_port = int(sock.getsockname()[1])
+
+            pidfile = self._relay_runtime_dir / "cloudflared.pid"
+            logfile = self._relay_runtime_dir / "cloudflared.log"
+            try:
+                pidfile.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                log_fd = os.open(logfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                os.close(log_fd)
+            except OSError:
+                pass
+
+            cmd = [
+                str(rcfg["cloudflared_bin"]),
+                "tunnel",
+                "--config",
+                str(runtime_config),
+                "--metrics",
+                f"127.0.0.1:{metrics_port}",
+                "--pidfile",
+                str(pidfile),
+                "--logfile",
+                str(logfile),
+                "--no-autoupdate",
+                "run",
+                str(rcfg["tunnel_id"]),
+            ]
+
+            lifeline_r, lifeline_w = os.pipe()
+            ready_r, ready_w = os.pipe()
+            try:
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-S",
+                        "-c",
+                        _HEADLESS_WATCHDOG_SCRIPT,
+                        str(lifeline_r),
+                        str(ready_w),
+                        "",
+                        *cmd,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    pass_fds=(lifeline_r, ready_w),
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                for fd in (lifeline_r, lifeline_w, ready_r, ready_w):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                with self._lock:
+                    self._relay_last_error = str(exc)
+                raise GatewayError(f"Failed to launch cloudflared relay: {exc}") from exc
+
+            os.close(lifeline_r)
+            os.close(ready_w)
+            status_chunks: list[bytes] = []
+            try:
+                while True:
+                    chunk = os.read(ready_r, 512)
+                    if not chunk:
+                        break
+                    status_chunks.append(chunk)
+            finally:
+                os.close(ready_r)
+
+            ready_msg = b"".join(status_chunks).decode("utf-8", errors="replace")
+            if not ready_msg.startswith("OK:"):
+                try:
+                    os.close(lifeline_w)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                err_detail = (
+                    ready_msg[4:]
+                    if ready_msg.startswith("ERR:")
+                    else (ready_msg or "relay watchdog failed to launch cloudflared")
+                )
+                with self._lock:
+                    self._relay_last_error = err_detail
+                raise GatewayError(f"Failed to start Cloudflare /robot relay: {err_detail}")
+
+            relay_pid = int(ready_msg.split(":", 1)[1])
+            with self._lock:
+                self._relay_proc = proc
+                self._relay_lifeline_fd = lifeline_w
+                self._relay_pid = relay_pid
+                self._relay_metrics_port = metrics_port
+                self._relay_pidfile = pidfile
+                self._relay_logfile = logfile
+                self._relay_started_at = time.time()
+                self._relay_ready = False
+                self._relay_last_error = None
+
+            deadline = time.monotonic() + self._relay_ready_timeout
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    with self._lock:
+                        self._reap_relay_locked()
+                        err = self._relay_last_error or "cloudflared exited before registering tunnel"
+                    raise GatewayError(err)
+                if _probe_relay_ready(metrics_port, pidfile):
+                    with self._lock:
+                        self._relay_ready = True
+                        self._relay_last_error = None
+                    self._emit(
+                        "remote_relay_started",
+                        pid=relay_pid,
+                        hostname=rcfg["hostname"],
+                    )
+                    return True
+                time.sleep(0.1)
+
+            with self._lock:
+                self.stop_remote_relay_locked()
+                self._relay_last_error = (
+                    "Timed out waiting for Cloudflare /robot relay to establish an edge connection"
+                )
+                err = self._relay_last_error
+            raise GatewayError(err)
+
+    def start_remote_relay(
+        self,
+        payload: dict[str, Any] | None = None,
+        *,
+        request_host: str | None = None,
+        client_host: str | None = None,
+    ) -> dict[str, Any]:
+        if payload:
+            with self._lock:
+                self._validate_and_apply_options(payload)
+        started = self.ensure_remote_relay()
+        with self._lock:
+            res = self.status(request_host=request_host, client_host=client_host, include_secrets=True)
+            if started and "launch" in res:
+                res["launch"]["started_relay"] = True
+            return res
+
+    def stop_remote_relay_locked(self) -> bool:
+        proc = self._relay_proc
+        relay_pid = self._relay_pid
+        pidfile = self._relay_pidfile
+        self._relay_proc = None
+        self._relay_pid = None
+        self._relay_metrics_port = None
+        self._relay_ready = False
+        self._relay_started_at = None
+        self._close_relay_lifeline_locked()
+        stopped = False
+        if proc is not None and proc.poll() is None:
+            stopped = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=4.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            self._emit("remote_relay_stopped", pid=relay_pid or proc.pid)
+        if pidfile is not None:
+            try:
+                pidfile.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return stopped
+
+    def stop_remote_relay(
+        self, *, request_host: str | None = None, client_host: str | None = None
+    ) -> dict[str, Any]:
+        with self._lock:
+            self.stop_remote_relay_locked()
+            self._relay_last_error = None
+            return self.status(request_host=request_host, client_host=client_host, include_secrets=False)
+
     def _host_from_request(self, request_host: str | None) -> str:
         if not request_host:
             return "127.0.0.1"
@@ -584,6 +1194,7 @@ class SimulationManager:
     ) -> dict[str, Any]:
         with self._lock:
             self._reap_headless_locked()
+            rcfg, relay_info = self._relay_status_locked()
             cfg = dict(self._settings)
             sim_port: int | None = None
             if self._http_server is not None:
@@ -601,8 +1212,9 @@ class SimulationManager:
             remote_ws = (
                 local_ws
                 if host_only in ("127.0.0.1", "localhost", "[::1]")
-                and not os.environ.get("AINEKIO_CLOUDFLARE_TUNNEL_ID", "").strip()
-                and cfg["remote_ws_url"] == "wss://robot-gateway.ainek.io/robot"
+                and not rcfg["configured"]
+                and not relay_info["running"]
+                and cfg["remote_ws_url"] == rcfg["public_ws_url"]
                 else cfg["remote_ws_url"]
             )
 
@@ -647,6 +1259,7 @@ class SimulationManager:
                     "url": f"{local_sim_base}/" if local_sim_base else None,
                     "error": self._http_error,
                 },
+                "relay": relay_info,
                 "headless": {
                     "supported": self._chrome_bin is not None and self.dist_available(),
                     "chrome_available": self._chrome_bin is not None,
@@ -719,9 +1332,12 @@ class SimulationManager:
         client_host: str | None = None,
         rotate: bool = False,
         for_tab: bool = False,
+        ensure_relay: bool = False,
     ) -> dict[str, Any]:
+        should_ensure_relay = False
         with self._lock:
             self._reap_headless_locked()
+            rcfg, relay_info = self._relay_status_locked()
             cfg = self._validate_and_apply_options(payload)
             stopped_solo_headless = False
             if (
@@ -736,11 +1352,37 @@ class SimulationManager:
                 # for the same `/robot` session.
                 self.stop_headless_locked()
                 stopped_solo_headless = True
+            headless_running = self._headless_proc is not None
+            hc = dict(self._headless_config) if (headless_running and self._headless_config) else None
+            viewer_mode = bool(headless_running and hc and hc.get("room"))
             if rotate:
                 self._ensure_token(cfg["robot_id"], rotate=True)
+
+            want_relay = ensure_relay or bool(payload.get("ensure_relay"))
+            if want_relay and not (for_tab and viewer_mode):
+                ws_host = (urlsplit(cfg["remote_ws_url"]).hostname or "").lower()
+                if ws_host == str(rcfg["hostname"]).lower():
+                    host_only = self._effective_local_host(request_host, client_host)
+                    same_machine_unconfigured_fallback = (
+                        for_tab
+                        and host_only in ("127.0.0.1", "localhost", "[::1]")
+                        and not rcfg["configured"]
+                        and not relay_info["running"]
+                        and rcfg["config_error"] is None
+                    )
+                    if not same_machine_unconfigured_fallback:
+                        should_ensure_relay = True
+
+        started_relay = False
+        if should_ensure_relay:
+            started_relay = self.ensure_remote_relay()
+
+        with self._lock:
             res = self.status(request_host=request_host, client_host=client_host, include_secrets=True)
             if stopped_solo_headless and "launch" in res:
                 res["launch"]["stopped_solo_headless"] = True
+            if started_relay and "launch" in res:
+                res["launch"]["started_relay"] = True
             return res
 
     def start_headless(
@@ -937,6 +1579,7 @@ class SimulationManager:
     def close(self) -> None:
         with self._lock:
             self.stop_headless_locked()
+            self.stop_remote_relay_locked()
             srv = self._http_server
             self._http_server = None
             if srv is not None:

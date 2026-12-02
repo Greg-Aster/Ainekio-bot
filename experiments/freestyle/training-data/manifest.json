@@ -1,9 +1,9 @@
 {
   "version": "motion-targets-v1",
   "source": "Body Control editable motion library + V2 twelve-servo compositional Freestyle curriculum",
-  "training_rows": 939,
-  "ordinary_rows": 939,
-  "evaluation_rows": 86,
+  "training_rows": 1748,
+  "ordinary_rows": 1748,
+  "evaluation_rows": 98,
   "training_launched": false,
   "discarded_examples": [
     {
@@ -15687,19 +15687,19 @@
       "reason": "Installation Owner cleared the motion training dataset."
     }
   ],
-  "encoding_sha256": "3d0806a3ef759f20786ab961f4bed3aaaaf731402953107c21c1299f73e14e67",
+  "encoding_sha256": "d4537bbd9206efbac8beaee8ea9f3603f0715c723c20821a370b357ca2b54168",
   "splits": {
-    "train": 939,
-    "evaluation": 86,
+    "train": 1748,
+    "evaluation": 98,
     "regression-evaluation": 0
   },
   "files": {
-    "evaluation.jsonl": "b6d6e329a74596a9357920f43ee3833b04da91eaf1042c6f6d1531b82ad4ee61",
+    "evaluation.jsonl": "31630e1cf88d4b2024787d7ed6b0d6e4c67ee9b108d80bfc1fc534f6ea45a066",
     "reference-checks.json": "8602af4dac44d4da52877d09b31f7d908de267e27c6cab08291cc9bdb683ff74",
     "regression-evaluation.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "system.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "tools.json": "7637e3598493d926490562704f0512c9ca0c19023160bedb4cad7ab54cfa274d",
-    "train.jsonl": "49352edbef436d307825114b7c958519d0f95848b9a3bc233dd688ab18a58323",
+    "train.jsonl": "8c101b6155140849970b67885abf8b7fb69c2c8b7209638ca42b01e4b1c1ad15",
     "wire.json": "01b7e24457019da3075e9fbe52ed88c92bde5f246369e0bbad9fbd56a1b245e5"
   }
 }

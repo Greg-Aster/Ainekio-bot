@@ -64,13 +64,13 @@ function reset(invert=true) {
   assert.equal(node('calibration-feedback-error').textContent,'19.6 µs');
   await api.captureMeasuredHome();
   assert.equal(form.elements.center.value,'2780','Use measured position, not 2800 command');
-  assert.equal(form.elements.home_deg.value,'-117.68','Use the shared physical reference, not the old inferred angle');
+  assert.equal(form.elements.home_deg.value,'-130.00','Use the shared physical reference, not the old inferred angle');
   assert.equal(api.draft().fields.center,'2780');
   assert(calls.every(c=>!c.body),'Capture is read-only');
   const oldOthers=JSON.stringify(robotMapping.joints.filter(j=>j.id!==2));
   await api.saveBodyCalibration();
   assert.equal(robotMapping.joints[2].home_us,2780);
-  assert.equal(robotMapping.joints[2].home_cd,-11768);
+  assert.equal(robotMapping.joints[2].home_cd,-13000);
   assert.equal(JSON.stringify(robotMapping.joints.filter(j=>j.id!==2)),oldOthers,'Save affects only selected joint');
   assert.deepEqual(calls.filter(c=>c.body).map(c=>c.body.op),['set','save']);
   assert.match(node('calibration-feedback').textContent,/saved.*read back successfully/);
@@ -84,7 +84,7 @@ function reset(invert=true) {
     form.elements.home_deg.value=String(id*9.3);
     const invert=form.elements.invert.checked;
     await api.captureMeasuredHome();
-    const reference=id%3===1?-30.87:-117.68;
+    const reference=id%3===1?-30.87:-130;
     assert.equal(Number(form.elements.home_deg.value),reference);
     assert.equal(Number(form.elements.center.value),Math.round(measured));
     assert.equal(form.elements.invert.checked,invert);

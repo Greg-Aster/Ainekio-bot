@@ -10,7 +10,7 @@ import struct
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterable, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterable, Awaitable, Callable, Iterable, Mapping, MutableMapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from time import monotonic
@@ -169,6 +169,16 @@ class PendingCommand:
 
 
 @dataclass
+class _QueuedPublication:
+    coalesce_key: str | None
+    payload: dict[str, object]
+    callbacks: tuple[GatewayCallback, ...]
+    awaitables: tuple[Awaitable[Any], ...]
+    camera_preview: bool = False
+    mic_pcm: bool = False
+
+
+@dataclass
 class NeuralWalk:
     model_id: str
     environment: dict
@@ -268,6 +278,11 @@ class GatewayConnection:
         self._external_speech_revision = 0
         self._cancel_code = "disconnect"
         self.neural_walk: NeuralWalk | None = None
+        self._publication_queue: deque[_QueuedPublication | None] | None = None
+        self._publication_event = asyncio.Event()
+        self._receive_task: asyncio.Task[None] | None = None
+        self._subscriber_task: asyncio.Task[None] | None = None
+        self._closing = False
 
     def _owns_walk(self, sequence):
         return (self.body_command_sequence == sequence or
@@ -418,11 +433,13 @@ class GatewayConnection:
             self._record_neural_outcome(state, "failure", {
                 "kind": data["kind"], "event_id": event.get("event_id"), "sequence": sequence})
 
-    def _abort_pending_motion_on_stall(self, event: Mapping[str, object]) -> None:
+    def _abort_pending_motion_on_stall(self, event: Mapping[str, object]) -> list[str]:
         pending_map = getattr(self, "pending", None)
         if not pending_map:
-            return
-        data = event.get("data") if isinstance(event.get("data"), Mapping) else {}
+            return []
+        data = event.get("data") if isinstance(event.get("data"), MutableMapping) else (
+            event.get("data") if isinstance(event.get("data"), Mapping) else {}
+        )
         seq = data.get("command_sequence")
         joints = [
             str(item.get("name") or item.get("id"))
@@ -431,6 +448,7 @@ class GatewayConnection:
         ]
         detail = f" ({', '.join(joints)})" if joints else ""
         error_msg = f"servo_stall: body released servo outputs{detail}"
+        stopped_commands: list[str] = []
         for cand_seq, pending in tuple(pending_map.items()):
             if pending.future.done():
                 continue
@@ -448,6 +466,9 @@ class GatewayConnection:
                 and cmd.get("update") != seq
             ):
                 continue
+            label = str(cmd.get("name") if cmd.get("t") == "intent" else cmd.get("t") or "motion")
+            if label and label not in stopped_commands:
+                stopped_commands.append(label)
             self._finish_pending(
                 cand_seq,
                 {
@@ -458,6 +479,14 @@ class GatewayConnection:
                     "execution_error": error_msg,
                 },
             )
+        if stopped_commands and isinstance(data, MutableMapping):
+            data["motion_stopped"] = True
+            existing = [str(item) for item in (data.get("stopped_commands") or []) if item]
+            for label in stopped_commands:
+                if label not in existing:
+                    existing.append(label)
+            data["stopped_commands"] = existing
+        return stopped_commands
 
     def _neural_current(self, state):
         return (self.neural_walk is state and self._owns_walk(state.sequence)
@@ -670,7 +699,11 @@ class GatewayConnection:
     @property
     def is_p4_body(self) -> bool:
         return self.model in ("v2-12servo", "v3-12servo") or (
-            self.model == "v1-8servo" and BODY_CALIBRATION_FEATURE in self.features
+            self.model == "v1-8servo"
+            and (
+                BODY_CALIBRATION_FEATURE in self.features
+                or (self.is_virtual and BODY_CAPABILITIES_FEATURE in self.features)
+            )
         )
 
     async def send_control(self, message: Mapping[str, object]) -> None:
@@ -927,15 +960,14 @@ class GatewayConnection:
                 self.neural_walk.revision += 1
                 self.neural_walk.changed.set()
             self.last_sent_at = self.service.clock()
-            await self.service._publish_command(
-                {
-                    "robot_id": self.robot_id,
-                    "epoch": self.epoch,
-                    **message,
-                    **({'sent_monotonic_s': sent_monotonic_s} if message.get('t') == 'walk_target' else {}),
-                }
-            )
-            return sequence
+            published = {
+                "robot_id": self.robot_id,
+                "epoch": self.epoch,
+                **message,
+                **({'sent_monotonic_s': sent_monotonic_s} if message.get('t') == 'walk_target' else {}),
+            }
+        await self.service._publish_command(published)
+        return sequence
 
     async def send_tts(
         self,
@@ -1035,19 +1067,156 @@ class GatewayConnection:
             await self.websocket.send(frame)
             self.last_sent_at = self.service.clock()
 
+    def _start_publication_queue(self) -> None:
+        self._publication_queue = deque()
+        self._publication_event.clear()
+
+    def _close_unawaited_publications(self) -> None:
+        queue = getattr(self, "_publication_queue", None)
+        if queue is None:
+            return
+        while queue:
+            item = queue.popleft()
+            if item is None:
+                continue
+            for awaitable in item.awaitables:
+                close_fn = getattr(awaitable, "close", None)
+                if callable(close_fn):
+                    close_fn()
+
+    def _enqueue_publication(
+        self,
+        callbacks: Iterable[GatewayCallback],
+        payload: dict[str, object],
+        *,
+        coalesce_key: str | None = None,
+        camera_preview: bool = False,
+        mic_pcm: bool = False,
+    ) -> None:
+        assert self._publication_queue is not None
+        async_callbacks: list[GatewayCallback] = []
+        awaitables: list[Awaitable[Any]] = []
+        for callback in tuple(callbacks):
+            if inspect.iscoroutinefunction(callback):
+                async_callbacks.append(callback)
+            else:
+                result = callback(dict(payload))
+                if inspect.isawaitable(result):
+                    awaitables.append(result)
+        if not async_callbacks and not awaitables:
+            return
+        if self._closing:
+            for awaitable in awaitables:
+                close_fn = getattr(awaitable, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            return
+        effective_coalesce = coalesce_key if not awaitables else None
+        item = _QueuedPublication(
+            coalesce_key=effective_coalesce,
+            payload=dict(payload),
+            callbacks=tuple(async_callbacks),
+            awaitables=tuple(awaitables),
+            camera_preview=camera_preview and not awaitables,
+            mic_pcm=mic_pcm and not awaitables,
+        )
+        if effective_coalesce is not None:
+            for index, existing in enumerate(self._publication_queue):
+                if existing is not None and existing.coalesce_key == effective_coalesce:
+                    self._publication_queue[index] = item
+                    self._publication_event.set()
+                    return
+        elif item.camera_preview:
+            preview_indices = [
+                idx for idx, existing in enumerate(self._publication_queue)
+                if existing is not None and existing.camera_preview
+            ]
+            if len(preview_indices) >= 4:
+                del self._publication_queue[preview_indices[0]]
+        elif item.mic_pcm:
+            pcm_indices = [
+                idx for idx, existing in enumerate(self._publication_queue)
+                if existing is not None and existing.mic_pcm
+            ]
+            if len(pcm_indices) >= 1024:
+                del self._publication_queue[pcm_indices[0]]
+        self._publication_queue.append(item)
+        self._publication_event.set()
+
+    async def _publish_event(
+        self,
+        event: dict[str, object],
+        *,
+        coalesce_key: str | None = None,
+    ) -> None:
+        if getattr(self, "_publication_queue", None) is None:
+            await self.service._publish_event(event)
+            return
+        self._enqueue_publication(
+            self.service._event_callbacks,
+            event,
+            coalesce_key=coalesce_key,
+        )
+
+    async def _publish_frame(self, frame: dict[str, object]) -> None:
+        if getattr(self, "_publication_queue", None) is None:
+            await self.service._publish_frame(frame)
+            return
+        origin = (frame.get("camera_metadata") or {}).get("origin") if isinstance(frame.get("camera_metadata"), Mapping) else None
+        is_preview = (
+            frame.get("frame_type") == CAMERA_JPEG_FRAME_TYPE
+            and origin not in {"request", "action", "audio"}
+        )
+        is_mic = frame.get("frame_type") == MIC_PCM_FRAME_TYPE
+        self._enqueue_publication(
+            self.service._frame_callbacks,
+            frame,
+            camera_preview=is_preview,
+            mic_pcm=is_mic,
+        )
+
+    async def _deliver_publications(self) -> None:
+        assert self._publication_queue is not None
+        try:
+            while True:
+                while self._publication_queue:
+                    item = self._publication_queue.popleft()
+                    if item is None:
+                        return
+                    for awaitable in item.awaitables:
+                        await awaitable
+                    for callback in item.callbacks:
+                        result = callback(dict(item.payload))
+                        if inspect.isawaitable(result):
+                            await result
+                self._publication_event.clear()
+                if self._publication_queue:
+                    continue
+                await self._publication_event.wait()
+        except asyncio.CancelledError:
+            if self._closing:
+                return
+            raise
+        finally:
+            self._close_unawaited_publications()
+
     async def run(self) -> None:
         while True:
             now = self.service.clock()
-            if now - self.last_control_at >= CONTROL_STALE_SECONDS:
-                await self.close(1001, "control heartbeat lost", cancel_code="disconnect")
-                return
-            if now - self.last_sent_at >= self.service.config.ping_interval_s:
+            stale = now - self.last_control_at >= CONTROL_STALE_SECONDS
+            if not stale and now - self.last_sent_at >= self.service.config.ping_interval_s:
                 await self.send_control({"t": "ping"})
                 self.json_pings_sent += 1
 
             try:
-                raw = await asyncio.wait_for(self.websocket.recv(), timeout=0.1)
+                raw = await asyncio.wait_for(
+                    self.websocket.recv(),
+                    timeout=0.001 if stale else 0.1,
+                )
             except asyncio.TimeoutError:
+                if self.service.clock() - self.last_control_at >= CONTROL_STALE_SECONDS:
+                    await self.close(1001, "control heartbeat lost", cancel_code="disconnect")
+                    return
                 continue
             if isinstance(raw, bytes):
                 await self._handle_binary(raw)
@@ -1112,7 +1281,7 @@ class GatewayConnection:
             if (self.camera_metadata or {}).get("counter_base") == frame.counter:
                 camera_metadata = self.camera_metadata
             self.camera_metadata = None
-        await self.service._publish_frame(
+        await self._publish_frame(
             {
                 "robot_id": self.robot_id,
                 "epoch": self.epoch,
@@ -1149,10 +1318,11 @@ class GatewayConnection:
                 self.capabilities = dict(message["capabilities"])
             if message.get("mode") in {"normal", "calibrate"}:
                 self.mode = str(message["mode"])
-            await self.service._publish_event(
+            await self._publish_event(
                 {"robot_id": self.robot_id, "epoch": self.epoch, **message,
                  "status_received_at": self.last_status["status_received_at"],
-                 **self.clock_diagnostics()}
+                 **self.clock_diagnostics()},
+                coalesce_key="status",
             )
             return
         if message_type == "event" and message.get("name") == "imu":
@@ -1172,37 +1342,41 @@ class GatewayConnection:
                     history.popleft()  # Keep the preceding interpolation sample.
             body_events = self.service.body_events.observe(self.robot_id,self.epoch,imu)
             self._neural_sensor()
-            await self.service._publish_event({"t": "imu", "robot_id": self.robot_id,
-                "epoch": self.epoch, "imu": imu})
+            await self._publish_event(
+                {"t": "imu", "robot_id": self.robot_id, "epoch": self.epoch, "imu": imu},
+                coalesce_key="imu",
+            )
             for event in body_events:
                 self._record_neural_body_event(event)
-                await self.service._publish_event(event)
+                await self._publish_event(event)
             return
         if message_type == "event" and message.get("name") == "servo_feedback":
             health = message["data"]
             self.last_status = {**(self.last_status or {}), "servo_feedback": health}
-            await self.service._publish_event({"t": "servo_feedback", "robot_id": self.robot_id,
-                "epoch": self.epoch, "data": health})
+            await self._publish_event(
+                {"t": "servo_feedback", "robot_id": self.robot_id, "epoch": self.epoch, "data": health},
+                coalesce_key="servo_feedback",
+            )
             for event in self.service.body_events.observe_feedback(self.robot_id, self.epoch, health):
-                await self.service._publish_event(event)
+                await self._publish_event(event)
             return
         if message_type == "event" and message.get("name") == "servo_stall":
             event = self.service.body_events.servo_stall(self.robot_id, self.epoch, message)
             self._record_neural_body_event(event)
             if message.get("outputs_released") is True:
                 self._abort_pending_motion_on_stall(event)
-            await self.service._publish_event(event)
+            await self._publish_event(event)
             return
         if message_type == "event" and message.get("name") in {"boot", "wake"}:
             event = self.service.body_events.wake(self.robot_id, self.epoch,
                 str(message.get("reason", message["name"])), message.get("event_id"), message.get("clock_us"))
             if event is not None:
-                await self.service._publish_event(event)
+                await self._publish_event(event)
             return
         if message_type in {"event", "cam_meta"}:
             if message_type == "cam_meta":
                 self.camera_metadata = dict(message)
-            await self.service._publish_event(
+            await self._publish_event(
                 {"robot_id": self.robot_id, "epoch": self.epoch, **message}
             )
             return
@@ -1338,12 +1512,22 @@ class GatewayConnection:
         return await asyncio.wait_for(asyncio.shield(pending.future), timeout=timeout)
 
     async def close(self, code: int, reason: str, *, cancel_code: str) -> None:
+        self._closing = True
         self._cancel_code = cancel_code
         self.close_code = code
         self.close_reason = reason
         self.cancel_pending(cancel_code)
         if not self.websocket.closed:
             await self.websocket.close(code=code, reason=reason)
+        receive_task = getattr(self, "_receive_task", None)
+        if (
+            receive_task is not None
+            and receive_task is not asyncio.current_task()
+            and not receive_task.done()
+        ):
+            await asyncio.sleep(0)
+            if not receive_task.done():
+                receive_task.cancel()
 
     def cancel_pending(self, code: str | None = None) -> None:
         self._cancel_neural_walk("unknown", {"kind": code or self._cancel_code})
@@ -1461,9 +1645,14 @@ class GatewayService:
             )
             self._connections[robot_id] = connection
 
+        connection._start_publication_queue()
+
         async def receive() -> None:
             try:
                 await connection.run()
+            except asyncio.CancelledError:
+                if not connection._closing:
+                    raise
             except ConnectionClosed as error:
                 if connection.close_code is None:
                     # A peer that drops TCP without completing the close
@@ -1474,7 +1663,17 @@ class GatewayService:
                     connection.close_reason = ((close.reason if close is not None else error.reason)
                                                or (str(error.__cause__) if error.__cause__ is not None else ""))
             finally:
+                connection._closing = True
                 connection.cancel_pending()
+                if connection._publication_queue is not None:
+                    connection._publication_queue.append(None)
+                    connection._publication_event.set()
+                subscriber = connection._subscriber_task
+                if subscriber is not None and not subscriber.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(subscriber), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        subscriber.cancel()
 
         try:
             # The replacement epoch owns dispatch immediately after welcome.
@@ -1483,8 +1682,9 @@ class GatewayService:
             async with asyncio.TaskGroup() as tasks:
                 if previous is not None:
                     tasks.create_task(previous.close(4000, "new authenticated connection", cancel_code="reconnect"))
-                tasks.create_task(receive())
-                await self._publish_event(
+                connection._subscriber_task = tasks.create_task(connection._deliver_publications())
+                connection._receive_task = tasks.create_task(receive())
+                await connection._publish_event(
                     {
                         "t": "connection",
                         "status": "connected",
@@ -1495,6 +1695,8 @@ class GatewayService:
                     }
                 )
         finally:
+            connection._closing = True
+            connection._close_unawaited_publications()
             connection.cancel_pending()
             async with self._lock:
                 if self._connections.get(robot_id) is connection:

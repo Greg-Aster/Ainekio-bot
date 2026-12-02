@@ -45,24 +45,25 @@ from experiments.freestyle.neural_pose.goals import (
 DEFAULT_GAIT_DIR = AINEKIO_ROOT / "build/neural-gait/microduck-v20-studya-p4"
 DEFAULT_POSE_DIR = AINEKIO_ROOT / "experiments/freestyle/artifacts/neural-pose-active"
 DEFAULT_MOTION_DB = AINEKIO_ROOT / "build/gateway/physical/motion-library.sqlite"
+DEFAULT_TRAINING_DATA = AINEKIO_ROOT / "experiments/freestyle/training-data"
 DEFAULT_OUT_DIR = Path("/home/greggles/Ainekio/apps/simulator/public/sim/policies")
 
-# Curated production motions from Ainekio's Motion Library (id, label, preferred family)
+# Curated production motions from Ainekio's V2 Study A Freestyle curriculum (id, label, preferred family)
 CURATED_MOTIONS: tuple[tuple[str, str, str], ...] = (
-    ("stand", "Stand", "natural_legacy_stand"),
-    ("sit", "Sit", "natural_legacy_sit"),
-    ("lay", "Lay Down", "natural_legacy_lay_down"),
+    ("stand", "Stand", "freestyle_posture_stand_hold"),
+    ("sit", "Sit", "freestyle_posture_sit_hold"),
+    ("lay", "Lay Down", "freestyle_posture_lay_down_hold"),
     ("wave", "Wave", "freestyle_wave_right_hand"),
-    ("bow", "Bow", "natural_legacy_bow"),
-    ("stretch", "Stretch", "freestyle_leg_stretch_and_shake"),
-    ("shake", "Shake", "natural_legacy_shake"),
+    ("bow", "Bow", "freestyle_polite_bow"),
+    ("stretch", "Stretch", "freestyle_full_body_stretch"),
+    ("shake", "Shake", "freestyle_leg_stretch_and_shake"),
     ("dance", "Dance", "freestyle_salsa_dance"),
-    ("cute", "Cute", "natural_legacy_cute"),
-    ("nod", "Nod", "natural_legacy_nod"),
-    ("point", "Point", "natural_legacy_point"),
-    ("celebrate", "Celebrate", "natural_legacy_celebrate"),
-    ("pushup", "Push-Up", "natural_legacy_pushup"),
-    ("crouch", "Crouch", "natural_legacy_crouch"),
+    ("cute", "Cute", "freestyle_head_tilt_curious"),
+    ("nod", "Nod", "freestyle_yes_and_no_gestures"),
+    ("point", "Point", "freestyle_point_right"),
+    ("celebrate", "Celebrate", "freestyle_zoomies_and_tippy_taps"),
+    ("pushup", "Push-Up", "freestyle_pushups_and_squats"),
+    ("crouch", "Crouch", "freestyle_posture_crouch_rest_hold"),
 )
 
 
@@ -414,10 +415,30 @@ def export_pose_manifold_and_library(
     manifold_path.write_text(json.dumps(manifold_payload, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8")
     print(f"Exported PoseManifold: {manifold_path.name} ({manifold_path.stat().st_size/1024:.1f} KB)")
 
-    # Compile curated production Motion Library programs via compile_goal_segments
+    # Compile curated production Motion Library / Study A curriculum programs via compile_goal_segments
     con = sqlite3.connect(str(motion_db))
-    tools = json.loads(con.execute("SELECT value FROM metadata WHERE key = 'tools'").fetchone()[0])
+    tools_path = DEFAULT_TRAINING_DATA / "tools.json"
+    if tools_path.is_file():
+        tools = json.loads(tools_path.read_text(encoding="utf-8"))
+    else:
+        tools = json.loads(con.execute("SELECT value FROM metadata WHERE key = 'tools'").fetchone()[0])
     encoding = ProgramEncoding(tools)
+    curriculum_by_family: dict[str, dict] = {}
+    train_jsonl = DEFAULT_TRAINING_DATA / "train.jsonl"
+    if train_jsonl.is_file():
+        for line in train_jsonl.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            fam = str(item.get("family", ""))
+            if not fam:
+                continue
+            q = json.loads(item.get("query", "{}"))
+            has_obs = bool(isinstance(q, dict) and q.get("observation"))
+            # Prefer canonical observation-free / standing-origin curriculum example
+            if fam not in curriculum_by_family or (curriculum_by_family[fam].get("_has_obs") and not has_obs):
+                item["_has_obs"] = has_obs
+                curriculum_by_family[fam] = item
     stand_obs = {
         "joints": {
             j: {
@@ -433,12 +454,17 @@ def export_pose_manifold_and_library(
     compiled_motions: list[dict] = []
     for clip_id, label, family in CURATED_MOTIONS:
         row = con.execute(
-            "SELECT id, title, payload FROM examples WHERE family = ? ORDER BY updated_ns DESC LIMIT 1",
+            "SELECT id, title, payload, revision FROM examples WHERE family = ? ORDER BY updated_ns DESC LIMIT 1",
             (family,),
         ).fetchone()
-        if not row:
-            raise RuntimeError(f"Curated motion family not found in {motion_db}: {family}")
-        payload = json.loads(row[2])
+        # Preserve human-edited Motion Library overrides (revision > 1) if Study-A compatible; otherwise use Study A curriculum
+        use_curriculum = family in curriculum_by_family and (not row or int(row[3] or 1) <= 1)
+        if use_curriculum:
+            payload = curriculum_by_family[family]
+        elif row:
+            payload = json.loads(row[2])
+        else:
+            raise RuntimeError(f"Curated motion family not found in {train_jsonl} or {motion_db}: {family}")
         answers = payload["answers"]
         program = encoding.decode(answers)
         segments = compile_goal_segments(program, stand_obs, manifold)
