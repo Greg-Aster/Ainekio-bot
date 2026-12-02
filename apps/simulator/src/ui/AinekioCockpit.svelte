@@ -988,8 +988,8 @@ function toggleHud(): void {
 }
 
 function setMobileTab(tab: MobileTab): void {
-	if (tab !== "none" && ui.mobileTab === tab) {
-		ui.mobileTab = "none";
+	if (tab !== "drive" && ui.mobileTab === tab) {
+		ui.mobileTab = "drive";
 		return;
 	}
 	ui.mobileTab = tab;
@@ -1050,6 +1050,17 @@ const clipButtons = $derived(
 );
 const neuralMotionButtons = $derived(
 	ui.snapshot.neuralMotions.filter((m) => m.id !== "stand"),
+);
+const mobileEmotes = $derived(
+	isNeuralEngine && neuralMotionButtons.length > 0
+		? neuralMotionButtons.map((m) => ({
+				id: m.id,
+				label: m.label,
+			}))
+		: clipButtons.map((id) => ({
+				id,
+				label: id.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+			})),
 );
 const bodyControlStatusText = $derived(
 	ui.snapshot.control.connected
@@ -1614,6 +1625,80 @@ const bodyControlStatusText = $derived(
 							</span>
 						</button>
 
+						{#if ui.snapshot.audio.enabled}
+							<div class="menu-audio-mixer" data-testid="mobile-audio-mixer">
+								<label class="menu-audio-row">
+									<span class="menu-audio-lbl">Music</span>
+									<input
+										type="range"
+										min="0"
+										max="100"
+										value={Math.round(ui.snapshot.audio.musicVolume * 100)}
+										oninput={(e) =>
+											controller?.setMusicVolume(
+												Number((e.currentTarget as HTMLInputElement).value) /
+													100,
+											)}
+									/>
+									<span class="menu-audio-pct">
+										{Math.round(ui.snapshot.audio.musicVolume * 100)}%
+									</span>
+								</label>
+								<label class="menu-audio-row">
+									<span class="menu-audio-lbl">Ambience</span>
+									<input
+										type="range"
+										min="0"
+										max="100"
+										value={Math.round(ui.snapshot.audio.ambienceVolume * 100)}
+										oninput={(e) =>
+											controller?.setAmbienceVolume(
+												Number((e.currentTarget as HTMLInputElement).value) /
+													100,
+											)}
+									/>
+									<span class="menu-audio-pct">
+										{Math.round(ui.snapshot.audio.ambienceVolume * 100)}%
+									</span>
+								</label>
+								<label class="menu-audio-row">
+									<span class="menu-audio-lbl">SFX</span>
+									<input
+										type="range"
+										min="0"
+										max="100"
+										value={Math.round(ui.snapshot.audio.sfxVolume * 100)}
+										oninput={(e) =>
+											controller?.setSfxVolume(
+												Number((e.currentTarget as HTMLInputElement).value) /
+													100,
+											)}
+									/>
+									<span class="menu-audio-pct">
+										{Math.round(ui.snapshot.audio.sfxVolume * 100)}%
+									</span>
+								</label>
+								<div class="menu-audio-foot">
+									<label class="audio-check-row">
+										<input
+											type="checkbox"
+											checked={ui.snapshot.audio.footstepsEnabled}
+											onchange={(e) =>
+												controller?.setFootstepsEnabled(
+													(e.currentTarget as HTMLInputElement).checked,
+												)}
+										/>
+										<span>Footstep taps</span>
+									</label>
+									{#if ui.snapshot.audio.activeTrackLabel}
+										<span class="menu-audio-track">
+											{ui.snapshot.audio.activeTrackLabel}
+										</span>
+									{/if}
+								</div>
+							</div>
+						{/if}
+
 						<button
 							type="button"
 							class="menu-toggle-row"
@@ -1706,7 +1791,68 @@ const bodyControlStatusText = $derived(
 					{/if}
 				</div>
 
-				{#if !ui.isMobile}
+				{#if ui.isMobile}
+					<div class="menu-section">
+						<div class="menu-section-head">
+							<HudIcon name="sliders" size={13} />
+							<span>PANELS &amp; INSPECTORS</span>
+						</div>
+						<div class="menu-window-grid">
+							<button
+								type="button"
+								class="menu-win-item"
+								class:active={ui.mobileTab === "poses"}
+								data-testid="mobile-tab-poses"
+								onclick={() => {
+									setMobileTab("poses");
+									hudWorkspace?.setMenuOpen(false);
+								}}
+							>
+								<HudIcon name="sparkles" size={14} />
+								<span>Face &amp; Gait</span>
+							</button>
+							<button
+								type="button"
+								class="menu-win-item"
+								class:active={ui.mobileTab === "servos"}
+								data-testid="mobile-tab-servos"
+								onclick={() => {
+									setMobileTab("servos");
+									hudWorkspace?.setMenuOpen(false);
+								}}
+							>
+								<HudIcon name="sliders" size={14} />
+								<span>Servos</span>
+							</button>
+							<button
+								type="button"
+								class="menu-win-item"
+								class:active={ui.mobileTab === "sandbox"}
+								data-testid="mobile-tab-sandbox"
+								onclick={() => {
+									setMobileTab("sandbox");
+									hudWorkspace?.setMenuOpen(false);
+								}}
+							>
+								<HudIcon name="flask" size={14} />
+								<span>Sandbox</span>
+							</button>
+							<button
+								type="button"
+								class="menu-win-item"
+								class:active={ui.mobileTab === "none"}
+								data-testid="mobile-tab-none"
+								onclick={() => {
+									setMobileTab("none");
+									hudWorkspace?.setMenuOpen(false);
+								}}
+							>
+								<HudIcon name="eye" size={14} />
+								<span>Clean View</span>
+							</button>
+						</div>
+					</div>
+				{:else}
 					<div class="menu-section">
 						<div class="menu-section-head">
 							<HudIcon name="sliders" size={13} />
@@ -2887,6 +3033,32 @@ const bodyControlStatusText = $derived(
 				class:comms-closed={!ui.hud.openPanels.comms}
 				data-testid="mobile-cockpit-dock"
 			>
+				<div class="mobile-drive-pad" data-testid="mobile-drive-pad">
+					<div
+						class="joystick mobile-joystick"
+						bind:this={joystickEl}
+						onpointerdown={onJoystickDown}
+						onpointermove={onJoystickMove}
+						onpointerup={onJoystickUp}
+						onpointercancel={onJoystickUp}
+						role="slider"
+						tabindex="0"
+						aria-label="Walk and steer joystick"
+						aria-valuenow={Math.round(-ui.joyY * 100)}
+					>
+						<div class="joy-cross-h"></div>
+						<div class="joy-cross-v"></div>
+						<div
+							class="joy-knob mobile-joy-knob"
+							style={`transform: translate(${ui.joyX * 29}px, ${ui.joyY * 29}px)`}
+						></div>
+						<span class="joy-label top">▲</span>
+						<span class="joy-label bottom">▼</span>
+						<span class="joy-label left">◀</span>
+						<span class="joy-label right">▶</span>
+					</div>
+				</div>
+
 				{#if ui.hud.openPanels.comms}
 					<aside
 						class="mobile-comms-bar"
@@ -2894,16 +3066,31 @@ const bodyControlStatusText = $derived(
 						data-testid="comms-hud"
 						aria-label="Ainekio OS and Multiplayer Text Feed"
 					>
-						{#if ui.snapshot.commsMessages.length > 0}
-							<div class="mobile-comms-feed-wrap">
-								<div
-									class="comms-messages mobile-comms-messages"
-									class:expanded={ui.mobileCommsExpanded}
-									data-testid="comms-messages"
-								>
-									{#each ui.mobileCommsExpanded
-										? ui.snapshot.commsMessages
-										: ui.snapshot.commsMessages.slice(-1) as msg (msg.id)}
+						<div class="mobile-comms-feed-wrap">
+							<div
+								class="comms-messages mobile-comms-messages"
+								class:expanded={ui.mobileCommsExpanded}
+								data-testid="comms-messages"
+							>
+								{#if ui.snapshot.commsMessages.length === 0}
+									<div class="mobile-comms-empty">
+										<span
+											class="comms-status-dot"
+											class:online={ui.snapshot.control.connected ||
+												ui.snapshot.multiplayer.status === "connected"}
+										></span>
+										<span>
+											{#if ui.snapshot.control.connected}
+												Ainekio OS · Tap mic or type below
+											{:else if ui.snapshot.multiplayer.status === "connected"}
+												Room {ui.snapshot.multiplayer.roomName} · Say hello!
+											{:else}
+												Comms ready · Tap mic or message
+											{/if}
+										</span>
+									</div>
+								{:else}
+									{#each ui.snapshot.commsMessages as msg (msg.id)}
 										<div class="comms-line" data-role={msg.role}>
 											<span class="comms-sender" data-role={msg.role}>
 												{msg.sender}:
@@ -2911,28 +3098,26 @@ const bodyControlStatusText = $derived(
 											<span class="comms-text">{msg.text}</span>
 										</div>
 									{/each}
-								</div>
-								<div class="mobile-comms-feed-tools">
-									{#if ui.snapshot.commsMessages.length > 1 || ui.mobileCommsExpanded}
-										<button
-											type="button"
-											class="comms-mini-btn mobile-expand-btn"
-											title={ui.mobileCommsExpanded
-												? "Compact chat view"
-												: "Expand chat history"}
-											aria-label={ui.mobileCommsExpanded
-												? "Compact chat view"
-												: "Expand chat history"}
-											onclick={() =>
-												(ui.mobileCommsExpanded = !ui.mobileCommsExpanded)}
-										>
-											<span>
-												{ui.mobileCommsExpanded
-													? "▾"
-													: `▴${ui.snapshot.commsMessages.length}`}
-											</span>
-										</button>
-									{/if}
+								{/if}
+							</div>
+							<div class="mobile-comms-feed-tools">
+								{#if ui.snapshot.commsMessages.length > 1 || ui.mobileCommsExpanded}
+									<button
+										type="button"
+										class="comms-mini-btn mobile-expand-btn"
+										title={ui.mobileCommsExpanded
+											? "Compact chat view"
+											: "Expand chat history"}
+										aria-label={ui.mobileCommsExpanded
+											? "Compact chat view"
+											: "Expand chat history"}
+										onclick={() =>
+											(ui.mobileCommsExpanded = !ui.mobileCommsExpanded)}
+									>
+										<span>{ui.mobileCommsExpanded ? "▾" : "▴"}</span>
+									</button>
+								{/if}
+								{#if ui.snapshot.commsMessages.length > 0}
 									<button
 										type="button"
 										class="comms-mini-btn"
@@ -2945,16 +3130,20 @@ const bodyControlStatusText = $derived(
 									>
 										<HudIcon name="clear" size={11} />
 									</button>
-								</div>
+								{/if}
+								<button
+									type="button"
+									class="comms-mini-btn mobile-hide-btn"
+									title="Minimize chat box"
+									aria-label="Minimize chat box"
+									onclick={() => closePanel("comms")}
+								>
+									<HudIcon name="close" size={11} />
+								</button>
 							</div>
-						{/if}
+						</div>
 
 						<form class="mobile-comms-form" onsubmit={handleCommsSubmit}>
-							<span
-								class="comms-status-dot"
-								class:online={ui.snapshot.control.connected ||
-									ui.snapshot.multiplayer.status === "connected"}
-							></span>
 							<button
 								type="button"
 								class="comms-mic-btn mobile"
@@ -2981,7 +3170,7 @@ const bodyControlStatusText = $derived(
 									? "Message Ainekio OS…"
 									: ui.snapshot.multiplayer.status === "connected"
 										? `Chat in ${ui.snapshot.multiplayer.roomName}…`
-										: "Talk or message Ainekio…"}
+										: "Message Ainekio…"}
 							/>
 							<button
 								type="submit"
@@ -2993,122 +3182,24 @@ const bodyControlStatusText = $derived(
 							>
 								<HudIcon name="send" size={13} />
 							</button>
-							<button
-								type="button"
-								class="comms-mini-btn mobile-hide-btn"
-								title="Minimize chat bar"
-								aria-label="Minimize chat bar"
-								onclick={() => closePanel("comms")}
-							>
-								<HudIcon name="close" size={11} />
-							</button>
 						</form>
 					</aside>
-				{/if}
-
-				<div class="mobile-drive-pad" data-testid="mobile-drive-pad">
-					<div
-						class="joystick mobile-joystick"
-						bind:this={joystickEl}
-						onpointerdown={onJoystickDown}
-						onpointermove={onJoystickMove}
-						onpointerup={onJoystickUp}
-						onpointercancel={onJoystickUp}
-						role="slider"
-						tabindex="0"
-						aria-label="Walk and steer joystick"
-						aria-valuenow={Math.round(-ui.joyY * 100)}
+				{:else}
+					<button
+						type="button"
+						class="mobile-reopen-comms-pill"
+						data-testid="mobile-reopen-comms"
+						title="Show chat &amp; voice box"
+						aria-label="Show chat &amp; voice box"
+						onclick={toggleCommsFeed}
 					>
-						<div class="joy-cross-h"></div>
-						<div class="joy-cross-v"></div>
-						<div
-							class="joy-knob mobile-joy-knob"
-							style={`transform: translate(${ui.joyX * 28}px, ${ui.joyY * 28}px)`}
-						></div>
-						<span class="joy-label top">▲</span>
-						<span class="joy-label bottom">▼</span>
-						<span class="joy-label left">◀</span>
-						<span class="joy-label right">▶</span>
-					</div>
-
-					{#if !ui.hud.openPanels.comms}
-						<button
-							type="button"
-							class="mobile-reopen-comms-pill"
-							data-testid="mobile-reopen-comms"
-							title="Show chat &amp; voice bar"
-							aria-label="Show chat &amp; voice bar"
-							onclick={toggleCommsFeed}
-						>
-							<HudIcon name="chat" size={13} />
-							<span>Chat</span>
-							{#if commsUnreadCount > 0}
-								<span class="mp-mobile-dot"></span>
-							{/if}
-						</button>
-					{/if}
-
-					<div class="mobile-quick-actions">
-						<button
-							type="button"
-							class="m-act-btn mode"
-							class:active={ui.gait === "crab"}
-							title={ui.gait === "crab" ? "Strafe Mode" : "Turn Mode"}
-							onclick={() => (ui.gait = ui.gait === "crab" ? "walk" : "crab")}
-						>
-							<HudIcon name={ui.gait === "crab" ? "strafe" : "turn"} size={14} />
-							<span>{ui.gait === "crab" ? "Strafe" : "Turn"}</span>
-						</button>
-						<button
-							type="button"
-							class="m-act-btn primary"
-							data-testid="btn-stand"
-							title="Stand"
-							onclick={() => controller?.sendClipOrPosture("stand")}
-						>
-							<HudIcon name="pose-stand" size={14} />
-							<span>Stand</span>
-						</button>
-						<button
-							type="button"
-							class="m-act-btn stop"
-							data-testid="btn-stop"
-							title="Stop"
-							onclick={() => controller?.sendStop(false)}
-						>
-							<HudIcon name="stop" size={13} />
-							<span>Stop</span>
-						</button>
-						<button
-							type="button"
-							class="m-act-btn"
-							title="Sit"
-							onclick={() => controller?.sendClipOrPosture("sit")}
-						>
-							<HudIcon name="pose-sit" size={14} />
-							<span>Sit</span>
-						</button>
-						<button
-							type="button"
-							class="m-act-btn"
-							title="Wave"
-							onclick={() => controller?.sendClipOrPosture(waveMotionId)}
-						>
-							<HudIcon name="pose-wave" size={14} />
-							<span>Wave</span>
-						</button>
-						<button
-							type="button"
-							class="m-act-btn danger"
-							data-testid="btn-estop"
-							title="Emergency Stop"
-							onclick={() => controller?.sendStop(true)}
-						>
-							<HudIcon name="estop" size={14} />
-							<span>E-Stop</span>
-						</button>
-					</div>
-				</div>
+						<HudIcon name="chat" size={13} />
+						<span>Chat</span>
+						{#if commsUnreadCount > 0}
+							<span class="mp-mobile-dot"></span>
+						{/if}
+					</button>
+				{/if}
 			</div>
 		{/if}
 
@@ -3139,7 +3230,7 @@ const bodyControlStatusText = $derived(
 						type="button"
 						class="mobile-sheet-close"
 						aria-label="Close panel"
-						onclick={() => setMobileTab("none")}
+						onclick={() => (ui.mobileTab = "drive")}
 					>
 						<HudIcon name="close" size={13} />
 					</button>
@@ -3503,64 +3594,81 @@ const bodyControlStatusText = $derived(
 			</section>
 		{/if}
 
-		<!-- Mobile Bottom Navigation Bar -->
-		<nav class="mobile-nav" data-testid="mobile-nav" aria-label="Simulator Controls">
-			<button
-				type="button"
-				class="mobile-nav-btn"
-				data-testid="mobile-tab-drive"
-				class:active={ui.mobileTab === "drive"}
-				title="Drive"
-				onclick={() => setMobileTab("drive")}
+		<!-- Single Bottom Icon-Only Emotes & Quick Actions Bar -->
+		{#if ui.mobileTab !== "none"}
+			<nav
+				class="mobile-emote-bar"
+				data-testid="mobile-emote-bar"
+				aria-label="Robot Emotes and Quick Actions"
 			>
-				<HudIcon name="gamepad" size={16} />
-				<span>Drive</span>
-			</button>
-			<button
-				type="button"
-				class="mobile-nav-btn"
-				data-testid="mobile-tab-poses"
-				class:active={ui.mobileTab === "poses"}
-				title="Poses &amp; Expressions"
-				onclick={() => setMobileTab("poses")}
-			>
-				<HudIcon name="sparkles" size={16} />
-				<span>Poses</span>
-			</button>
-			<button
-				type="button"
-				class="mobile-nav-btn"
-				data-testid="mobile-tab-servos"
-				class:active={ui.mobileTab === "servos"}
-				title="Telemetry &amp; Servos"
-				onclick={() => setMobileTab("servos")}
-			>
-				<HudIcon name="sliders" size={16} />
-				<span>Servos</span>
-			</button>
-			<button
-				type="button"
-				class="mobile-nav-btn"
-				data-testid="mobile-tab-sandbox"
-				class:active={ui.mobileTab === "sandbox"}
-				title="Physics Sandbox &amp; RL"
-				onclick={() => setMobileTab("sandbox")}
-			>
-				<HudIcon name="flask" size={16} />
-				<span>Sandbox</span>
-			</button>
-			<button
-				type="button"
-				class="mobile-nav-btn"
-				data-testid="mobile-tab-none"
-				class:active={ui.mobileTab === "none"}
-				title="Clean Viewport"
-				onclick={() => setMobileTab("none")}
-			>
-				<HudIcon name="eye" size={16} />
-				<span>View</span>
-			</button>
-		</nav>
+				<div class="mobile-emote-pinned">
+					<button
+						type="button"
+						class="m-emote-btn mode"
+						class:active={ui.gait === "crab"}
+						title={ui.gait === "crab" ? "Strafe Mode" : "Turn Mode"}
+						aria-label={ui.gait === "crab" ? "Strafe Mode" : "Turn Mode"}
+						onclick={() => (ui.gait = ui.gait === "crab" ? "walk" : "crab")}
+					>
+						<HudIcon name={ui.gait === "crab" ? "strafe" : "turn"} size={15} />
+					</button>
+					<button
+						type="button"
+						class="m-emote-btn primary"
+						class:active={telemetry?.neural?.activeMotionId === "stand"}
+						data-testid="btn-stand"
+						title="Stand"
+						aria-label="Stand"
+						onclick={() => controller?.sendClipOrPosture("stand")}
+					>
+						<HudIcon name="pose-stand" size={15} />
+					</button>
+				</div>
+
+				<span class="mobile-emote-sep" aria-hidden="true"></span>
+
+				<div class="mobile-emote-scroll">
+					{#each mobileEmotes as emote (emote.id)}
+						<button
+							type="button"
+							class="m-emote-btn"
+							class:active={telemetry?.neural?.activeMotionId === emote.id}
+							data-testid={`mobile-emote-${emote.id}`}
+							title={emote.label}
+							aria-label={emote.label}
+							onclick={() => controller?.sendClipOrPosture(emote.id)}
+						>
+							<HudIcon name={poseIconForMotion(emote.id)} size={15} />
+						</button>
+					{/each}
+				</div>
+
+				<span class="mobile-emote-sep" aria-hidden="true"></span>
+
+				<div class="mobile-emote-pinned">
+					<button
+						type="button"
+						class="m-emote-btn stop"
+						data-testid="btn-stop"
+						title="Stop"
+						aria-label="Stop"
+						onclick={() => controller?.sendStop(false)}
+					>
+						<HudIcon name="stop" size={14} />
+					</button>
+					<button
+						type="button"
+						class="m-emote-btn danger"
+						data-testid="btn-estop"
+						title="Emergency Stop"
+						aria-label="Emergency Stop"
+						onclick={() => controller?.sendStop(true)}
+					>
+						<HudIcon name="estop" size={15} />
+					</button>
+				</div>
+			</nav>
+		{/if}
 	{/if}
 </div>
 
@@ -3929,6 +4037,53 @@ const bodyControlStatusText = $derived(
 		background: rgba(14, 165, 233, 0.32);
 		border: 1px solid rgba(56, 189, 248, 0.55);
 		color: #7dd3fc;
+	}
+	.menu-audio-mixer {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 10px;
+		border-radius: 9px;
+		background: rgba(15, 23, 42, 0.62);
+		border: 1px solid rgba(56, 189, 248, 0.22);
+	}
+	.menu-audio-row {
+		display: grid;
+		grid-template-columns: 58px 1fr 34px;
+		align-items: center;
+		gap: 8px;
+		font-size: 11px;
+		color: #cbd5e1;
+	}
+	.menu-audio-lbl {
+		font-weight: 600;
+		color: #cbd5e1;
+	}
+	.menu-audio-row input[type="range"] {
+		width: 100%;
+		margin: 0;
+		accent-color: #38bdf8;
+	}
+	.menu-audio-pct {
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+		font-size: 10.5px;
+		color: #94a3b8;
+	}
+	.menu-audio-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding-top: 2px;
+	}
+	.menu-audio-track {
+		font-size: 10px;
+		font-weight: 600;
+		color: #7dd3fc;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.preset-strip {
 		display: flex;
@@ -4889,135 +5044,32 @@ const bodyControlStatusText = $derived(
 		color: #7dd3fc;
 	}
 
-	/* Unified Mobile Cockpit Dock (Simultaneous Compact Chat + Motion Controls) */
+	/* Unified Mobile Cockpit Dock: [Control Pad (left)] + [Chat Box (filling right)] */
 	.mobile-cockpit-dock {
 		position: fixed;
 		left: max(8px, env(safe-area-inset-left));
 		right: max(8px, env(safe-area-inset-right));
-		bottom: calc(54px + env(safe-area-inset-bottom));
+		bottom: calc(48px + env(safe-area-inset-bottom));
 		z-index: 18;
 		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		pointer-events: none;
-	}
-	.mobile-comms-bar {
-		pointer-events: auto;
-		display: flex;
-		flex-direction: column;
-		border-radius: 12px;
-		background: rgba(8, 13, 24, 0.82);
-		border: 1px solid rgba(148, 163, 184, 0.22);
-		backdrop-filter: blur(10px);
-		box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
-		overflow: hidden;
-		user-select: text;
-	}
-	.mobile-comms-feed-wrap {
-		display: flex;
-		align-items: flex-start;
-		gap: 4px;
-		padding: 5px 6px 4px 10px;
-		border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-		background: rgba(15, 23, 42, 0.48);
-	}
-	.comms-messages.mobile-comms-messages {
-		flex: 1 1 auto;
-		min-height: 0;
-		max-height: 34px;
-		padding: 0;
-		gap: 2px;
-		font-size: 11.5px;
-		line-height: 1.32;
-		overflow: hidden;
-		display: -webkit-box;
-		-webkit-line-clamp: 2;
-		-webkit-box-orient: vertical;
-	}
-	.comms-messages.mobile-comms-messages.expanded {
-		display: flex;
-		flex-direction: column;
-		-webkit-line-clamp: unset;
-		max-height: 122px;
-		overflow-y: auto;
-	}
-	.mobile-comms-feed-tools {
-		flex: 0 0 auto;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-	.mobile-expand-btn {
-		width: auto;
-		min-width: 24px;
-		padding: 0 5px;
-		font-size: 10px;
-		font-weight: 700;
-	}
-	.mobile-comms-form {
-		display: flex;
-		align-items: center;
-		gap: 5px;
-		padding: 4px 6px 4px 8px;
-	}
-	.comms-mic-btn.mobile {
-		width: 30px;
-		height: 30px;
-		border-radius: 8px;
-	}
-	.comms-input.mobile {
-		height: 30px;
-		padding: 0 8px;
-		border-radius: 8px;
-		font-size: 16px;
-	}
-	.comms-input.mobile::placeholder {
-		font-size: 12.5px;
-		color: #94a3b8;
-	}
-	.comms-send-btn.mobile {
-		height: 30px;
-		min-width: 32px;
-		padding: 0 8px;
-		border-radius: 8px;
-	}
-	.mobile-hide-btn {
-		width: 26px;
-		height: 26px;
-		flex-shrink: 0;
-	}
-	.mobile-reopen-comms-pill {
-		pointer-events: auto;
-		position: relative;
-		align-self: center;
-		height: 30px;
-		padding: 0 10px;
-		border-radius: 999px;
-		border: 1px solid rgba(56, 189, 248, 0.35);
-		background: rgba(9, 14, 26, 0.78);
-		backdrop-filter: blur(8px);
-		color: #cbd5e1;
-		font-size: 11px;
-		font-weight: 700;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		cursor: pointer;
-	}
-
-	.mobile-drive-pad {
-		display: flex;
+		flex-direction: row;
 		align-items: flex-end;
 		justify-content: space-between;
 		gap: 8px;
 		pointer-events: none;
 	}
+	.mobile-drive-pad {
+		flex: 0 0 auto;
+		display: flex;
+		align-items: flex-end;
+		pointer-events: none;
+	}
 	.mobile-joystick {
 		pointer-events: auto;
 		flex: 0 0 auto;
-		width: 88px;
-		height: 88px;
-		background: radial-gradient(circle, rgba(15, 23, 42, 0.56), rgba(7, 11, 20, 0.76));
+		width: 92px;
+		height: 92px;
+		background: radial-gradient(circle, rgba(15, 23, 42, 0.56), rgba(7, 11, 20, 0.78));
 		border: 1.5px solid rgba(56, 189, 248, 0.44);
 		box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
 		backdrop-filter: blur(6px);
@@ -5028,62 +5080,123 @@ const bodyControlStatusText = $derived(
 		margin-left: -13px;
 		margin-top: -13px;
 	}
-	.mobile-quick-actions {
+	.mobile-comms-bar {
 		pointer-events: auto;
-		display: grid;
-		grid-template-columns: repeat(3, minmax(56px, 1fr));
-		gap: 5px;
-		padding: 6px;
+		flex: 1 1 auto;
+		min-width: 0;
+		min-height: 92px;
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
 		border-radius: 13px;
-		background: rgba(9, 14, 26, 0.68);
+		background: rgba(8, 13, 24, 0.8);
 		border: 1px solid rgba(148, 163, 184, 0.22);
-		backdrop-filter: blur(8px);
+		backdrop-filter: blur(10px);
 		box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+		overflow: hidden;
+		user-select: text;
 	}
-	.m-act-btn {
-		min-height: 34px;
-		padding: 4px 6px;
-		border-radius: 8px;
-		border: 1px solid rgba(148, 163, 184, 0.25);
-		background: rgba(30, 41, 59, 0.82);
-		color: #e2e8f0;
-		font-size: 10.5px;
+	.mobile-comms-feed-wrap {
+		flex: 1 1 auto;
+		display: flex;
+		align-items: flex-start;
+		gap: 4px;
+		padding: 6px 6px 4px 9px;
+		border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+		background: rgba(15, 23, 42, 0.44);
+	}
+	.comms-messages.mobile-comms-messages {
+		flex: 1 1 auto;
+		min-height: 42px;
+		max-height: 46px;
+		padding: 0;
+		gap: 3px;
+		font-size: 11.5px;
+		line-height: 1.3;
+		overflow-y: auto;
+		scrollbar-width: thin;
+	}
+	.comms-messages.mobile-comms-messages.expanded {
+		max-height: 128px;
+	}
+	.mobile-comms-empty {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 40px;
+		color: #94a3b8;
+		font-size: 11px;
+		line-height: 1.3;
+	}
+	.mobile-comms-feed-tools {
+		flex: 0 0 auto;
+		display: flex;
+		align-items: center;
+		gap: 3px;
+	}
+	.mobile-expand-btn {
+		width: 22px;
+		height: 22px;
+		padding: 0;
+		font-size: 10px;
 		font-weight: 700;
-		cursor: pointer;
+	}
+	.mobile-comms-form {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		padding: 4px 5px;
+	}
+	.comms-mic-btn.mobile {
+		width: 28px;
+		height: 28px;
+		border-radius: 7px;
+	}
+	.comms-input.mobile {
+		height: 28px;
+		padding: 0 8px;
+		border-radius: 7px;
+		font-size: 16px;
+	}
+	.comms-input.mobile::placeholder {
+		font-size: 12px;
+		color: #94a3b8;
+	}
+	.comms-send-btn.mobile {
+		height: 28px;
+		min-width: 30px;
+		padding: 0 7px;
+		border-radius: 7px;
+	}
+	.mobile-hide-btn {
+		width: 22px;
+		height: 22px;
+		flex-shrink: 0;
+	}
+	.mobile-reopen-comms-pill {
+		pointer-events: auto;
+		position: relative;
+		height: 32px;
+		padding: 0 11px;
+		border-radius: 999px;
+		border: 1px solid rgba(56, 189, 248, 0.35);
+		background: rgba(9, 14, 26, 0.8);
+		backdrop-filter: blur(8px);
+		color: #cbd5e1;
+		font-size: 11px;
+		font-weight: 700;
 		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		white-space: nowrap;
-		-webkit-tap-highlight-color: transparent;
-	}
-	.m-act-btn.mode.active {
-		background: rgba(14, 165, 233, 0.34);
-		border-color: #38bdf8;
-		color: #e0f2fe;
-	}
-	.m-act-btn.primary {
-		background: rgba(14, 165, 233, 0.32);
-		border-color: rgba(56, 189, 248, 0.58);
-		color: #e0f2fe;
-	}
-	.m-act-btn.stop {
-		background: rgba(217, 119, 6, 0.3);
-		border-color: rgba(251, 191, 36, 0.5);
-		color: #fef3c7;
-	}
-	.m-act-btn.danger {
-		background: rgba(185, 28, 28, 0.38);
-		border-color: rgba(248, 113, 113, 0.58);
-		color: #fecaca;
+		gap: 5px;
+		cursor: pointer;
 	}
 
 	.mobile-sheet {
 		position: fixed;
 		left: max(8px, env(safe-area-inset-left));
 		right: max(8px, env(safe-area-inset-right));
-		bottom: calc(54px + env(safe-area-inset-bottom));
-		max-height: 44dvh;
+		bottom: calc(48px + env(safe-area-inset-bottom));
+		max-height: 46dvh;
 		z-index: 18;
 		display: flex;
 		flex-direction: column;
@@ -5218,42 +5331,82 @@ const bodyControlStatusText = $derived(
 		padding-top: 2px;
 	}
 
-	.mobile-nav {
+	/* Single Bottom Icon-Only Emote & Action Bar */
+	.mobile-emote-bar {
 		position: fixed;
 		left: 0;
 		right: 0;
 		bottom: 0;
 		z-index: 20;
-		display: grid;
-		grid-template-columns: repeat(5, 1fr);
-		gap: 4px;
-		padding: 4px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom))
-			max(8px, env(safe-area-inset-left));
-		background: rgba(9, 14, 26, 0.9);
-		border-top: 1px solid rgba(148, 163, 184, 0.18);
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px max(8px, env(safe-area-inset-right))
+			max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+		background: rgba(9, 14, 26, 0.88);
+		border-top: 1px solid rgba(148, 163, 184, 0.2);
 		backdrop-filter: blur(14px);
 	}
-	.mobile-nav-btn {
-		min-height: 38px;
-		padding: 3px 2px;
-		border-radius: 9px;
-		border: 1px solid transparent;
-		background: transparent;
-		color: #94a3b8;
-		font-size: 9.5px;
-		font-weight: 700;
+	.mobile-emote-pinned {
+		flex: 0 0 auto;
 		display: flex;
-		flex-direction: column;
+		align-items: center;
+		gap: 4px;
+	}
+	.mobile-emote-sep {
+		flex: 0 0 1px;
+		height: 18px;
+		background: rgba(148, 163, 184, 0.22);
+	}
+	.mobile-emote-scroll {
+		flex: 1 1 auto;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+		scrollbar-width: none;
+	}
+	.mobile-emote-scroll::-webkit-scrollbar {
+		display: none;
+	}
+	.m-emote-btn {
+		flex: 0 0 auto;
+		width: 31px;
+		height: 31px;
+		padding: 0;
+		border-radius: 8px;
+		border: 1px solid rgba(148, 163, 184, 0.22);
+		background: rgba(30, 41, 59, 0.75);
+		color: #cbd5e1;
+		cursor: pointer;
+		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 2px;
-		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
+		transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 	}
-	.mobile-nav-btn.active {
-		background: rgba(14, 165, 233, 0.24);
-		border-color: rgba(56, 189, 248, 0.45);
+	.m-emote-btn.active,
+	.m-emote-btn.mode.active {
+		background: rgba(14, 165, 233, 0.34);
+		border-color: #38bdf8;
 		color: #e0f2fe;
+	}
+	.m-emote-btn.primary {
+		background: rgba(14, 165, 233, 0.26);
+		border-color: rgba(56, 189, 248, 0.52);
+		color: #e0f2fe;
+	}
+	.m-emote-btn.stop {
+		background: rgba(217, 119, 6, 0.28);
+		border-color: rgba(251, 191, 36, 0.48);
+		color: #fef3c7;
+	}
+	.m-emote-btn.danger {
+		background: rgba(185, 28, 28, 0.34);
+		border-color: rgba(248, 113, 113, 0.54);
+		color: #fecaca;
 	}
 
 	@media (max-width: 900px) {
@@ -5277,46 +5430,36 @@ const bodyControlStatusText = $derived(
 			height: 28px;
 			font-size: 11px;
 		}
-		.mobile-nav {
-			padding: 3px max(8px, env(safe-area-inset-right))
+		.mobile-emote-bar {
+			padding: 4px max(8px, env(safe-area-inset-right))
 				max(4px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
 		}
-		.mobile-nav-btn {
-			min-height: 32px;
-			flex-direction: row;
-			gap: 5px;
+		.mobile-emote-scroll {
+			justify-content: center;
+		}
+		.m-emote-btn {
+			width: 29px;
+			height: 29px;
 		}
 		.mobile-cockpit-dock {
-			bottom: calc(44px + env(safe-area-inset-bottom));
-			flex-direction: row;
-			align-items: flex-end;
-			justify-content: space-between;
-			gap: 8px;
-		}
-		.mobile-drive-pad {
-			display: contents;
+			bottom: calc(43px + env(safe-area-inset-bottom));
 		}
 		.mobile-joystick {
-			order: 1;
 			width: 82px;
 			height: 82px;
 		}
-		.mobile-comms-bar,
-		.mobile-reopen-comms-pill {
-			order: 2;
-		}
 		.mobile-comms-bar {
-			flex: 1 1 180px;
-			min-width: 0;
+			min-height: 82px;
+		}
+		.comms-messages.mobile-comms-messages {
+			min-height: 34px;
+			max-height: 38px;
 		}
 		.comms-messages.mobile-comms-messages.expanded {
-			max-height: 76px;
-		}
-		.mobile-quick-actions {
-			order: 3;
+			max-height: 82px;
 		}
 		.mobile-sheet {
-			bottom: calc(44px + env(safe-area-inset-bottom));
+			bottom: calc(43px + env(safe-area-inset-bottom));
 			max-height: 58dvh;
 		}
 	}
