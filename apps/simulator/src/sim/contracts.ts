@@ -889,6 +889,145 @@ export function computeOrbitCameraPose(
 	};
 }
 
+export type FollowCameraSpec = {
+	readonly defaultDistance: number;
+	readonly portraitDistance: number;
+	readonly minDistance: number;
+	readonly maxDistance: number;
+	readonly heightOffset: number;
+	readonly lookHeight: number;
+	readonly lookAhead: number;
+	readonly nominalRootHeight: number;
+	readonly minCamY: number;
+	readonly orbitFocusDistance: number;
+};
+
+export const FOLLOW_CAMERA_SPECS: Readonly<
+	Record<RobotModelId, FollowCameraSpec>
+> = {
+	v1: {
+		defaultDistance: 0.45,
+		portraitDistance: 0.56,
+		minDistance: 0.2,
+		maxDistance: 2.8,
+		heightOffset: 0.115,
+		lookHeight: 0.024,
+		lookAhead: 0.09,
+		nominalRootHeight: 0.058,
+		minCamY: 0.045,
+		orbitFocusDistance: 0.55,
+	},
+	v2: {
+		defaultDistance: 0.52,
+		portraitDistance: 0.6,
+		minDistance: 0.24,
+		maxDistance: 3.4,
+		heightOffset: 0.135,
+		lookHeight: 0.036,
+		lookAhead: 0.12,
+		nominalRootHeight: 0.066,
+		minCamY: 0.05,
+		orbitFocusDistance: 0.72,
+	},
+	v3: {
+		defaultDistance: 0.82,
+		portraitDistance: 0.88,
+		minDistance: 0.36,
+		maxDistance: 4.8,
+		heightOffset: 0.21,
+		lookHeight: 0.06,
+		lookAhead: 0.18,
+		nominalRootHeight: 0.182,
+		minCamY: 0.08,
+		orbitFocusDistance: 1.15,
+	},
+};
+
+export function defaultFollowDistanceForModel(
+	modelId: RobotModelId,
+	aspect = 1.6,
+): number {
+	const spec = FOLLOW_CAMERA_SPECS[modelId];
+	return aspect < 0.85 ? spec.portraitDistance : spec.defaultDistance;
+}
+
+/**
+ * Compute centered, robot-tailored Follow chase camera pose in Three.js world
+ * coordinates (+Y up, +Z forward). Uses zero lateral offset so the robot is
+ * horizontally centered, scales height and look-ahead to the active robot
+ * (`v1`, `v2`, `v3`), and biases portrait framing slightly upward above the
+ * compact mobile bottom dock.
+ */
+export function computeFollowCameraPose(params: {
+	readonly modelId: RobotModelId;
+	readonly robotPos: readonly [number, number, number];
+	readonly forwardDir: readonly [number, number, number];
+	readonly distanceM?: number;
+	readonly yawOffsetRad?: number;
+	readonly pitchOffsetRad?: number;
+	readonly aspect?: number;
+}): OrbitCameraPose {
+	const spec = FOLLOW_CAMERA_SPECS[params.modelId];
+	const aspect = params.aspect ?? 1.6;
+	const baseDist =
+		params.distanceM ?? defaultFollowDistanceForModel(params.modelId, aspect);
+	const clampedDist = Math.max(
+		spec.minDistance,
+		Math.min(spec.maxDistance, baseDist),
+	);
+	const yawOffset = params.yawOffsetRad ?? 0;
+	const pitchOffset = Math.max(
+		-0.25,
+		Math.min(0.72, params.pitchOffsetRad ?? 0),
+	);
+
+	let fx = params.forwardDir[0];
+	let fz = params.forwardDir[2];
+	const len = Math.hypot(fx, fz);
+	if (len < 1e-4) {
+		fx = 0;
+		fz = 1;
+	} else {
+		fx /= len;
+		fz /= len;
+	}
+
+	if (Math.abs(yawOffset) > 1e-4) {
+		const cosY = Math.cos(yawOffset);
+		const sinY = Math.sin(yawOffset);
+		const rx = fx * cosY + fz * sinY;
+		const rz = -fx * sinY + fz * cosY;
+		fx = rx;
+		fz = rz;
+	}
+
+	const horizDist = clampedDist * Math.cos(pitchOffset * 0.55);
+	const distScale = clampedDist / spec.defaultDistance;
+	const heightOff =
+		spec.heightOffset * distScale +
+		Math.sin(pitchOffset) * (0.62 * clampedDist);
+
+	const camX = params.robotPos[0] - fx * horizDist;
+	const camY = Math.max(spec.minCamY, params.robotPos[1] + heightOff);
+	const camZ = params.robotPos[2] - fz * horizDist;
+
+	// Portrait viewports shift lookTarget slightly downward so the robot sits in
+	// the open upper-middle viewport clear of the bottom mobile controls dock.
+	const portraitBiasY = aspect < 0.85 ? -0.068 * clampedDist : 0;
+	const lookAhead = spec.lookAhead * Math.min(1.35, Math.max(0.75, distScale));
+	const lookX = params.robotPos[0] + fx * lookAhead;
+	const lookY = Math.max(
+		-0.02,
+		params.robotPos[1] + spec.lookHeight + portraitBiasY,
+	);
+	const lookZ = params.robotPos[2] + fz * lookAhead;
+
+	return {
+		position: [camX, camY, camZ],
+		lookTarget: [lookX, lookY, lookZ],
+	};
+}
+
 export function cameraResolutionDimensions(resName: string): {
 	readonly width: number;
 	readonly height: number;

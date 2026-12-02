@@ -8,6 +8,7 @@ import {
 	normalizeRoomName,
 } from "../src/multiplayer/index";
 import {
+	FOLLOW_CAMERA_SPECS,
 	ORBIT_GROUND_CLEARANCE_M,
 	ORBIT_PITCH_MAX_RAD,
 	ORBIT_PITCH_MIN_RAD,
@@ -17,9 +18,11 @@ import {
 	type RobotTelemetryState,
 	V2_FACE_EXPRESSIONS,
 	cameraResolutionDimensions,
+	computeFollowCameraPose,
 	computeOrbitCameraPose,
 	decodeBodyControlPairingCode,
 	decodeProtocolBinaryFrame,
+	defaultFollowDistanceForModel,
 	encodeBodyControlPairingCode,
 	encodeProtocolBinaryFrame,
 	isNonRetryableBodyControlCloseCode,
@@ -1631,8 +1634,58 @@ function testGamepadPs4AndStandardMapping(): void {
 	assert.equal(computeGamepadWalkSpeed(100, 0, 1.0, true), 100);
 }
 
+function testFollowCameraCenteringAndRobotTailoring(): void {
+	const v1Pose = computeFollowCameraPose({
+		modelId: "v1",
+		robotPos: [0, FOLLOW_CAMERA_SPECS.v1.nominalRootHeight, 0],
+		forwardDir: [0, 0, 1],
+		aspect: 1.6,
+	});
+	const v2Pose = computeFollowCameraPose({
+		modelId: "v2",
+		robotPos: [0, FOLLOW_CAMERA_SPECS.v2.nominalRootHeight, 0],
+		forwardDir: [0, 0, 1],
+		aspect: 1.6,
+	});
+	const v3Pose = computeFollowCameraPose({
+		modelId: "v3",
+		robotPos: [0, FOLLOW_CAMERA_SPECS.v3.nominalRootHeight, 0],
+		forwardDir: [0, 0, 1],
+		aspect: 1.6,
+	});
+
+	// Zero lateral offset: camera & lookTarget must lie strictly on the robot's forward axis (X = 0)
+	assert.ok(Math.abs(v1Pose.position[0]) < 1e-9);
+	assert.ok(Math.abs(v1Pose.lookTarget[0]) < 1e-9);
+	assert.ok(Math.abs(v2Pose.position[0]) < 1e-9);
+	assert.ok(Math.abs(v2Pose.lookTarget[0]) < 1e-9);
+	assert.ok(Math.abs(v3Pose.position[0]) < 1e-9);
+	assert.ok(Math.abs(v3Pose.lookTarget[0]) < 1e-9);
+
+	// Tailored per-robot scale: v1 < v2 < v3 in chase height and distance
+	assert.ok(v1Pose.position[1] < v2Pose.position[1]);
+	assert.ok(v2Pose.position[1] < v3Pose.position[1]);
+	assert.ok(Math.abs(v1Pose.position[2]) < Math.abs(v2Pose.position[2]));
+	assert.ok(Math.abs(v2Pose.position[2]) < Math.abs(v3Pose.position[2]));
+
+	// Portrait aspect pulls back slightly and shifts lookTarget down so robot sits above mobile dock
+	assert.ok(
+		defaultFollowDistanceForModel("v2", 0.46) >
+			defaultFollowDistanceForModel("v2", 1.6),
+	);
+	const v2Portrait = computeFollowCameraPose({
+		modelId: "v2",
+		robotPos: [0, FOLLOW_CAMERA_SPECS.v2.nominalRootHeight, 0],
+		forwardDir: [0, 0, 1],
+		aspect: 0.46,
+	});
+	assert.equal(v2Portrait.position[0], 0);
+	assert.ok(v2Portrait.lookTarget[1] < v2Pose.lookTarget[1]);
+}
+
 testCoordinateTransforms();
 testOrbitCameraLookUpAndContinuity();
+testFollowCameraCenteringAndRobotTailoring();
 testProtocolBinaryCodecs();
 testCameraResolutions();
 testDetachedLevelsAndAssets();

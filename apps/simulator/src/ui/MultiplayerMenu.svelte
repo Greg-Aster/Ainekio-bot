@@ -797,11 +797,15 @@ function roomBadgeLabel(): string {
 	}
 	.mp-popover.mobile {
 		position: fixed;
-		top: 52px;
-		left: 8px;
-		right: 8px;
+		top: max(50px, calc(env(safe-area-inset-top) + 46px));
+		left: max(8px, env(safe-area-inset-left));
+		right: max(8px, env(safe-area-inset-right));
 		width: auto;
-		max-height: calc(100dvh - 120px);
+		max-height: calc(100dvh - 114px - env(safe-area-inset-bottom));
+	}
+	.mp-popover.mobile .mp-input,
+	.mp-popover.mobile .mp-select {
+		font-size: 16px;
 	}
 	.mp-head {
 		display: flex;

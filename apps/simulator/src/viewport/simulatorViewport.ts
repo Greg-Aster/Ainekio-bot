@@ -10,6 +10,7 @@ import * as THREE from "three";
 import type { MultiplayerRemotePlayer } from "../multiplayer/index.js";
 import {
 	type DynamicPropPose,
+	FOLLOW_CAMERA_SPECS,
 	type LevelDefinition,
 	type LevelInteractiveState,
 	ORBIT_PITCH_MAX_RAD,
@@ -17,7 +18,9 @@ import {
 	type RobotModelId,
 	type SimulatorCameraMode,
 	type SimulatorLevelId,
+	computeFollowCameraPose,
 	computeOrbitCameraPose,
+	defaultFollowDistanceForModel,
 } from "../sim/contracts";
 import { LevelSceneBuilder } from "./levelSceneBuilder";
 import { RemotePeerManager } from "./remotePeerManager";
@@ -44,7 +47,9 @@ export class SimulatorViewport {
 	#orbitDistance = 0.92;
 	#followYawOffset = 0;
 	#followPitchOffset = 0;
-	#followDistance = 0.72;
+	#followDistance = FOLLOW_CAMERA_SPECS.v2.defaultDistance;
+	#followNeedsSnap = true;
+	#followUserZoomed = false;
 
 	#dragging = false;
 	#panMode = false;
@@ -93,9 +98,13 @@ export class SimulatorViewport {
 		this.#remotePeers = new RemotePeerManager(this.#scene);
 
 		this.#bindInput();
+		this.#followDistance = defaultFollowDistanceForModel(
+			this.#activeModelId,
+			aspect,
+		);
 		this.#resizeObserver = new ResizeObserver(() => this.#handleResize());
 		this.#resizeObserver.observe(container);
-		this.#syncOrbitCamera();
+		this.#syncPreloadFollowCamera();
 		this.#startRenderLoop();
 	}
 
@@ -104,20 +113,39 @@ export class SimulatorViewport {
 		modelId: RobotModelId = "v2",
 	): Promise<void> {
 		this.#activeModelId = modelId;
-		this.#followDistance = modelId === "v3" ? 0.96 : 0.72;
+		this.#followUserZoomed = false;
+		this.#followYawOffset = 0;
+		this.#followPitchOffset = 0;
+		this.#followDistance = defaultFollowDistanceForModel(
+			modelId,
+			this.#camera.aspect,
+		);
+		this.#followNeedsSnap = true;
+		if (this.#cameraMode === "follow" && !this.#robotRig.loaded) {
+			this.#syncPreloadFollowCamera();
+		}
 		await this.#robotRig.load(modelUrl, modelId);
+		this.#followNeedsSnap = true;
+		const spec = FOLLOW_CAMERA_SPECS[modelId];
 		if (modelId === "v3" && this.#orbitDistance < 0.95) {
-			this.#orbitDistance = 1.15;
+			this.#orbitDistance = spec.orbitFocusDistance;
 			this.#orbitTarget.y = Math.max(this.#orbitTarget.y, 0.18);
-			this.#syncOrbitCamera();
+			if (this.#cameraMode === "orbit") {
+				this.#syncOrbitCamera();
+			}
 		}
 	}
 
 	async loadLevel(level: LevelDefinition): Promise<void> {
 		await this.#levelBuilder.loadLevel(level);
+		this.#followUserZoomed = false;
 		this.#followYawOffset = 0;
 		this.#followPitchOffset = 0;
-		this.#followDistance = this.#activeModelId === "v3" ? 0.96 : 0.72;
+		this.#followDistance = defaultFollowDistanceForModel(
+			this.#activeModelId,
+			this.#camera.aspect,
+		);
+		this.#followNeedsSnap = true;
 		this.#setOrbitFromVectors(
 			new THREE.Vector3(
 				level.defaultCameraPos[0],
@@ -145,6 +173,7 @@ export class SimulatorViewport {
 		} else if (mode === "follow") {
 			this.#camera.fov = 50;
 			this.#camera.updateProjectionMatrix();
+			this.#followNeedsSnap = true;
 		} else {
 			this.#camera.fov = 52;
 			this.#camera.updateProjectionMatrix();
@@ -152,12 +181,22 @@ export class SimulatorViewport {
 	}
 
 	focusRobot(): void {
+		this.#followUserZoomed = false;
 		this.#followYawOffset = 0;
 		this.#followPitchOffset = 0;
-		this.#followDistance = this.#activeModelId === "v3" ? 0.96 : 0.72;
+		this.#followDistance = defaultFollowDistanceForModel(
+			this.#activeModelId,
+			this.#camera.aspect,
+		);
+		this.#followNeedsSnap = true;
+		const spec = FOLLOW_CAMERA_SPECS[this.#activeModelId];
 		const pos = this.#robotRig.getWorldPosition();
-		this.#orbitTarget.set(pos.x, Math.max(0.12, pos.y + 0.06), pos.z);
-		this.#orbitDistance = 0.85;
+		this.#orbitTarget.set(
+			pos.x,
+			Math.max(spec.minCamY, pos.y + spec.lookHeight),
+			pos.z,
+		);
+		this.#orbitDistance = spec.orbitFocusDistance;
 		if (this.#cameraMode === "orbit") {
 			this.#syncOrbitCamera();
 		}
@@ -232,9 +271,31 @@ export class SimulatorViewport {
 		if (this.#cameraMode === "orbit") {
 			this.#syncOrbitCamera();
 		} else if (this.#cameraMode === "follow" && !this.#robotRig.loaded) {
-			this.#camera.position.set(0.16, 0.4, -0.72);
-			this.#camera.lookAt(0, 0.14, 0.14);
+			this.#syncPreloadFollowCamera();
 		}
+	}
+
+	#syncPreloadFollowCamera(): void {
+		const spec = FOLLOW_CAMERA_SPECS[this.#activeModelId];
+		const pose = computeFollowCameraPose({
+			modelId: this.#activeModelId,
+			robotPos: [0, spec.nominalRootHeight, 0],
+			forwardDir: [0, 0, 1],
+			distanceM: this.#followDistance,
+			yawOffsetRad: this.#followYawOffset,
+			pitchOffsetRad: this.#followPitchOffset,
+			aspect: this.#camera.aspect,
+		});
+		this.#camera.position.set(
+			pose.position[0],
+			pose.position[1],
+			pose.position[2],
+		);
+		this.#camera.lookAt(
+			pose.lookTarget[0],
+			pose.lookTarget[1],
+			pose.lookTarget[2],
+		);
 	}
 
 	#syncOrbitCamera(): void {
@@ -267,38 +328,32 @@ export class SimulatorViewport {
 		if (this.#cameraMode === "follow" && this.#robotRig.loaded) {
 			const robotPos = this.#robotRig.getWorldPosition();
 			const forward = this.#robotRig.getForwardWorldDirection();
-			// Flatten forward vector onto XZ plane for comfortable behind-shoulder chase
-			const flatFwd = new THREE.Vector3(forward.x, 0, forward.z);
-			if (flatFwd.lengthSq() < 1e-4) {
-				flatFwd.set(0, 0, 1);
-			} else {
-				flatFwd.normalize();
-			}
-			if (Math.abs(this.#followYawOffset) > 1e-4) {
-				const cosY = Math.cos(this.#followYawOffset);
-				const sinY = Math.sin(this.#followYawOffset);
-				const rx = flatFwd.x * cosY + flatFwd.z * sinY;
-				const rz = -flatFwd.x * sinY + flatFwd.z * cosY;
-				flatFwd.set(rx, 0, rz);
-			}
-			const dist =
-				this.#followDistance * Math.cos(this.#followPitchOffset * 0.55);
-			const heightOff =
-				0.34 * (this.#followDistance / 0.72) +
-				Math.sin(this.#followPitchOffset) * (0.65 * this.#followDistance);
+			const pose = computeFollowCameraPose({
+				modelId: this.#activeModelId,
+				robotPos: [robotPos.x, robotPos.y, robotPos.z],
+				forwardDir: [forward.x, forward.y, forward.z],
+				distanceM: this.#followDistance,
+				yawOffsetRad: this.#followYawOffset,
+				pitchOffsetRad: this.#followPitchOffset,
+				aspect: this.#camera.aspect,
+			});
 			const desiredPos = new THREE.Vector3(
-				robotPos.x - flatFwd.x * dist + flatFwd.z * 0.16,
-				Math.max(0.16, robotPos.y + heightOff),
-				robotPos.z - flatFwd.z * dist - flatFwd.x * 0.16,
+				pose.position[0],
+				pose.position[1],
+				pose.position[2],
 			);
-			const alpha = 1 - Math.exp(-dt * 6.5);
-			this.#camera.position.lerp(desiredPos, alpha);
-			const lookTarget = new THREE.Vector3(
-				robotPos.x + flatFwd.x * 0.14,
-				robotPos.y + 0.08,
-				robotPos.z + flatFwd.z * 0.14,
+			if (this.#followNeedsSnap) {
+				this.#camera.position.copy(desiredPos);
+				this.#followNeedsSnap = false;
+			} else {
+				const alpha = 1 - Math.exp(-dt * 7.5);
+				this.#camera.position.lerp(desiredPos, alpha);
+			}
+			this.#camera.lookAt(
+				pose.lookTarget[0],
+				pose.lookTarget[1],
+				pose.lookTarget[2],
 			);
-			this.#camera.lookAt(lookTarget);
 			return;
 		}
 
@@ -372,6 +427,12 @@ export class SimulatorViewport {
 		const height = Math.max(200, this.#container.clientHeight);
 		const aspect = width / height;
 		this.#camera.aspect = aspect;
+		if (!this.#followUserZoomed) {
+			this.#followDistance = defaultFollowDistanceForModel(
+				this.#activeModelId,
+				aspect,
+			);
+		}
 		if (this.#cameraMode === "orbit") {
 			this.#camera.fov = aspect < 0.78 ? 56 : 48;
 		}
@@ -456,9 +517,11 @@ export class SimulatorViewport {
 				if (this.#pinchLastDist > 0) {
 					const ratio = this.#pinchLastDist / dist;
 					if (this.#cameraMode === "follow") {
+						const spec = FOLLOW_CAMERA_SPECS[this.#activeModelId];
+						this.#followUserZoomed = true;
 						this.#followDistance = Math.max(
-							0.32,
-							Math.min(4.5, this.#followDistance * ratio),
+							spec.minDistance,
+							Math.min(spec.maxDistance, this.#followDistance * ratio),
 						);
 					} else {
 						this.#orbitDistance = Math.max(
@@ -535,9 +598,11 @@ export class SimulatorViewport {
 		event.preventDefault();
 		const factor = event.deltaY > 0 ? 1.1 : 0.91;
 		if (this.#cameraMode === "follow") {
+			const spec = FOLLOW_CAMERA_SPECS[this.#activeModelId];
+			this.#followUserZoomed = true;
 			this.#followDistance = Math.max(
-				0.32,
-				Math.min(4.5, this.#followDistance * factor),
+				spec.minDistance,
+				Math.min(spec.maxDistance, this.#followDistance * factor),
 			);
 			return;
 		}
