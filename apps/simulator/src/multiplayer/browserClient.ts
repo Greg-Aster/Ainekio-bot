@@ -1,4 +1,5 @@
 import {
+	type MultiplayerHostConfigInput,
 	type MultiplayerSession,
 	type MultiplayerSnapshot,
 	createMultiplayerSession,
@@ -11,8 +12,11 @@ const DEFAULT_ROOM_DIRECTORY_URL =
 const DISPLAY_NAME_STORAGE_KEY = "ainekio.sim.mp.displayName.v1";
 
 export type BrowserMultiplayerClient = MultiplayerSession & {
-	hostRoom(roomName: string): Promise<void>;
-	joinRoom(roomName: string): Promise<void>;
+	hostRoom(
+		roomName: string,
+		hostConfig?: MultiplayerHostConfigInput,
+	): Promise<void>;
+	joinRoom(roomName: string, joinRoomKey?: string): Promise<void>;
 };
 
 export function createBrowserMultiplayerClient(
@@ -38,7 +42,7 @@ export function createBrowserMultiplayerClient(
 			saveDisplayName(clean);
 			session.setDisplayName(clean);
 		},
-		async hostRoom(roomName) {
+		async hostRoom(roomName, hostConfig) {
 			const normalizedRoomName = normalizeRoomName(roomName);
 
 			if (!canStartConnection(session.snapshot(), normalizedRoomName)) {
@@ -58,7 +62,8 @@ export function createBrowserMultiplayerClient(
 							"@ainekio/engine/adapters/browser/networking/room-directory"
 						),
 					]);
-				const transport = await createPeerHostTransport();
+				const maxConnections = Math.max(16, (hostConfig?.maxPeers ?? 8) + 8);
+				const transport = await createPeerHostTransport({ maxConnections });
 				const directory = createHttpRoomDirectory({
 					baseUrl: roomDirectoryUrl,
 				});
@@ -73,6 +78,7 @@ export function createBrowserMultiplayerClient(
 				session.attachTransport({
 					transport,
 					roomName: normalizedRoomName,
+					...(hostConfig ? { hostConfig } : {}),
 				});
 			} catch (error) {
 				session.setError(
@@ -80,7 +86,7 @@ export function createBrowserMultiplayerClient(
 				);
 			}
 		},
-		async joinRoom(roomName) {
+		async joinRoom(roomName, joinRoomKey) {
 			const normalizedRoomName = normalizeRoomName(roomName);
 
 			if (!canStartConnection(session.snapshot(), normalizedRoomName)) {
@@ -108,6 +114,7 @@ export function createBrowserMultiplayerClient(
 				session.attachTransport({
 					transport,
 					roomName: normalizedRoomName,
+					...(joinRoomKey !== undefined ? { joinRoomKey } : {}),
 				});
 			} catch (error) {
 				session.setError(

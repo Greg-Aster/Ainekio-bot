@@ -954,6 +954,7 @@ export type BodyControlLaunchBundle = {
 	readonly level?: SimulatorLevelId;
 	readonly mp?: SimulatorMultiplayerLaunchMode;
 	readonly room?: string;
+	readonly roomKey?: string;
 	readonly name?: string;
 };
 
@@ -1109,6 +1110,10 @@ function sanitizeBundleRecord(
 		typeof raw.room === "string" && raw.room.trim()
 			? raw.room.trim()
 			: undefined;
+	const roomKey =
+		typeof raw.roomKey === "string" && raw.roomKey.trim()
+			? raw.roomKey.trim().slice(0, 48)
+			: undefined;
 	const name =
 		typeof raw.name === "string" && raw.name.trim()
 			? raw.name.trim().slice(0, 24)
@@ -1122,6 +1127,7 @@ function sanitizeBundleRecord(
 		...(level ? { level } : {}),
 		...(mp ? { mp } : {}),
 		...(room ? { room } : {}),
+		...(roomKey ? { roomKey } : {}),
 		...(name ? { name } : {}),
 	};
 }
@@ -1211,6 +1217,7 @@ export function parseSimulatorLaunchParams(
 			"level",
 			"mp",
 			"room",
+			"roomKey",
 			"name",
 		]) {
 			const val = params.get(key);
@@ -1222,7 +1229,10 @@ export function parseSimulatorLaunchParams(
 
 	const clean = sanitizeBundleRecord(merged);
 	const shouldScrubHash = Boolean(
-		hParams.has("token") || hParams.has("pair") || hParams.has("bc"),
+		hParams.has("token") ||
+			hParams.has("pair") ||
+			hParams.has("bc") ||
+			hParams.has("roomKey"),
 	);
 	return {
 		...clean,

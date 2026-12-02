@@ -719,9 +719,22 @@ class MockMpHostTransport implements MultiplayerTransportPort {
 
 	send(): void {}
 
+	sendTo(peerId: string, message: MultiplayerWireMessage): void {
+		this.clients.get(peerId)?.receive(message);
+	}
+
 	broadcast(message: MultiplayerWireMessage): void {
 		for (const client of this.clients.values()) {
 			client.receive(message);
+		}
+	}
+
+	disconnectPeer(peerId: string): void {
+		const client = this.clients.get(peerId);
+		if (client) {
+			this.clients.delete(peerId);
+			client.notifyHostClosed();
+			this.notifyPeerList();
 		}
 	}
 
@@ -927,6 +940,52 @@ function testMultiplayerSessionAndGameCompat(): void {
 	hostSession.disconnect();
 	assert.equal(simClient.snapshot().status, "disconnected");
 	assert.equal(simClient.snapshot().remotePlayers.length, 0);
+
+	// 6. Invite-key protected room blocks uninvited bots & lets host kick/ban/lock
+	const secHost = createMultiplayerSession({ displayName: "Host-Sec" });
+	const secHostTp = new MockMpHostTransport("sec-host");
+	secHost.attachTransport({
+		transport: secHostTp,
+		roomName: "private-bay",
+		hostConfig: {
+			accessMode: "invite-key",
+			maxPeers: 4,
+			allowChat: true,
+		},
+	});
+	const genKey = secHost.snapshot().roomSettings?.roomKey;
+	assert.ok(genKey && genKey.length >= 10);
+
+	const uninvitedBot = createMultiplayerSession({ displayName: "CircleBot" });
+	const botTp = new MockMpClientTransport("bot-99", secHostTp);
+	secHostTp.connect(botTp);
+	uninvitedBot.attachTransport({
+		transport: botTp,
+		roomName: "private-bay",
+	});
+	uninvitedBot.publishLocalPose({ position: [2, 0, 2], tick: 1 });
+	assert.equal(
+		secHost.snapshot().remotePlayers.length,
+		0,
+		"Uninvited bot without invite key must never appear in host room",
+	);
+
+	const invitedGuest = createMultiplayerSession({ displayName: "Invited" });
+	const guestTp = new MockMpClientTransport("guest-42", secHostTp);
+	secHostTp.connect(guestTp);
+	invitedGuest.attachTransport({
+		transport: guestTp,
+		roomName: "private-bay",
+		joinRoomKey: genKey,
+	});
+	invitedGuest.publishLocalPose({ position: [1, 0.1, -1], tick: 1 });
+	assert.equal(secHost.snapshot().remotePlayers.length, 1);
+
+	secHost.kickPeer("guest-42");
+	assert.equal(secHost.snapshot().remotePlayers.length, 0);
+	assert.equal(invitedGuest.snapshot().status, "error");
+	assert.ok(invitedGuest.snapshot().error?.includes("Kicked"));
+	secHost.disconnect();
 }
 
 function testBodyControlLaunchAndPairingContracts(): void {
@@ -1002,6 +1061,14 @@ function testBodyControlLaunchAndPairingContracts(): void {
 	const roomOnly = parseSimulatorLaunchParams("?room=public-room", "");
 	assert.equal(roomOnly.shouldScrubHash, false);
 	assert.equal(roomOnly.room, "public-room");
+
+	const protectedInvite = parseSimulatorLaunchParams(
+		"?room=rover-bay-7k4m",
+		"#roomKey=secr3tk3y999",
+	);
+	assert.equal(protectedInvite.shouldScrubHash, true);
+	assert.equal(protectedInvite.room, "rover-bay-7k4m");
+	assert.equal(protectedInvite.roomKey, "secr3tk3y999");
 
 	assert.equal(isNonRetryableBodyControlCloseCode(4000), true);
 	assert.equal(isNonRetryableBodyControlCloseCode(4001), true);

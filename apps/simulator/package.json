@@ -5,7 +5,7 @@
 	"type": "module",
 	"packageManager": "pnpm@9.14.4",
 	"dependencies": {
-		"@ainekio/engine": "github:Greg-Aster/ainekio-engine#v0.3.0",
+		"@ainekio/engine": "github:Greg-Aster/ainekio-engine#v0.4.0",
 		"@astrojs/svelte": "7.2.5",
 		"astro": "5.18.0",
 		"mujoco-js": "0.0.7",

@@ -710,6 +710,8 @@ def main() -> None:
                 "1",
                 "-y",
                 str(blend_file),
+                "-S",
+                "v2 - Concept Shell",
                 "--python",
                 str(script_path),
                 "--",

@@ -572,6 +572,8 @@ def export_v3_glb(out_glb: Path, geo: dict[str, Any], blend_file: Path = BLEND_F
                 "1",
                 "-y",
                 str(blend_file),
+                "-S",
+                "v3",
                 "--python",
                 str(export_script),
                 "--",

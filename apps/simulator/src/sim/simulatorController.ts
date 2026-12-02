@@ -14,6 +14,7 @@
 import { BrowserRobotAudioAdapter } from "@ainekio/engine/adapters/browser";
 import {
 	type BrowserMultiplayerClient,
+	type MultiplayerHostConfigInput,
 	type MultiplayerSnapshot,
 	createBrowserMultiplayerClient,
 	normalizeRoomName,
@@ -452,10 +453,21 @@ export class AinekioSimulatorController {
 			(launchMp === "host" && this.#launchConfig?.token
 				? `Ainekio ${initialRobotDesc.shortName}`
 				: undefined);
+		const launchRoomKey = this.#launchConfig?.roomKey;
 		if (launchMp === "host" && launchRoom.length >= 3) {
-			void this.hostMultiplayerRoom(launchRoom, launchDisplayName);
+			void this.hostMultiplayerRoom(
+				launchRoom,
+				launchDisplayName,
+				launchRoomKey
+					? { accessMode: "passcode", roomKey: launchRoomKey }
+					: { accessMode: "open" },
+			);
 		} else if (launchMp !== "solo" && launchRoom.length >= 3) {
-			void this.joinMultiplayerRoom(launchRoom, launchDisplayName);
+			void this.joinMultiplayerRoom(
+				launchRoom,
+				launchDisplayName,
+				launchRoomKey,
+			);
 		}
 
 		// Keep standalone admission alive with 1 Hz protocol-v1 heartbeat.
@@ -602,12 +614,13 @@ export class AinekioSimulatorController {
 	async hostMultiplayerRoom(
 		roomName: string,
 		displayName?: string,
+		hostConfig?: MultiplayerHostConfigInput,
 	): Promise<void> {
 		if (displayName !== undefined) {
 			this.#multiplayer.setDisplayName(displayName);
 		}
 		this.#worldAudio.playSfx("soft");
-		await this.#multiplayer.hostRoom(roomName);
+		await this.#multiplayer.hostRoom(roomName, hostConfig);
 		if (this.#multiplayerSnapshot.status === "connected") {
 			this.#worldAudio.playSystemSfx("link-up");
 			this.#lastCommandLog = `Hosting room "${this.#multiplayerSnapshot.roomName ?? roomName}"`;
@@ -619,18 +632,46 @@ export class AinekioSimulatorController {
 	async joinMultiplayerRoom(
 		roomName: string,
 		displayName?: string,
+		roomKey?: string,
 	): Promise<void> {
 		if (displayName !== undefined) {
 			this.#multiplayer.setDisplayName(displayName);
 		}
 		this.#worldAudio.playSfx("soft");
-		await this.#multiplayer.joinRoom(roomName);
+		await this.#multiplayer.joinRoom(roomName, roomKey);
 		if (this.#multiplayerSnapshot.status === "connected") {
 			this.#worldAudio.playSystemSfx("link-up");
 			this.#lastCommandLog = `Joined room "${this.#multiplayerSnapshot.roomName ?? roomName}"`;
 			this.#publishMultiplayerPose(true);
 			this.#emitSnapshot();
 		}
+	}
+
+	kickMultiplayerPeer(peerId: string): void {
+		this.#worldAudio.playSfx("soft");
+		this.#multiplayer.kickPeer(peerId);
+		this.#lastCommandLog = `Kicked peer ${peerId.slice(0, 8)}`;
+		this.#emitSnapshot();
+	}
+
+	banMultiplayerPeer(peerId: string): void {
+		this.#worldAudio.playSystemSfx("link-down");
+		this.#multiplayer.banPeer(peerId);
+		this.#lastCommandLog = `Banned peer ${peerId.slice(0, 8)}`;
+		this.#emitSnapshot();
+	}
+
+	unbanMultiplayerPeer(peerId: string): void {
+		this.#worldAudio.playSfx("soft");
+		this.#multiplayer.unbanPeer(peerId);
+		this.#lastCommandLog = `Unbanned peer ${peerId.slice(0, 8)}`;
+		this.#emitSnapshot();
+	}
+
+	updateMultiplayerHostConfig(patch: MultiplayerHostConfigInput): void {
+		this.#worldAudio.playSfx("soft");
+		this.#multiplayer.updateHostConfig(patch);
+		this.#emitSnapshot();
 	}
 
 	leaveMultiplayerRoom(): void {
@@ -1229,9 +1270,15 @@ export class AinekioSimulatorController {
 		const normRoom = normalizeRoomName(bundle.room ?? "");
 		if (normRoom.length >= 3) {
 			if (bundle.mp === "host") {
-				await this.hostMultiplayerRoom(normRoom, bundle.name);
+				await this.hostMultiplayerRoom(
+					normRoom,
+					bundle.name,
+					bundle.roomKey
+						? { accessMode: "passcode", roomKey: bundle.roomKey }
+						: { accessMode: "open" },
+				);
 			} else if (bundle.mp !== "solo") {
-				await this.joinMultiplayerRoom(normRoom, bundle.name);
+				await this.joinMultiplayerRoom(normRoom, bundle.name, bundle.roomKey);
 			}
 		}
 	}

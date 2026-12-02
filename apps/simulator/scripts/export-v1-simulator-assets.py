@@ -468,6 +468,8 @@ def export_v1_glb(out_glb: Path, blend_file: Path = BLEND_FILE) -> None:
                 "1",
                 "-y",
                 str(blend_file),
+                "-S",
+                "v1",
                 "--python",
                 str(export_script),
                 "--",

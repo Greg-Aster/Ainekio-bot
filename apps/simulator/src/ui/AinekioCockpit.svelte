@@ -131,6 +131,7 @@ const ui = $state<{
 			status: "idle",
 			displayName: "",
 			connectedPeers: [],
+			bannedPeers: [],
 			remotePlayers: [],
 			chatMessages: [],
 			logs: [],
@@ -1396,12 +1397,18 @@ const bodyControlStatusText = $derived(
 								snapshot={ui.snapshot.multiplayer}
 								localLevelId={ui.snapshot.levelId}
 								isMobile={false}
-								onCreateRoom={(room, name) =>
-									void controller?.hostMultiplayerRoom(room, name)}
-								onJoinRoom={(room, name) =>
-									void controller?.joinMultiplayerRoom(room, name)}
+								onCreateRoom={(room, name, cfg) =>
+									void controller?.hostMultiplayerRoom(room, name, cfg)}
+								onJoinRoom={(room, name, key) =>
+									void controller?.joinMultiplayerRoom(room, name, key)}
 								onLeaveRoom={() => controller?.leaveMultiplayerRoom()}
 								onSendChat={(text) => controller?.sendMultiplayerChat(text)}
+								onKickPeer={(peerId) => controller?.kickMultiplayerPeer(peerId)}
+								onBanPeer={(peerId) => controller?.banMultiplayerPeer(peerId)}
+								onUnbanPeer={(peerId) =>
+									controller?.unbanMultiplayerPeer(peerId)}
+								onUpdateHostConfig={(patch) =>
+									controller?.updateMultiplayerHostConfig(patch)}
 								onSwitchLevel={(lvl) => void controller?.setLevel(lvl)}
 								onClose={() => (ui.showMultiplayerMenu = false)}
 							/>
@@ -1613,12 +1620,17 @@ const bodyControlStatusText = $derived(
 					snapshot={ui.snapshot.multiplayer}
 					localLevelId={ui.snapshot.levelId}
 					isMobile={true}
-					onCreateRoom={(room, name) =>
-						void controller?.hostMultiplayerRoom(room, name)}
-					onJoinRoom={(room, name) =>
-						void controller?.joinMultiplayerRoom(room, name)}
+					onCreateRoom={(room, name, cfg) =>
+						void controller?.hostMultiplayerRoom(room, name, cfg)}
+					onJoinRoom={(room, name, key) =>
+						void controller?.joinMultiplayerRoom(room, name, key)}
 					onLeaveRoom={() => controller?.leaveMultiplayerRoom()}
 					onSendChat={(text) => controller?.sendMultiplayerChat(text)}
+					onKickPeer={(peerId) => controller?.kickMultiplayerPeer(peerId)}
+					onBanPeer={(peerId) => controller?.banMultiplayerPeer(peerId)}
+					onUnbanPeer={(peerId) => controller?.unbanMultiplayerPeer(peerId)}
+					onUpdateHostConfig={(patch) =>
+						controller?.updateMultiplayerHostConfig(patch)}
 					onSwitchLevel={(lvl) => void controller?.setLevel(lvl)}
 					onClose={() => (ui.showMultiplayerMenu = false)}
 				/>
@@ -3549,7 +3561,7 @@ const bodyControlStatusText = $derived(
 		top: 10px;
 		left: 12px;
 		right: 12px;
-		z-index: 25;
+		z-index: 32;
 		display: flex;
 		align-items: center;
 		gap: 10px;
