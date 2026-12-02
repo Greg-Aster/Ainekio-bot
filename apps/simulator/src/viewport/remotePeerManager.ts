@@ -3,6 +3,7 @@ import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { MultiplayerRemotePlayer } from "../multiplayer/index.js";
 import {
+	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
 	SIM_FACE_HEIGHT,
 	SIM_FACE_WIDTH,
@@ -10,6 +11,10 @@ import {
 	getRobotModelDescriptor,
 	versionedAssetUrl,
 } from "../sim/contracts";
+
+const VALID_REMOTE_ROBOT_IDS = new Set<string>(
+	ROBOT_MODEL_CATALOG.map((m) => m.id),
+);
 import {
 	type ArticulatedRemoteRobotHandle,
 	applyArticulatedRobotThreePose,
@@ -244,7 +249,14 @@ export class RemotePeerManager {
 					for (let i = 0; i < visual.targetJoints.length; i += 1) {
 						const cur = visual.currentJoints[i] ?? 0;
 						const tgt = visual.targetJoints[i] ?? 0;
-						visual.currentJoints[i] = cur + (tgt - cur) * alpha;
+						let diff = tgt - cur;
+						// Shortest-path angular wrap interpolation across +-180 deg for spinning wheels/rotors!
+						if (diff > 180) diff -= 360;
+						else if (diff < -180) diff += 360;
+						let next = cur + diff * alpha;
+						if (next > 180) next -= 360;
+						else if (next <= -180) next += 360;
+						visual.currentJoints[i] = next;
 					}
 				}
 			}
@@ -262,7 +274,10 @@ export class RemotePeerManager {
 			}
 
 			const labelHeight =
-				visual.kind === "v3" ? 0.42 : visual.kind === "beacon" ? 0.5 : 0.3;
+				visual.robotHandle?.labelHeight ??
+				(visual.kind === "v3" ? 0.42 : visual.kind === "beacon" ? 0.5 : 0.3);
+			const labelScale = Math.max(1, labelHeight / 0.55);
+			visual.labelSprite.scale.set(0.46 * labelScale, 0.077 * labelScale, 1);
 			visual.labelSprite.position.set(
 				visual.currentPos.x,
 				visual.currentPos.y + labelHeight,
@@ -365,13 +380,12 @@ export class RemotePeerManager {
 
 		const desiredModel = remote.pose.robotModel;
 		if (
-			(desiredModel === "v1" ||
-				desiredModel === "v2" ||
-				desiredModel === "v3") &&
+			desiredModel &&
+			VALID_REMOTE_ROBOT_IDS.has(desiredModel) &&
 			visual.kind !== desiredModel &&
 			visual.loadingModel !== desiredModel
 		) {
-			void this.#upgradeToRobotModel(visual, desiredModel);
+			void this.#upgradeToRobotModel(visual, desiredModel as RobotModelId);
 		}
 	}
 

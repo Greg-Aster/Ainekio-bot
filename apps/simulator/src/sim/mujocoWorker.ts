@@ -60,6 +60,10 @@ import {
 	walkingOrientationReference,
 } from "./neuralPolicies.js";
 import {
+	OpenRobotInstance,
+	type OpenRobotPhysicsConfig,
+} from "./openRobotRuntime.js";
+import {
 	type PoseManifoldConfig,
 	PoseManifoldRuntime,
 } from "./poseManifold.js";
@@ -320,6 +324,14 @@ const V3_CLIP_ACTIONS: readonly string[] = [
 	"wave_fr",
 	"wave_fl",
 ];
+
+// Lazy-loaded Open-Source / Public-Domain / CC0 Robot Physics & Controller Runtime
+const openRobotXmlCache = new Map<RobotModelId, string>();
+const openRobotInstances = new Map<RobotModelId, OpenRobotInstance>();
+
+function isAinekioOriginalModel(modelId: RobotModelId): boolean {
+	return modelId === "v1" || modelId === "v2" || modelId === "v3";
+}
 
 let simStatePtr = 0;
 let textBufPtr = 0;
@@ -638,7 +650,9 @@ function buildLevelXml(
 			? v1BaseXml
 			: activeRobotModel === "v3"
 				? v3BaseXml
-				: baseXml;
+				: activeRobotModel === "v2"
+					? baseXml
+					: openRobotXmlCache.get(activeRobotModel) ?? baseXml;
 	if (!useDefaultFloorPlane) {
 		xml = xml.replace(
 			'<geom name="floor" type="plane"',
@@ -1029,6 +1043,32 @@ async function ensureV3AssetsLoaded(): Promise<void> {
 	v3PoseManifest = loadedPoseManifest;
 }
 
+async function ensureOpenRobotAssetsLoaded(
+	robotModel: RobotModelId,
+): Promise<OpenRobotInstance> {
+	const existing = openRobotInstances.get(robotModel);
+	if (existing && openRobotXmlCache.has(robotModel)) {
+		return existing;
+	}
+	const [cfgResp, xmlResp] = await Promise.all([
+		fetch(simAssetUrl(`/sim/robots/${robotModel}.json`)),
+		fetch(simAssetUrl(`/sim/robots/${robotModel}.xml`)),
+	]);
+	if (!cfgResp.ok || !xmlResp.ok) {
+		throw new Error(
+			`Failed to lazy-load physics assets for ${robotModel} (${cfgResp.status}/${xmlResp.status}).`,
+		);
+	}
+	const [cfgData, xmlText] = await Promise.all([
+		cfgResp.json() as Promise<OpenRobotPhysicsConfig>,
+		xmlResp.text(),
+	]);
+	const inst = new OpenRobotInstance(cfgData);
+	openRobotXmlCache.set(robotModel, xmlText);
+	openRobotInstances.set(robotModel, inst);
+	return inst;
+}
+
 async function handleSetRobot(
 	robotModel: RobotModelId,
 	obstacles: readonly ArenaBoxObstacle[],
@@ -1043,6 +1083,8 @@ async function handleSetRobot(
 		await ensureV1AssetsLoaded();
 	} else if (robotModel === "v3") {
 		await ensureV3AssetsLoaded();
+	} else if (!isAinekioOriginalModel(robotModel)) {
+		await ensureOpenRobotAssetsLoaded(robotModel);
 	}
 	activeRobotModel = robotModel;
 	fw?._virtual_body_set_face_style?.(robotModel === "v3" ? 1 : 0);
@@ -1055,6 +1097,20 @@ async function handleSetRobot(
 		useDefaultFloorPlane,
 		dynamicProps,
 	);
+	if (!isAinekioOriginalModel(robotModel)) {
+		const openInst = openRobotInstances.get(robotModel);
+		if (openInst) {
+			post({
+				type: "robot-ready",
+				robotModel,
+				neuralGaitModelId: `${robotModel}-${openInst.config.archetype}`,
+				neuralPoseModelId: `${robotModel}-postures`,
+				neuralMotions: openInst.buildMotionCatalog(),
+				availableClips: openInst.config.availableClips,
+			});
+			return;
+		}
+	}
 	if (robotModel === "v1" && v1GaitPolicy && v1PoseManifest) {
 		const neuralMotions: NeuralMotionCatalogItem[] = v1PoseManifest.motions.map(
 			(m) => ({
@@ -1835,6 +1891,19 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		return;
 	}
 	const spawn = spawnMj ?? currentSpawnMj;
+	if (!isAinekioOriginalModel(activeRobotModel)) {
+		const openInst = openRobotInstances.get(activeRobotModel);
+		if (!openInst) {
+			return;
+		}
+		pinnedJoints.clear();
+		activeWrench.fill(0);
+		wrenchUntilMs = 0;
+		openInst.reset(mjData, spawn);
+		resetDynamicPropsInQpos();
+		mujoco.mj_forward(mjModel, mjData);
+		return;
+	}
 	if (activeRobotModel === "v1") {
 		if (!v1Config) {
 			return;
@@ -2287,8 +2356,10 @@ function accumulateFootContacts(
 			try {
 				const g1 = contact.geom1;
 				const g2 = contact.geom2;
-				for (let f = 0; f < 4; f += 1) {
-					const fg = (footGeomIds[f] ?? -1) + extraWorldGeomCount;
+				for (let f = 0; f < footGeomIds.length && f < 4; f += 1) {
+					const rawFg = footGeomIds[f];
+					if (rawFg === undefined || rawFg < 0) continue;
+					const fg = rawFg + extraWorldGeomCount;
 					if (g1 === fg || g2 === fg) {
 						out[f] = true;
 					}
@@ -3317,7 +3388,188 @@ function stepV3ControlFrame(): void {
 	post({ type: "state", state });
 }
 
+function stepOpenRobotControlFrame(openInst: OpenRobotInstance): void {
+	if (!mujoco || !mjModel || !mjData) {
+		return;
+	}
+	const tStart = performance.now();
+	const nowWallMs = tStart;
+	const cfg = openInst.config;
+	const substeps = Math.max(1, Math.round(cfg.physicsHz / cfg.controlHz));
+	const dt = 1 / cfg.physicsHz;
+	const footContacts: [boolean, boolean, boolean, boolean] = [
+		false,
+		false,
+		false,
+		false,
+	];
+
+	for (let s = 0; s < substeps; s += 1) {
+		const userWrench = nowWallMs <= wrenchUntilMs ? activeWrench : undefined;
+		openInst.stepSubstep(mjModel, mjData, dt, userWrench, footContacts);
+		if (pinnedJoints.size > 0) {
+			for (const [j, lockedVal] of pinnedJoints) {
+				const qIdx = cfg.qadr[j];
+				const vIdx = cfg.vadr[j];
+				if (qIdx !== undefined) mjData.qpos[qIdx] = lockedVal;
+				if (vIdx !== undefined) mjData.qvel[vIdx] = 0;
+			}
+		}
+		mujoco.mj_step(mjModel, mjData);
+		accumulateFootContacts(cfg.footGeomIds, footContacts);
+	}
+
+	if (pinnedJoints.size > 0) {
+		for (const [j, lockedVal] of pinnedJoints) {
+			const qIdx = cfg.qadr[j];
+			const vIdx = cfg.vadr[j];
+			if (qIdx !== undefined) mjData.qpos[qIdx] = lockedVal;
+			if (vIdx !== undefined) mjData.qvel[vIdx] = 0;
+		}
+		mujoco.mj_forward(mjModel, mjData);
+	}
+
+	const nowUs = nowDeviceUs();
+	emitExternalProtocolTelemetry(
+		nowUs,
+		nowWallMs,
+		cfg.accelSensorAdr,
+		cfg.gyroSensorAdr,
+	);
+
+	const w = mjData.qpos[3] ?? 1;
+	const x = mjData.qpos[4] ?? 0;
+	const y = mjData.qpos[5] ?? 0;
+	const z = mjData.qpos[6] ?? 0;
+	const rollDeg =
+		Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * RAD2DEG;
+	const pitchDeg =
+		Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))) * RAD2DEG;
+	const yawDeg =
+		Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * RAD2DEG;
+
+	const { jointsDeg, commandedDeg, measuredDeg } =
+		openInst.readJointsTelemetry(mjData);
+	const aa = cfg.accelSensorAdr;
+	const ga = cfg.gyroSensorAdr;
+	const stepMs = Math.round((performance.now() - tStart) * 100) / 100;
+	const maskBits = Math.min(24, cfg.jointNames.length);
+
+	const state: RobotTelemetryState = {
+		simTimeS: Math.round(mjData.time * 1000) / 1000,
+		stepMs,
+		armed: openInst.armed,
+		enabledMask: openInst.armed ? (1 << maskBits) - 1 : 0,
+		stalledMask: 0,
+		pinnedJoints: [...pinnedJoints.keys()].sort((a, b) => a - b),
+		rootPosMj: [
+			Math.round((mjData.qpos[0] ?? 0) * 100000) / 100000,
+			Math.round((mjData.qpos[1] ?? 0) * 100000) / 100000,
+			Math.round((mjData.qpos[2] ?? 0) * 100000) / 100000,
+		],
+		rootQuatMjWxyz: [
+			Math.round(w * 100000) / 100000,
+			Math.round(x * 100000) / 100000,
+			Math.round(y * 100000) / 100000,
+			Math.round(z * 100000) / 100000,
+		],
+		jointsDeg,
+		commandedDeg,
+		measuredDeg,
+		footContacts,
+		dynamicProps: readDynamicPropPoses(),
+		imu: {
+			rollDeg: Math.round(rollDeg * 10) / 10,
+			pitchDeg: Math.round(pitchDeg * 10) / 10,
+			yawDeg: Math.round(yawDeg * 10) / 10,
+			accel: [
+				Math.round((mjData.sensordata[aa] ?? 0) * 1000) / 1000,
+				Math.round((mjData.sensordata[aa + 1] ?? 0) * 1000) / 1000,
+				Math.round((mjData.sensordata[aa + 2] ?? 9.81) * 1000) / 1000,
+			],
+			gyro: [
+				Math.round((mjData.sensordata[ga] ?? 0) * 1000) / 1000,
+				Math.round((mjData.sensordata[ga + 1] ?? 0) * 1000) / 1000,
+				Math.round((mjData.sensordata[ga + 2] ?? 0) * 1000) / 1000,
+			],
+		},
+		face: {
+			name: lastFaceName,
+			token: lastFaceToken,
+			talking: mediaTalking,
+			listening: mediaCapturing,
+		},
+		camera: {
+			enabled: cameraEnabled,
+			fps: cameraFps,
+			res: cameraRes,
+			snapshotRes: cameraSnapshotRes,
+		},
+		batteryVoltage,
+		recording: {
+			active: recordingActive,
+			label: recordingLabel,
+			steps: recordingRows.length,
+		},
+		neural: {
+			engine: engineMode,
+			gaitModelId: `${cfg.id}-${cfg.archetype}`,
+			poseModelId: `${cfg.id}-postures`,
+			activeRole: openInst.activeRole,
+			activeMotionId: openInst.activeMotionId,
+			activeTwist:
+				openInst.activeRole === "gait"
+					? [
+							Math.round(openInst.activeTwist[0] * 1000) / 1000,
+							Math.round(openInst.activeTwist[1] * 1000) / 1000,
+							Math.round(openInst.activeTwist[2] * 1000) / 1000,
+						]
+					: undefined,
+			lastInferMs: 0.05,
+			hostSamplesSent,
+			hostNakCount,
+		},
+	};
+
+	if (recordingActive) {
+		const rx = mjData.qpos[0] ?? 0;
+		const ry = mjData.qpos[1] ?? 0;
+		if (!recordingStartXy) {
+			recordingStartXy = [rx, ry];
+		}
+		recordingLastXy = [rx, ry];
+		recordingRows.push(
+			JSON.stringify({
+				step: recordingRows.length + 1,
+				sim_time_s: state.simTimeS,
+				device_us: Number(nowUs),
+				root_pos_mj: state.rootPosMj,
+				root_quat_wxyz: state.rootQuatMjWxyz,
+				qpos_joints_deg: state.jointsDeg,
+				commanded_deg: state.commandedDeg,
+				measured_deg: state.measuredDeg,
+				imu_accel_m_s2: state.imu.accel,
+				imu_gyro_rad_s: state.imu.gyro,
+				foot_contact: state.footContacts,
+				stalled_mask: state.stalledMask,
+				armed: state.armed,
+				face_name: state.face.name,
+			}),
+		);
+	}
+
+	post({ type: "state", state });
+}
+
 function stepControlFrame(): void {
+	if (!isAinekioOriginalModel(activeRobotModel)) {
+		const openInst = openRobotInstances.get(activeRobotModel);
+		if (openInst) {
+			stepOpenRobotControlFrame(openInst);
+			maybeEmitCameraStreamTick(performance.now());
+		}
+		return;
+	}
 	if (activeRobotModel === "v1") {
 		stepV1ControlFrame();
 		maybeEmitCameraStreamTick(performance.now());
@@ -4081,18 +4333,26 @@ self.addEventListener(
 							"body_calibration_v2",
 						]);
 						const filteredFeatures =
-							activeRobotModel === "v1" || activeRobotModel === "v3"
+							activeRobotModel !== "v2"
 								? baseFeatures.filter((f) => !v2OnlyFeatures.has(f))
 								: baseFeatures;
 						if (!filteredFeatures.includes("room_chat_v1")) {
 							filteredFeatures.push("room_chat_v1");
 						}
 						hello.features = filteredFeatures;
-						if (activeRobotModel === "v1" || activeRobotModel === "v3") {
+						if (activeRobotModel !== "v2") {
 							hello.model =
-								activeRobotModel === "v1" ? "v1-8servo" : "v3-12servo";
+								activeRobotModel === "v1"
+									? "v1-8servo"
+									: activeRobotModel === "v3"
+										? "v3-12servo"
+										: activeRobotModel;
 							hello.fw =
-								activeRobotModel === "v1" ? "virtual-v1-sim" : "virtual-v3-sim";
+								activeRobotModel === "v1"
+									? "virtual-v1-sim"
+									: activeRobotModel === "v3"
+										? "virtual-v3-sim"
+										: `virtual-${activeRobotModel}-sim`;
 						}
 						wire = JSON.stringify(hello);
 					} catch {
@@ -4105,6 +4365,45 @@ self.addEventListener(
 			case "protocol-rx": {
 				const nowUs = nowDeviceUs();
 				const fromBodyControl = emitProtocolTx && msg.source !== "standalone";
+				if (!isAinekioOriginalModel(activeRobotModel)) {
+					const openInst = openRobotInstances.get(activeRobotModel);
+					if (openInst) {
+						try {
+							const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
+							if (parsed && typeof parsed === "object") {
+								if (parsed.t === "intent" && parsed.name === "walk") {
+									openInst.startOrUpdateWalk(
+										Number(parsed.forward ?? 0),
+										Number(parsed.lateral ?? 0),
+										Number(parsed.turn ?? 0),
+										Number(parsed.speed ?? 100),
+										mjData.time,
+										Number(parsed.vertical ?? 0),
+									);
+									if (!fromBodyControl) return;
+								} else if (
+									parsed.t === "intent" &&
+									parsed.name !== "face" &&
+									parsed.name !== "say"
+								) {
+									const rawName =
+										parsed.name === "emote"
+											? String(parsed.asset ?? "stand")
+											: String(parsed.name ?? "stand");
+									openInst.startMotion(rawName, mjData);
+									if (!fromBodyControl) return;
+								} else if (parsed.t === "stop") {
+									openInst.stopMotion(Boolean(parsed.detach));
+									if (!fromBodyControl) return;
+								} else if (!fromBodyControl && parsed.t === "balance") {
+									return;
+								}
+							}
+						} catch {
+							// ignore
+						}
+					}
+				}
 				if (activeRobotModel === "v1" || activeRobotModel === "v3") {
 					try {
 						const parsed = JSON.parse(msg.wire) as Record<string, unknown>;
@@ -4515,13 +4814,19 @@ self.addEventListener(
 					performance.now() + Math.max(20, Math.min(5000, msg.durationMs));
 				return;
 			case "pin-joint": {
-				const activeQadr =
-					activeRobotModel === "v1"
+				const openInst = openRobotInstances.get(activeRobotModel);
+				const activeQadr = openInst
+					? openInst.config.qadr
+					: activeRobotModel === "v1"
 						? v1Config?.qadr
 						: activeRobotModel === "v3"
 							? v3Config?.qadr
 							: config?.qadr;
-				const jointCount = activeRobotModel === "v1" ? 8 : 12;
+				const jointCount = openInst
+					? openInst.config.jointNames.length
+					: activeRobotModel === "v1"
+						? 8
+						: 12;
 				if (activeQadr && msg.jointIndex >= 0 && msg.jointIndex < jointCount) {
 					if (msg.pinned) {
 						const qIdx = activeQadr[msg.jointIndex] ?? 0;
@@ -4549,7 +4854,9 @@ self.addEventListener(
 			case "set-engine":
 				poseRequestSeq += 1;
 				engineMode = msg.engine;
-				if (activeRobotModel === "v1") {
+				if (!isAinekioOriginalModel(activeRobotModel)) {
+					openRobotInstances.get(activeRobotModel)?.stopMotion(false);
+				} else if (activeRobotModel === "v1") {
 					stopV1Motion(false);
 				} else if (activeRobotModel === "v3") {
 					stopV3Motion(false);
@@ -4560,7 +4867,18 @@ self.addEventListener(
 				return;
 			case "neural-walk":
 				poseRequestSeq += 1;
-				if (activeRobotModel === "v1") {
+				if (!isAinekioOriginalModel(activeRobotModel)) {
+					openRobotInstances
+						.get(activeRobotModel)
+						?.startOrUpdateWalk(
+							msg.forward,
+							msg.lateral,
+							msg.turn,
+							msg.speed,
+							mjData.time,
+							msg.vertical ?? 0,
+						);
+				} else if (activeRobotModel === "v1") {
 					startOrUpdateV1NeuralWalk(
 						msg.forward,
 						msg.lateral,
@@ -4585,6 +4903,12 @@ self.addEventListener(
 				return;
 			case "neural-pose": {
 				const req = ++poseRequestSeq;
+				if (!isAinekioOriginalModel(activeRobotModel)) {
+					openRobotInstances
+						.get(activeRobotModel)
+						?.startMotion(msg.motionId, mjData);
+					return;
+				}
 				if (activeRobotModel === "v1") {
 					if (v1PosePolicy) {
 						startV1NeuralPoseMotion(msg.motionId);
@@ -4632,7 +4956,11 @@ self.addEventListener(
 			}
 			case "neural-stop": {
 				poseRequestSeq += 1;
-				if (activeRobotModel === "v1") {
+				if (!isAinekioOriginalModel(activeRobotModel)) {
+					openRobotInstances
+						.get(activeRobotModel)
+						?.stopMotion(Boolean(msg.detach));
+				} else if (activeRobotModel === "v1") {
 					stopV1Motion(Boolean(msg.detach));
 				} else if (activeRobotModel === "v3") {
 					stopV3Motion(Boolean(msg.detach));
@@ -4680,7 +5008,9 @@ self.addEventListener(
 								? "v1-8servo"
 								: activeRobotModel === "v3"
 									? "v3-12servo"
-									: "v2-12servo",
+									: activeRobotModel === "v2"
+										? "v2-12servo"
+										: activeRobotModel,
 						physics: "mujoco-wasm-500hz",
 					},
 				});

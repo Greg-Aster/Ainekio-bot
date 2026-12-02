@@ -1,0 +1,53 @@
+<mujoco model="mini_tank">
+  <compiler angle="radian" coordinate="local" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" iterations="25" solver="Newton"/>
+  <default>
+    <geom condim="3" friction="0.95 0.015 0.002" margin="0"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="40 40 0.05" contype="1" conaffinity="3" friction="0.95 0.015 0.002" solref="0.014 1.0" rgba="0.78 0.80 0.84 1"/>
+    <body name="torso" pos="0 0 0.24000">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="252.0" diaginertia="12.3247 30.6637 37.595"/>
+      <site name="imu" pos="0 0 0" size="0.01"/>
+      <geom name="hull_col" type="box" pos="0 0 0.06" size="0.72 0.44 0.16" contype="1" conaffinity="1" friction="0.45 0.005 0.001"/>
+      <body name="b_0_turret_yaw" pos="-0.149008 0.002562 0.071104" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="48.0" diaginertia="0.362332 0.807885 0.913388"/>
+        <joint name="j_0" type="hinge" axis="0 0 1" range="-3.14159 3.14159" damping="18.0" armature="0.6"/>
+        <body name="b_1_gun_pitch" pos="0.228647 -0.002562 0.064013" quat="1 0 0 0">
+          <inertial pos="0 0 0" mass="16.0" diaginertia="0.120777 0.269295 0.304463"/>
+          <joint name="j_1" type="hinge" axis="0 -1 0" range="-0.18 0.55" damping="12.0" armature="0.3"/>
+        </body>
+      </body>
+      <body name="b_2_left_track" pos="0.0 0.38 -0.1" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="4.0" diaginertia="0.0301943 0.0673238 0.0761157"/>
+        <joint name="j_2" type="hinge" axis="0 1 0" limited="false" damping="1.8" armature="0.08"/>
+        <geom name="track_mid_l" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/>
+      </body>
+      <body name="b_3_right_track" pos="0.0 -0.38 -0.1" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="4.0" diaginertia="0.0301943 0.0673238 0.0761157"/>
+        <joint name="j_3" type="hinge" axis="0 1 0" limited="false" damping="1.8" armature="0.08"/>
+        <geom name="track_mid_r" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/>
+      </body>
+      <body name="rw_l_f" pos="0.5 0.38 -0.10"><inertial pos="0 0 0" mass="4.0" diaginertia="0.04 0.06 0.04"/><joint name="rw_l_f_j" type="hinge" axis="0 1 0" damping="1.8" armature="0.08"/><geom name="foot_0" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/></body>
+      <body name="rw_l_r" pos="-0.5 0.38 -0.10"><inertial pos="0 0 0" mass="4.0" diaginertia="0.04 0.06 0.04"/><joint name="rw_l_r_j" type="hinge" axis="0 1 0" damping="1.8" armature="0.08"/><geom name="foot_1" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/></body>
+      <body name="rw_r_f" pos="0.5 -0.38 -0.10"><inertial pos="0 0 0" mass="4.0" diaginertia="0.04 0.06 0.04"/><joint name="rw_r_f_j" type="hinge" axis="0 1 0" damping="1.8" armature="0.08"/><geom name="foot_2" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/></body>
+      <body name="rw_r_r" pos="-0.5 -0.38 -0.10"><inertial pos="0 0 0" mass="4.0" diaginertia="0.04 0.06 0.04"/><joint name="rw_r_r_j" type="hinge" axis="0 1 0" damping="1.8" armature="0.08"/><geom name="foot_3" type="sphere" pos="0 0 0" size="0.140" contype="1" conaffinity="1" friction="1.05 0.004 0.001"/></body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="act_0" joint="j_0" kp="420.0" kv="48.0" ctrlrange="-3.14159 3.14159" forcerange="-550.0 550.0"/>
+    <position name="act_1" joint="j_1" kp="260.0" kv="28.0" ctrlrange="-0.18 0.55" forcerange="-320.0 320.0"/>
+    <velocity name="act_2" joint="j_2" kv="85.0" ctrlrange="-80 80" forcerange="-650.0 650.0"/>
+    <velocity name="act_3" joint="j_3" kv="85.0" ctrlrange="-80 80" forcerange="-650.0 650.0"/>
+    <velocity name="rw_l_f_vel" joint="rw_l_f_j" kv="85.0" ctrlrange="-35 35" forcerange="-650 650"/>
+    <velocity name="rw_l_r_vel" joint="rw_l_r_j" kv="85.0" ctrlrange="-35 35" forcerange="-650 650"/>
+    <velocity name="rw_r_f_vel" joint="rw_r_f_j" kv="85.0" ctrlrange="-35 35" forcerange="-650 650"/>
+    <velocity name="rw_r_r_vel" joint="rw_r_r_j" kv="85.0" ctrlrange="-35 35" forcerange="-650 650"/>
+  </actuator>
+  <sensor>
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <accelerometer name="imu_accel" site="imu"/>
+  </sensor>
+</mujoco>

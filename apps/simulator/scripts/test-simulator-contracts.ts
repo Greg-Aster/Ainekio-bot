@@ -15,6 +15,7 @@ import {
 	PROTOCOL_BIN_CAMERA_JPEG,
 	PROTOCOL_BIN_MIC_PCM,
 	PROTOCOL_BIN_SPEAKER_PCM,
+	ROBOT_MODEL_CATALOG,
 	type RobotTelemetryState,
 	V2_FACE_EXPRESSIONS,
 	cameraResolutionDimensions,
@@ -1683,9 +1684,141 @@ function testFollowCameraCenteringAndRobotTailoring(): void {
 	assert.ok(v2Portrait.lookTarget[1] < v2Pose.lookTarget[1]);
 }
 
+function testOpenRobotsCatalogAndBudgets(): void {
+	assert.equal(ROBOT_MODEL_CATALOG.length, 16);
+	for (const robot of ROBOT_MODEL_CATALOG) {
+		assert.ok(robot.ready, `${robot.id} must be ready`);
+		assert.ok(
+			robot.id.length <= 16,
+			`${robot.id} must fit @ainekio/engine 16-char multiplayer identifier limit`,
+		);
+		assert.ok(
+			robot.jointCount <= 24,
+			`${robot.id} jointCount (${robot.jointCount}) must fit @ainekio/engine MAX_JOINT_COUNT=24`,
+		);
+		const spec = FOLLOW_CAMERA_SPECS[robot.id];
+		assert.ok(spec, `Missing FOLLOW_CAMERA_SPECS for ${robot.id}`);
+		const pose = computeFollowCameraPose({
+			modelId: robot.id,
+			robotPos: [0, spec.nominalRootHeight, 0],
+			forwardDir: [0, 0, 1],
+			aspect: 1.6,
+		});
+		assert.ok(Math.abs(pose.position[0]) < 1e-9);
+
+		if (robot.isOpenRobot) {
+			const glbPath = path.join(APP_ROOT, "public", robot.glbUrl);
+			const xmlPath = path.join(
+				APP_ROOT,
+				"public",
+				"sim",
+				"robots",
+				`${robot.id}.xml`,
+			);
+			const cfgPath = path.join(
+				APP_ROOT,
+				"public",
+				"sim",
+				"robots",
+				`${robot.id}.json`,
+			);
+			assert.ok(fs.existsSync(glbPath), `Missing GLB ${glbPath}`);
+			assert.ok(fs.existsSync(xmlPath), `Missing XML ${xmlPath}`);
+			assert.ok(fs.existsSync(cfgPath), `Missing JSON ${cfgPath}`);
+
+			const glbBytes = fs.statSync(glbPath).size;
+			assert.ok(
+				glbBytes <= 3_000_000,
+				`${robot.id}.glb exceeds 3.0 MB lazy-load budget (${glbBytes} bytes)`,
+			);
+
+			const glbBuf = fs.readFileSync(glbPath);
+			const jsonLen = glbBuf.readUInt32LE(12);
+			const gltf = JSON.parse(
+				glbBuf.subarray(20, 20 + jsonLen).toString("utf-8"),
+			) as {
+				nodes?: Array<{ name?: string; extras?: { rigSpecJson?: string } }>;
+			};
+			const rootNode = (gltf.nodes ?? []).find((n) => n.name === "RobotRoot");
+			assert.ok(
+				rootNode?.extras?.rigSpecJson,
+				`${robot.id}.glb missing rigSpecJson`,
+			);
+			const rigSpec = JSON.parse(rootNode.extras.rigSpecJson) as {
+				tankTracks?: {
+					leftJoint?: number;
+					rightJoint?: number;
+					left?: unknown[];
+					right?: unknown[];
+				};
+			};
+			if (robot.id === "mini_tank") {
+				assert.equal(rigSpec.tankTracks?.leftJoint, 2);
+				assert.equal(rigSpec.tankTracks?.rightJoint, 3);
+				assert.equal(rigSpec.tankTracks?.left?.length, 22);
+				assert.equal(rigSpec.tankTracks?.right?.length, 22);
+			}
+
+			const xmlText = fs.readFileSync(xmlPath, "utf-8");
+			const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
+				archetype: string;
+				triangles: number;
+				jointNames: string[];
+				controller: Record<string, unknown>;
+			};
+			assert.equal(cfg.jointNames.length, robot.jointCount);
+			assert.ok(
+				cfg.triangles <= 170_000,
+				`${robot.id} triangles (${cfg.triangles}) > 170k`,
+			);
+			if (robot.id === "soccer_omni") {
+				assert.ok(
+					xmlText.includes('name="rj_2_19"'),
+					"soccer_omni.xml must include 3x20 passive rim roller hinges",
+				);
+				assert.ok(
+					!xmlText.includes('name="foot_0"'),
+					"soccer_omni.xml must ride on real passive rollers, not torso skids",
+				);
+				assert.equal(
+					(cfg.controller.wheelKinematics as unknown[] | undefined)?.length,
+					3,
+				);
+			}
+			if (cfg.archetype !== "rotorcraft") {
+				assert.equal(
+					cfg.controller.driveForceN,
+					undefined,
+					`${robot.id} must not use artificial driveForceN`,
+				);
+				assert.equal(
+					cfg.controller.stabilizerKp,
+					undefined,
+					`${robot.id} must not use artificial stabilizerKp`,
+				);
+			}
+		}
+	}
+
+	// Verify true-to-size scale hierarchy from 27g Crazyflie 2 up to 7.4t Mecha George
+	assert.ok(
+		FOLLOW_CAMERA_SPECS.crazyflie2.defaultDistance <
+			FOLLOW_CAMERA_SPECS.v2.defaultDistance,
+	);
+	assert.ok(
+		FOLLOW_CAMERA_SPECS.perseverance.defaultDistance >
+			FOLLOW_CAMERA_SPECS.mini_tank.defaultDistance,
+	);
+	assert.ok(
+		FOLLOW_CAMERA_SPECS.mecha_george.defaultDistance >
+			FOLLOW_CAMERA_SPECS.perseverance.defaultDistance,
+	);
+}
+
 testCoordinateTransforms();
 testOrbitCameraLookUpAndContinuity();
 testFollowCameraCenteringAndRobotTailoring();
+testOpenRobotsCatalogAndBudgets();
 testProtocolBinaryCodecs();
 testCameraResolutions();
 testDetachedLevelsAndAssets();

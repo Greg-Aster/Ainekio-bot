@@ -18,9 +18,19 @@ import {
 	type RobotModelId,
 	type SimulatorAudioState,
 	type WorldSfxId,
+	getRobotModelDescriptor,
 	mujocoPositionToThree,
 	versionedAssetUrl,
 } from "../sim/contracts";
+
+const NON_STEPPING_ROBOT_MODELS = new Set<RobotModelId>([
+	"soccer_omni",
+	"turtlebot3",
+	"mini_tank",
+	"perseverance",
+	"ingenuity",
+	"crazyflie2",
+]);
 
 type SfxDef = {
 	readonly src: string;
@@ -389,7 +399,8 @@ export class WorldAudioEngine {
 			this.#unlocked &&
 			this.#footstepsEnabled &&
 			this.#sfxVolume > 0.02 &&
-			activelyStepping
+			activelyStepping &&
+			!NON_STEPPING_ROBOT_MODELS.has(robotModel)
 		) {
 			const motionNorm = Math.max(
 				planarSpeedMps / 0.15,
@@ -446,14 +457,31 @@ export class WorldAudioEngine {
 				// crab strafing, or turning in place where feet skim terrain without
 				// breaking MuJoCo contact across a full 10-substep window.
 				const strideMeters =
-					robotModel === "v3" ? 0.06 : robotModel === "v1" ? 0.034 : 0.04;
+					robotModel === "mecha_george" || robotModel === "mecha_leela"
+						? 1.6
+						: robotModel === "berkeley_biped" || robotModel === "barkour_vb"
+							? 0.28
+							: robotModel === "solo12" ||
+									robotModel === "toddlerbot" ||
+									robotModel === "robotis_op3"
+								? 0.14
+								: robotModel === "v3"
+									? 0.06
+									: robotModel === "v1"
+										? 0.034
+										: 0.04;
 				const jointCycleDeg = 16;
 				this.#stridePhase +=
 					planarStepMeters / strideMeters +
 					(activelyWalking
 						? Math.max(0, meanJointDeltaDeg) / jointCycleDeg
 						: 0);
-				const minCadenceMs = robotModel === "v3" ? 245 : 205;
+				const minCadenceMs =
+					robotModel === "mecha_george" || robotModel === "mecha_leela"
+						? 460
+						: robotModel === "v3"
+							? 245
+							: 205;
 				if (
 					this.#stridePhase >= 1.0 &&
 					now - this.#lastAnyFootstepMs >= minCadenceMs
@@ -1009,10 +1037,27 @@ export class WorldAudioEngine {
 		})();
 
 		const jitter = 0.93 + Math.random() * 0.14;
+		const massKg = getRobotModelDescriptor(robotModel).massKg;
 		const modelPitch =
-			robotModel === "v3" ? 0.76 : robotModel === "v1" ? 1.18 : 1.0;
+			massKg > 1000
+				? 0.36
+				: massKg > 10
+					? 0.62
+					: robotModel === "v3"
+						? 0.76
+						: robotModel === "v1"
+							? 1.18
+							: 1.0;
 		const modelWeight =
-			robotModel === "v3" ? 1.18 : robotModel === "v1" ? 0.88 : 1.0;
+			massKg > 1000
+				? 2.2
+				: massKg > 10
+					? 1.38
+					: robotModel === "v3"
+						? 1.18
+						: robotModel === "v1"
+							? 0.88
+							: 1.0;
 
 		// 1a. Subtle chassis weight thud (76-190 Hz, gentle 20ms resonator decay)
 		const thudOsc = ctx.createOscillator();

@@ -250,6 +250,253 @@ async function encodeCanvasToJpeg(
 	return { jpeg, dataUrl };
 }
 
+type GenericRigJointNode = {
+	readonly node: THREE.Object3D;
+	readonly kind: "hinge" | "slide";
+	readonly axisVec: THREE.Vector3;
+	readonly restPos: THREE.Vector3;
+	readonly restQuat: THREE.Quaternion;
+};
+
+type GenericTankTrackPad = {
+	readonly node: THREE.Object3D;
+	readonly keyframes: readonly (readonly [
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+	])[];
+};
+
+type GenericTankTracksBinding = {
+	readonly leftJoint: number;
+	readonly rightJoint: number;
+	readonly pitchDeg: number;
+	readonly leftPads: readonly GenericTankTrackPad[];
+	readonly rightPads: readonly GenericTankTrackPad[];
+	prevLeftDeg: number | undefined;
+	unwrappedLeftDeg: number;
+	prevRightDeg: number | undefined;
+	unwrappedRightDeg: number;
+};
+
+type ParsedGenericRigSpec = {
+	readonly joints: readonly GenericRigJointNode[];
+	readonly tankTracks: GenericTankTracksBinding | undefined;
+	readonly chinCamPos: readonly [number, number, number];
+	readonly chinCamPitch: number;
+	readonly labelHeight: number;
+};
+
+const _tmpDeltaQuat = new THREE.Quaternion();
+const _tmpTrackQuatA = new THREE.Quaternion();
+const _tmpTrackQuatB = new THREE.Quaternion();
+
+function parseGenericRigFromGroup(
+	group: THREE.Group,
+	root: THREE.Object3D,
+): ParsedGenericRigSpec {
+	let chinCamPos: [number, number, number] = [0, 0.08, 0.14];
+	let chinCamPitch = -0.08;
+	let labelHeight = 0.4;
+	const joints: GenericRigJointNode[] = [];
+	let tankTracks: GenericTankTracksBinding | undefined;
+
+	const rawJson = root.userData?.rigSpecJson;
+	if (typeof rawJson === "string") {
+		try {
+			const parsed = JSON.parse(rawJson) as {
+				joints?: Array<{
+					node: string;
+					kind?: "hinge" | "slide";
+					axis?: [number, number, number];
+				}>;
+				tankTracks?: {
+					leftJoint?: number;
+					rightJoint?: number;
+					pitchDeg?: number;
+					left?: number[][][];
+					right?: number[][][];
+				};
+				chinCamPos?: [number, number, number];
+				chinCamPitch?: number;
+				labelHeight?: number;
+			};
+			if (Array.isArray(parsed.chinCamPos) && parsed.chinCamPos.length === 3) {
+				chinCamPos = [
+					Number(parsed.chinCamPos[0]),
+					Number(parsed.chinCamPos[1]),
+					Number(parsed.chinCamPos[2]),
+				];
+			}
+			if (typeof parsed.chinCamPitch === "number") {
+				chinCamPitch = parsed.chinCamPitch;
+			}
+			if (typeof parsed.labelHeight === "number") {
+				labelHeight = parsed.labelHeight;
+			}
+			if (Array.isArray(parsed.joints)) {
+				for (const jSpec of parsed.joints) {
+					const node = group.getObjectByName(jSpec.node);
+					if (!node) continue;
+					const ax = jSpec.axis ?? [0, 1, 0];
+					const axisVec = new THREE.Vector3(ax[0], ax[1], ax[2]);
+					if (axisVec.lengthSq() > 1e-8) {
+						axisVec.normalize();
+					} else {
+						axisVec.set(0, 1, 0);
+					}
+					joints.push({
+						node,
+						kind: jSpec.kind === "slide" ? "slide" : "hinge",
+						axisVec,
+						restPos: node.position.clone(),
+						restQuat: node.quaternion.clone(),
+					});
+				}
+			}
+			if (
+				parsed.tankTracks &&
+				Array.isArray(parsed.tankTracks.left) &&
+				Array.isArray(parsed.tankTracks.right)
+			) {
+				const bindSide = (
+					prefix: string,
+					rawSide: number[][][],
+				): GenericTankTrackPad[] => {
+					const out: GenericTankTrackPad[] = [];
+					for (let k = 0; k < rawSide.length; k += 1) {
+						const padNode = group.getObjectByName(`${prefix}_${k}`);
+						const rawKfs = rawSide[k];
+						if (!padNode || !Array.isArray(rawKfs) || rawKfs.length < 2) {
+							continue;
+						}
+						const keyframes = rawKfs
+							.filter((f) => Array.isArray(f) && f.length >= 7)
+							.map(
+								(f) =>
+									[
+										Number(f[0]),
+										Number(f[1]),
+										Number(f[2]),
+										Number(f[3]),
+										Number(f[4]),
+										Number(f[5]),
+										Number(f[6]),
+									] as const,
+							);
+						if (keyframes.length >= 2) {
+							out.push({ node: padNode, keyframes });
+						}
+					}
+					return out;
+				};
+				const leftPads = bindSide("TrackL", parsed.tankTracks.left);
+				const rightPads = bindSide("TrackR", parsed.tankTracks.right);
+				if (leftPads.length > 0 || rightPads.length > 0) {
+					tankTracks = {
+						leftJoint: Number(parsed.tankTracks.leftJoint ?? 2),
+						rightJoint: Number(parsed.tankTracks.rightJoint ?? 3),
+						pitchDeg: Math.max(1, Number(parsed.tankTracks.pitchDeg ?? 54.914)),
+						leftPads,
+						rightPads,
+						prevLeftDeg: undefined,
+						unwrappedLeftDeg: 0,
+						prevRightDeg: undefined,
+						unwrappedRightDeg: 0,
+					};
+				}
+			}
+		} catch {
+			// ignore malformed extras
+		}
+	}
+	return { joints, tankTracks, chinCamPos, chinCamPitch, labelHeight };
+}
+
+function applyTankTrackSidePhase(
+	pads: readonly GenericTankTrackPad[],
+	phase01: number,
+): void {
+	const u = ((phase01 % 1) + 1) % 1;
+	for (const pad of pads) {
+		const lastIdx = pad.keyframes.length - 1;
+		const scaled = u * lastIdx;
+		const i0 = Math.min(lastIdx - 1, Math.floor(scaled));
+		const alpha = scaled - i0;
+		const kf0 = pad.keyframes[i0];
+		const kf1 = pad.keyframes[i0 + 1];
+		if (!kf0 || !kf1) continue;
+		pad.node.position.set(
+			kf0[0] + (kf1[0] - kf0[0]) * alpha,
+			kf0[1] + (kf1[1] - kf0[1]) * alpha,
+			kf0[2] + (kf1[2] - kf0[2]) * alpha,
+		);
+		_tmpTrackQuatA.set(kf0[3], kf0[4], kf0[5], kf0[6]);
+		_tmpTrackQuatB.set(kf1[3], kf1[4], kf1[5], kf1[6]);
+		pad.node.quaternion.copy(_tmpTrackQuatA).slerp(_tmpTrackQuatB, alpha);
+	}
+}
+
+function applyGenericTankTracks(
+	tracks: GenericTankTracksBinding,
+	jointsDeg: readonly number[],
+): void {
+	if (tracks.leftJoint < jointsDeg.length) {
+		const curL = jointsDeg[tracks.leftJoint] ?? 0;
+		if (tracks.prevLeftDeg === undefined) {
+			tracks.unwrappedLeftDeg = curL;
+		} else {
+			let dL = curL - tracks.prevLeftDeg;
+			if (dL > 180) dL -= 360;
+			else if (dL < -180) dL += 360;
+			tracks.unwrappedLeftDeg += dL;
+		}
+		tracks.prevLeftDeg = curL;
+		applyTankTrackSidePhase(
+			tracks.leftPads,
+			tracks.unwrappedLeftDeg / tracks.pitchDeg,
+		);
+	}
+	if (tracks.rightJoint < jointsDeg.length) {
+		const curR = jointsDeg[tracks.rightJoint] ?? 0;
+		if (tracks.prevRightDeg === undefined) {
+			tracks.unwrappedRightDeg = curR;
+		} else {
+			let dR = curR - tracks.prevRightDeg;
+			if (dR > 180) dR -= 360;
+			else if (dR < -180) dR += 360;
+			tracks.unwrappedRightDeg += dR;
+		}
+		tracks.prevRightDeg = curR;
+		applyTankTrackSidePhase(
+			tracks.rightPads,
+			tracks.unwrappedRightDeg / tracks.pitchDeg,
+		);
+	}
+}
+
+function applyGenericJointNodes(
+	joints: readonly GenericRigJointNode[],
+	jointsDeg: readonly number[],
+): void {
+	const count = Math.min(joints.length, jointsDeg.length);
+	for (let i = 0; i < count; i += 1) {
+		const j = joints[i];
+		if (!j) continue;
+		const val = jointsDeg[i] ?? 0;
+		if (j.kind === "slide") {
+			j.node.position.copy(j.restPos).addScaledVector(j.axisVec, val * 0.001);
+		} else {
+			_tmpDeltaQuat.setFromAxisAngle(j.axisVec, val * DEG2RAD);
+			j.node.quaternion.copy(j.restQuat).multiply(_tmpDeltaQuat);
+		}
+	}
+}
+
 export class ThreeVirtualRobotV2Rig {
 	readonly #scene: THREE.Scene;
 	readonly #renderer: THREE.WebGLRenderer;
@@ -260,6 +507,8 @@ export class ThreeVirtualRobotV2Rig {
 	#legs: Record<"FL" | "FR" | "RL" | "RR", V2LegNodes> | undefined;
 	#v1Legs: readonly V1LegNodes[] | undefined;
 	#v3Legs: readonly V3LegNodes[] | undefined;
+	#genericJoints: readonly GenericRigJointNode[] | undefined;
+	#genericTankTracks: GenericTankTracksBinding | undefined;
 	#loadGen = 0;
 
 	readonly #faceCanvas: HTMLCanvasElement;
@@ -326,6 +575,8 @@ export class ThreeVirtualRobotV2Rig {
 		this.#legs = undefined;
 		this.#v1Legs = undefined;
 		this.#v3Legs = undefined;
+		this.#genericJoints = undefined;
+		this.#genericTankTracks = undefined;
 		this.#loaded = false;
 	}
 
@@ -476,6 +727,34 @@ export class ThreeVirtualRobotV2Rig {
 			return;
 		}
 
+		if (modelId !== "v2") {
+			const root = group.getObjectByName("RobotRoot");
+			if (!root) {
+				throw new Error(`RobotRoot node missing in ${modelUrl}.`);
+			}
+			const parsed = parseGenericRigFromGroup(group, root);
+			group.traverse((obj) => {
+				if (obj instanceof THREE.Mesh) {
+					obj.castShadow = true;
+					obj.receiveShadow = true;
+				}
+			});
+			this.#chinCamera.position.set(
+				parsed.chinCamPos[0],
+				parsed.chinCamPos[1],
+				parsed.chinCamPos[2],
+			);
+			this.#chinCamera.rotation.set(parsed.chinCamPitch, Math.PI, 0, "YXZ");
+			root.add(this.#chinCamera);
+			this.#container.add(group);
+			this.#model = group;
+			this.#robotRoot = root;
+			this.#genericJoints = parsed.joints;
+			this.#genericTankTracks = parsed.tankTracks;
+			this.#loaded = true;
+			return;
+		}
+
 		const root = group.getObjectByName("RobotRoot");
 		if (!root) {
 			throw new Error(`RobotRoot node missing in ${modelUrl}.`);
@@ -608,6 +887,18 @@ export class ThreeVirtualRobotV2Rig {
 				if (leg.ankleK2) {
 					leg.ankleK2.rotation.set(-kneePitchDelta, 0, 0);
 				}
+			}
+			return;
+		}
+
+		if (this.#activeModelId !== "v2") {
+			this.#robotRoot.position.set(my, mz, mx);
+			this.#robotRoot.quaternion.set(qy, qz, qx, qw);
+			if (this.#genericJoints && pose.jointsDeg.length > 0) {
+				applyGenericJointNodes(this.#genericJoints, pose.jointsDeg);
+			}
+			if (this.#genericTankTracks && pose.jointsDeg.length > 0) {
+				applyGenericTankTracks(this.#genericTankTracks, pose.jointsDeg);
 			}
 			return;
 		}
@@ -817,9 +1108,12 @@ export type ArticulatedRemoteRobotHandle = {
 	readonly modelId: RobotModelId;
 	readonly group: THREE.Group;
 	readonly root: THREE.Object3D;
+	readonly labelHeight?: number;
 	readonly v1Legs?: readonly V1LegNodes[];
 	readonly v2Legs?: Record<"FL" | "FR" | "RL" | "RR", V2LegNodes>;
 	readonly v3Legs?: readonly V3LegNodes[];
+	readonly genericJoints?: readonly GenericRigJointNode[];
+	readonly genericTankTracks?: GenericTankTracksBinding;
 };
 
 /**
@@ -942,6 +1236,28 @@ export function bindArticulatedRobotClone(
 		return { modelId, group, root, v3Legs };
 	}
 
+	if (modelId !== "v2") {
+		const root = group.getObjectByName("RobotRoot");
+		if (!root) {
+			return undefined;
+		}
+		const parsed = parseGenericRigFromGroup(group, root);
+		group.traverse((obj) => {
+			if (obj instanceof THREE.Mesh) {
+				obj.castShadow = true;
+				obj.receiveShadow = true;
+			}
+		});
+		return {
+			modelId,
+			group,
+			root,
+			labelHeight: parsed.labelHeight,
+			genericJoints: parsed.joints,
+			...(parsed.tankTracks ? { genericTankTracks: parsed.tankTracks } : {}),
+		};
+	}
+
 	const root = group.getObjectByName("RobotRoot");
 	if (!root) {
 		return undefined;
@@ -1061,6 +1377,18 @@ export function applyArticulatedRobotThreePose(
 					leg.ankleK2.rotation.set(-kneePitchDelta, 0, 0);
 				}
 			}
+		}
+		return;
+	}
+
+	if (handle.modelId !== "v2") {
+		handle.root.position.copy(positionThree);
+		handle.root.quaternion.copy(rotationXyzw);
+		if (handle.genericJoints && jointsDeg && jointsDeg.length > 0) {
+			applyGenericJointNodes(handle.genericJoints, jointsDeg);
+		}
+		if (handle.genericTankTracks && jointsDeg && jointsDeg.length > 0) {
+			applyGenericTankTracks(handle.genericTankTracks, jointsDeg);
 		}
 		return;
 	}

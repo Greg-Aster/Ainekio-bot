@@ -41,6 +41,7 @@ export class SimulatorViewport {
 
 	#cameraMode: SimulatorCameraMode = "follow";
 	#activeModelId: RobotModelId = "v2";
+	#activeLevelId: SimulatorLevelId = "v2_lab";
 	#orbitTarget = new THREE.Vector3(0, 0.14, 0.12);
 	#orbitYaw = 0.72;
 	#orbitPitch = 0.36;
@@ -91,7 +92,7 @@ export class SimulatorViewport {
 
 		this.#scene = new THREE.Scene();
 		const aspect = width / height;
-		this.#camera = new THREE.PerspectiveCamera(50, aspect, 0.015, 260);
+		this.#camera = new THREE.PerspectiveCamera(50, aspect, 0.015, 520);
 
 		this.#levelBuilder = new LevelSceneBuilder(this.#scene);
 		this.#robotRig = new ThreeVirtualRobotV2Rig(this.#scene, this.#renderer);
@@ -127,16 +128,18 @@ export class SimulatorViewport {
 		await this.#robotRig.load(modelUrl, modelId);
 		this.#followNeedsSnap = true;
 		const spec = FOLLOW_CAMERA_SPECS[modelId];
-		if (modelId === "v3" && this.#orbitDistance < 0.95) {
-			this.#orbitDistance = spec.orbitFocusDistance;
-			this.#orbitTarget.y = Math.max(this.#orbitTarget.y, 0.18);
-			if (this.#cameraMode === "orbit") {
-				this.#syncOrbitCamera();
-			}
+		this.#orbitDistance = spec.orbitFocusDistance;
+		this.#orbitTarget.y = Math.max(
+			spec.minCamY,
+			spec.nominalRootHeight + spec.lookHeight,
+		);
+		if (this.#cameraMode === "orbit") {
+			this.#syncOrbitCamera();
 		}
 	}
 
 	async loadLevel(level: LevelDefinition): Promise<void> {
+		this.#activeLevelId = level.id;
 		await this.#levelBuilder.loadLevel(level);
 		this.#followUserZoomed = false;
 		this.#followYawOffset = 0;
@@ -261,7 +264,7 @@ export class SimulatorViewport {
 	#setOrbitFromVectors(camPos: THREE.Vector3, target: THREE.Vector3): void {
 		this.#orbitTarget.copy(target);
 		const offset = camPos.clone().sub(target);
-		this.#orbitDistance = Math.max(0.22, Math.min(28, offset.length()));
+		this.#orbitDistance = Math.max(0.18, Math.min(48, offset.length()));
 		this.#orbitYaw = Math.atan2(offset.x, offset.z);
 		const horiz = Math.hypot(offset.x, offset.z);
 		this.#orbitPitch = Math.max(
@@ -342,6 +345,16 @@ export class SimulatorViewport {
 				pose.position[1],
 				pose.position[2],
 			);
+			// Keep chase camera inside enclosed indoor arena walls so large rovers/mecha never clip outside room walls!
+			if (this.#activeLevelId === "v2_lab") {
+				desiredPos.x = Math.max(-7.2, Math.min(7.2, desiredPos.x));
+				desiredPos.z = Math.max(-2.65, Math.min(15.2, desiredPos.z));
+				desiredPos.y = Math.min(4.6, desiredPos.y);
+			} else if (this.#activeLevelId === "sci-fi-room") {
+				desiredPos.x = Math.max(-4.6, Math.min(4.6, desiredPos.x));
+				desiredPos.z = Math.max(-4.6, Math.min(4.6, desiredPos.z));
+				desiredPos.y = Math.min(3.6, desiredPos.y);
+			}
 			if (this.#followNeedsSnap) {
 				this.#camera.position.copy(desiredPos);
 				this.#followNeedsSnap = false;

@@ -898,6 +898,7 @@ export class AinekioSimulatorController {
 		readonly forward: number; // -100..100
 		readonly turn: number; // -100..100
 		readonly lateral?: number; // -100..100
+		readonly vertical?: number; // -100..100 (rotorcraft climb / descend)
 		readonly speed: number; // 10..200 (clamped to 100 for crab)
 		readonly gait: WalkGaitMode;
 	}): void {
@@ -910,10 +911,19 @@ export class AinekioSimulatorController {
 			-100,
 			Math.min(100, Math.round(options.lateral ?? 0)),
 		);
+		const vertical = Math.max(
+			-100,
+			Math.min(100, Math.round(options.vertical ?? 0)),
+		);
 		const maxSpeed = options.gait === "crab" ? 100 : 200;
 		const speed = Math.max(10, Math.min(maxSpeed, Math.round(options.speed)));
 
-		if (Math.abs(fwd) < 5 && Math.abs(turn) < 5 && Math.abs(lateral) < 5) {
+		if (
+			Math.abs(fwd) < 5 &&
+			Math.abs(turn) < 5 &&
+			Math.abs(lateral) < 5 &&
+			Math.abs(vertical) < 5
+		) {
 			this.sendStop(false);
 			return;
 		}
@@ -926,8 +936,10 @@ export class AinekioSimulatorController {
 				lateral,
 				turn,
 				speed,
+				...(vertical !== 0 ? { vertical } : {}),
 			});
-			this.#lastCommandLog = `Neural Gait (${this.#neuralGaitModelId}) fwd=${fwd} lat=${lateral} turn=${turn} spd=${speed}%`;
+			const altSuffix = vertical !== 0 ? ` alt=${vertical}` : "";
+			this.#lastCommandLog = `Neural Gait (${this.#neuralGaitModelId}) fwd=${fwd} lat=${lateral} turn=${turn}${altSuffix} spd=${speed}%`;
 			this.#emitSnapshot();
 			return;
 		}
@@ -971,6 +983,9 @@ export class AinekioSimulatorController {
 		};
 		if (options.gait === "crab") {
 			msg.lateral = lateral;
+		}
+		if (vertical !== 0) {
+			msg.vertical = vertical;
 		}
 		if (this.#activeWalkSeq !== null) {
 			msg.update = this.#activeWalkSeq;
@@ -1495,7 +1510,10 @@ export class AinekioSimulatorController {
 		if (msgType === "event" && parsed.name === "assistant_text") {
 			const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
 			if (text) {
-				const robotLabel = `Ainekio ${getRobotModelDescriptor(this.#robotModel).shortName}`;
+				const desc = getRobotModelDescriptor(this.#robotModel);
+				const robotLabel = desc.isOpenRobot
+					? desc.shortName
+					: `Ainekio ${desc.shortName}`;
 				this.#appendCommsMessage({
 					sender: robotLabel,
 					role: "robot",

@@ -207,9 +207,22 @@ const ROBOT_DRIVE_CODES = new Set([
 	"ArrowLeft",
 	"ArrowRight",
 ]);
+const ROTORCRAFT_VERTICAL_CODES = new Set([
+	"Space",
+	"KeyR",
+	"PageUp",
+	"KeyC",
+	"KeyF",
+	"PageDown",
+]);
 const heldDriveKeys = new Set<string>();
+let heldVerticalHudAxis = $state(0);
 let keyboardDriving = false;
 let keyboardLeaseTimer: number | undefined;
+
+function isRotorcraftModel(id: RobotModelId): boolean {
+	return id === "ingenuity" || id === "crazyflie2";
+}
 
 function clearKeyboardLeaseTimer(): void {
 	if (keyboardLeaseTimer !== undefined) {
@@ -244,8 +257,29 @@ function dispatchKeyboardDrive(): void {
 		(heldDriveKeys.has("KeyD") || heldDriveKeys.has("ArrowRight") ? 1 : 0);
 	const strafeKeyAxis =
 		(heldDriveKeys.has("KeyQ") ? 1 : 0) - (heldDriveKeys.has("KeyE") ? 1 : 0);
+	const keyVertAxis = isRotorcraftModel(ui.snapshot.robotModel)
+		? (heldDriveKeys.has("Space") ||
+			heldDriveKeys.has("KeyR") ||
+			heldDriveKeys.has("PageUp")
+				? 1
+				: 0) -
+			(heldDriveKeys.has("KeyC") ||
+			heldDriveKeys.has("KeyF") ||
+			heldDriveKeys.has("PageDown")
+				? 1
+				: 0)
+		: 0;
+	const vertAxis = Math.max(
+		-1,
+		Math.min(1, keyVertAxis !== 0 ? keyVertAxis : heldVerticalHudAxis),
+	);
 
-	if (fwdAxis === 0 && steerAxis === 0 && strafeKeyAxis === 0) {
+	if (
+		fwdAxis === 0 &&
+		steerAxis === 0 &&
+		strafeKeyAxis === 0 &&
+		vertAxis === 0
+	) {
 		if (keyboardDriving) {
 			keyboardDriving = false;
 			clearKeyboardLeaseTimer();
@@ -264,12 +298,14 @@ function dispatchKeyboardDrive(): void {
 	ui.joyY = mag > 1 ? rawY / mag : rawY;
 
 	const forward = fwdAxis * 100;
+	const vertical = vertAxis * 100;
 	if (ui.gait === "crab") {
 		const lateral = (steerAxis !== 0 ? steerAxis : strafeKeyAxis) * 100;
 		controller?.sendWalkCommand({
 			forward,
 			turn: 0,
 			lateral,
+			vertical,
 			speed: Math.min(100, ui.speed),
 			gait: "crab",
 		});
@@ -277,6 +313,7 @@ function dispatchKeyboardDrive(): void {
 		strafeKeyAxis !== 0 &&
 		fwdAxis === 0 &&
 		steerAxis === 0 &&
+		vertAxis === 0 &&
 		ui.snapshot.engineMode === "native"
 	) {
 		controller?.sendWalkCommand({
@@ -291,6 +328,7 @@ function dispatchKeyboardDrive(): void {
 			forward,
 			turn: steerAxis * 100,
 			lateral: strafeKeyAxis * 100,
+			vertical,
 			speed: ui.speed,
 			gait: ui.gait,
 		});
@@ -307,6 +345,7 @@ function dispatchKeyboardDrive(): void {
 
 function releaseAllKeyboardDrive(sendStop = true): void {
 	heldDriveKeys.clear();
+	heldVerticalHudAxis = 0;
 	clearKeyboardLeaseTimer();
 	if (keyboardDriving) {
 		keyboardDriving = false;
@@ -499,13 +538,22 @@ onMount(() => {
 		) {
 			return;
 		}
+		const isVertCode =
+			isRotorcraftModel(ui.snapshot.robotModel) &&
+			ROTORCRAFT_VERTICAL_CODES.has(event.code);
 		if (
 			ui.snapshot.cameraMode === "orbit" ||
-			!ROBOT_DRIVE_CODES.has(event.code)
+			(!ROBOT_DRIVE_CODES.has(event.code) && !isVertCode)
 		) {
 			return;
 		}
-		if (event.code.startsWith("Arrow")) {
+		if (
+			event.code.startsWith("Arrow") ||
+			(isVertCode &&
+				(event.code === "Space" ||
+					event.code === "PageUp" ||
+					event.code === "PageDown"))
+		) {
 			event.preventDefault();
 		}
 		if (!heldDriveKeys.has(event.code)) {
@@ -663,7 +711,7 @@ onMount(() => {
 				} else if (btn === "options") {
 					ctrl.resetPose();
 				} else if (btn === "share") {
-					const models: readonly RobotModelId[] = ["v1", "v2", "v3"];
+					const models = ROBOT_MODEL_CATALOG.map((m) => m.id);
 					const mIdx = models.indexOf(ui.snapshot.robotModel);
 					const nextModel = models[(mIdx + 1) % models.length] ?? "v2";
 					void ctrl.setRobotModel(nextModel);
@@ -682,8 +730,11 @@ onMount(() => {
 
 			const bumperLat =
 				(frame.pressed.l1 ? 100 : 0) + (frame.pressed.r1 ? -100 : 0);
+			const triggerVert = isRotorcraftModel(ui.snapshot.robotModel)
+				? Math.round((frame.r2 - frame.l2) * 100)
+				: 0;
 			const stickMag = Math.hypot(frame.leftX, frame.leftY);
-			if (stickMag > 0.01 || bumperLat !== 0) {
+			if (stickMag > 0.01 || bumperLat !== 0 || Math.abs(triggerVert) >= 8) {
 				if (!ui.joyDragging) {
 					ui.joyX = frame.leftX;
 					ui.joyY = frame.leftY;
@@ -696,12 +747,14 @@ onMount(() => {
 						ui.gait === "crab" ||
 						(bumperLat !== 0 && ui.snapshot.engineMode !== "neural");
 					const gait: WalkGaitMode = forceCrab ? "crab" : ui.gait;
-					const speed = computeGamepadWalkSpeed(
-						ui.speed,
-						frame.l2,
-						frame.r2,
-						gait === "crab",
-					);
+					const speed = isRotorcraftModel(ui.snapshot.robotModel)
+						? ui.speed
+						: computeGamepadWalkSpeed(
+								ui.speed,
+								frame.l2,
+								frame.r2,
+								gait === "crab",
+							);
 					const lateral =
 						ui.gait === "crab"
 							? bumperLat !== 0
@@ -714,6 +767,7 @@ onMount(() => {
 						forward: fwd,
 						turn,
 						lateral,
+						vertical: triggerVert,
 						speed,
 						gait,
 					});
@@ -856,11 +910,15 @@ function sendWalkFromJoystick(nx: number, ny: number, force = false): void {
 	lastWalkDispatchMs = now;
 	const forward = Math.round(-ny * 100);
 	const steer = Math.round(-nx * 100);
+	const vertical = isRotorcraftModel(ui.snapshot.robotModel)
+		? heldVerticalHudAxis * 100
+		: 0;
 	if (ui.gait === "crab") {
 		controller?.sendWalkCommand({
 			forward,
 			turn: 0,
 			lateral: steer,
+			vertical,
 			speed: Math.min(100, ui.speed),
 			gait: "crab",
 		});
@@ -868,6 +926,7 @@ function sendWalkFromJoystick(nx: number, ny: number, force = false): void {
 		controller?.sendWalkCommand({
 			forward,
 			turn: steer,
+			vertical,
 			speed: ui.speed,
 			gait: ui.gait,
 		});
@@ -929,7 +988,82 @@ function onJoystickUp(event: PointerEvent): void {
 	}
 	ui.joyX = 0;
 	ui.joyY = 0;
-	controller?.sendStop(false);
+	if (heldVerticalHudAxis !== 0) {
+		dispatchKeyboardDrive();
+	} else {
+		controller?.sendStop(false);
+	}
+}
+
+function startDroneAltitudeHold(dir: 1 | -1, event?: PointerEvent): void {
+	if (!ui.snapshot.ready || !isRotorcraftModel(ui.snapshot.robotModel)) {
+		return;
+	}
+	if (event) {
+		try {
+			(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		} catch {
+			// ignore synthetic pointers
+		}
+	}
+	heldVerticalHudAxis = dir;
+	if (ui.joyDragging) {
+		sendWalkFromJoystick(ui.joyX, ui.joyY, true);
+	} else {
+		dispatchKeyboardDrive();
+	}
+}
+
+function stopDroneAltitudeHold(event?: PointerEvent): void {
+	if (event) {
+		const el = event.currentTarget as HTMLElement;
+		try {
+			if (el.hasPointerCapture(event.pointerId)) {
+				el.releasePointerCapture(event.pointerId);
+			}
+		} catch {
+			// ignore
+		}
+	}
+	if (heldVerticalHudAxis === 0) {
+		return;
+	}
+	heldVerticalHudAxis = 0;
+	if (ui.joyDragging) {
+		sendWalkFromJoystick(ui.joyX, ui.joyY, true);
+	} else {
+		dispatchKeyboardDrive();
+	}
+}
+
+function triggerSandboxPush(kind: "+X" | "+Y" | "-Y" | "shake"): void {
+	const mKg = Math.max(0.025, activeRobot.massKg);
+	const hM = Math.max(0.06, activeRobot.spawnZ);
+	const weightN = mKg * 9.81;
+	const durMs = Math.round(
+		Math.max(240, Math.min(900, 780 * Math.sqrt(hM / 9.81))),
+	);
+	if (kind === "shake") {
+		const fLift = weightN * 1.72;
+		const tShake = weightN * hM * 0.25;
+		controller?.applyWrench(
+			[0, 0, fLift],
+			[tShake, -tShake * 0.8, tShake * 0.5],
+			Math.max(420, durMs),
+			"Pick Up & Shake",
+		);
+		return;
+	}
+	const fPush = Math.max(weightN * 1.25, mKg < 0.7 ? 4.5 : 0);
+	const fUp = weightN * 0.06;
+	const tTip = weightN * hM * 0.14;
+	if (kind === "+X") {
+		controller?.applyWrench([fPush, 0, fUp], [0, tTip, 0], durMs, "Push +X");
+	} else if (kind === "+Y") {
+		controller?.applyWrench([0, fPush, fUp], [-tTip, 0, 0], durMs, "Push +Y");
+	} else {
+		controller?.applyWrench([0, -fPush, fUp], [tTip, 0, 0], durMs, "Push -Y");
+	}
 }
 
 function triggerQuickWalk(forward: number, turn: number): void {
@@ -1016,7 +1150,26 @@ function servoBarPct(deg: number | undefined): number {
 	return Math.max(4, Math.min(96, ((deg + 90) / 180) * 100));
 }
 
+const ROBOT_CATEGORY_GROUPS = (() => {
+	const groups: Array<{
+		readonly category: string;
+		readonly items: typeof ROBOT_MODEL_CATALOG;
+	}> = [];
+	const seen = new Map<string, (typeof ROBOT_MODEL_CATALOG)[number][]>();
+	for (const r of ROBOT_MODEL_CATALOG) {
+		let bucket = seen.get(r.category);
+		if (!bucket) {
+			bucket = [];
+			seen.set(r.category, bucket);
+			groups.push({ category: r.category, items: bucket });
+		}
+		bucket.push(r);
+	}
+	return groups;
+})();
+
 const activeRobot = $derived(getRobotModelDescriptor(ui.snapshot.robotModel));
+const isRotorcraft = $derived(isRotorcraftModel(ui.snapshot.robotModel));
 const isNeuralEngine = $derived(ui.snapshot.engineMode === "neural");
 const telemetry = $derived(ui.snapshot.state);
 const showLabels = $derived(ui.hud.showLabels);
@@ -1042,7 +1195,9 @@ const mobileCameraLabel = $derived(
 			? "Follow"
 			: "POV",
 );
-const waveMotionId = $derived(activeRobot.id === "v2" ? "wave" : "wave_fr");
+const waveMotionId = $derived(
+	activeRobot.id === "v1" || activeRobot.id === "v3" ? "wave_fr" : "wave",
+);
 const clipButtons = $derived(
 	ui.snapshot.availableClips.filter(
 		(clip) => clip !== "stand" && clip !== "neutral",
@@ -1099,14 +1254,18 @@ const bodyControlStatusText = $derived(
 		{#if !ui.isMobile}
 			<div
 				class="brand-group"
-				title={`MuJoCo 500 Hz · ${activeRobot.jointCount}-Servo · ${isNeuralEngine ? "Neural Gait + Pose" : "Legacy Native"}${telemetry ? ` · ${telemetry.stepMs.toFixed(2)} ms/step` : ""}`}
+				title={`MuJoCo 500 Hz · ${activeRobot.dimensionsLabel} · ${activeRobot.jointCount} DOF · License: ${activeRobot.license}${telemetry ? ` · ${telemetry.stepMs.toFixed(2)} ms/step` : ""}`}
 			>
 				<span class="brand-dot" class:online={ui.snapshot.ready}></span>
 				<div>
-					<div class="brand-title">AINEKIO {activeRobot.shortName}</div>
+					<div class="brand-title">
+						{activeRobot.isOpenRobot
+							? activeRobot.shortName.toUpperCase()
+							: `AINEKIO ${activeRobot.shortName}`}
+					</div>
 					{#if showLabels}
 						<div class="brand-sub">
-							500 Hz · {activeRobot.jointCount}J · {isNeuralEngine ? "Neural" : "Native"}
+							{activeRobot.dimensionsLabel} · {activeRobot.jointCount}J
 							{#if telemetry}
 								· {telemetry.stepMs.toFixed(1)} ms
 							{/if}
@@ -1116,17 +1275,25 @@ const bodyControlStatusText = $derived(
 			</div>
 
 			<div class="top-selectors">
-				<label class="level-picker robot-picker" title="Select Robot Model">
+				<label class="level-picker robot-picker" title="Select Robot Model (Lazy-Loaded)">
 					<span class="sr-only">Robot Model</span>
 					<select
 						data-testid="robot-select"
 						value={ui.snapshot.robotModel}
 						onchange={handleRobotChange}
 					>
-						{#each ROBOT_MODEL_CATALOG as robot}
-							<option value={robot.id} disabled={!robot.ready}>
-								{showLabels ? robot.name : `Ainekio ${robot.shortName}`}
-							</option>
+						{#each ROBOT_CATEGORY_GROUPS as grp}
+							<optgroup label={grp.category}>
+								{#each grp.items as robot}
+									<option value={robot.id} disabled={!robot.ready}>
+										{showLabels
+											? robot.name
+											: robot.isOpenRobot
+												? robot.shortName
+												: `Ainekio ${robot.shortName}`}
+									</option>
+								{/each}
+							</optgroup>
 						{/each}
 					</select>
 				</label>
@@ -1480,10 +1647,14 @@ const bodyControlStatusText = $derived(
 						value={ui.snapshot.robotModel}
 						onchange={handleRobotChange}
 					>
-						{#each ROBOT_MODEL_CATALOG as robot}
-							<option value={robot.id} disabled={!robot.ready}>
-								{robot.shortName}
-							</option>
+						{#each ROBOT_CATEGORY_GROUPS as grp}
+							<optgroup label={grp.category}>
+								{#each grp.items as robot}
+									<option value={robot.id} disabled={!robot.ready}>
+										{robot.shortName}
+									</option>
+								{/each}
+							</optgroup>
 						{/each}
 					</select>
 				</label>
@@ -2540,6 +2711,46 @@ const bodyControlStatusText = $derived(
 									</button>
 								</div>
 
+								{#if isRotorcraft}
+									<div class="drone-alt-row" data-testid="drone-alt-controls">
+										<button
+											type="button"
+											class="btn sm icon-drive-btn drone-alt-btn"
+											class:active={heldVerticalHudAxis > 0 ||
+												heldDriveKeys.has("Space") ||
+												heldDriveKeys.has("KeyR") ||
+												heldDriveKeys.has("PageUp")}
+											data-testid="btn-drone-up"
+											title="Hold to Climb Up (Space / R / PgUp)"
+											aria-label="Climb Up"
+											onpointerdown={(e) => startDroneAltitudeHold(1, e)}
+											onpointerup={stopDroneAltitudeHold}
+											onpointercancel={stopDroneAltitudeHold}
+										>
+											<span>▲ Up</span>
+										</button>
+										<span class="drone-alt-readout" data-testid="drone-alt-readout">
+											Alt {telemetry ? `${telemetry.rootPosMj[2].toFixed(2)}m` : "--"}
+										</span>
+										<button
+											type="button"
+											class="btn sm icon-drive-btn drone-alt-btn"
+											class:active={heldVerticalHudAxis < 0 ||
+												heldDriveKeys.has("KeyC") ||
+												heldDriveKeys.has("KeyF") ||
+												heldDriveKeys.has("PageDown")}
+											data-testid="btn-drone-down"
+											title="Hold to Descend / Land (C / F / PgDn)"
+											aria-label="Descend Down"
+											onpointerdown={(e) => startDroneAltitudeHold(-1, e)}
+											onpointerup={stopDroneAltitudeHold}
+											onpointercancel={stopDroneAltitudeHold}
+										>
+											<span>▼ Down</span>
+										</button>
+									</div>
+								{/if}
+
 								<div class="posture-row">
 									<button
 										type="button"
@@ -2796,8 +3007,7 @@ const bodyControlStatusText = $derived(
 								class="btn sm icon-text-btn"
 								data-testid="btn-push-x"
 								title="Apply forward +X impulse wrench"
-								onclick={() =>
-									controller?.applyWrench([4.5, 0, 0.3], [0, 0.12, 0], 240, "Push +X")}
+								onclick={() => triggerSandboxPush("+X")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>+X</span>
@@ -2805,9 +3015,9 @@ const bodyControlStatusText = $derived(
 							<button
 								type="button"
 								class="btn sm icon-text-btn"
+								data-testid="btn-push-y"
 								title="Apply lateral +Y impulse wrench"
-								onclick={() =>
-									controller?.applyWrench([0, 4.2, 0.2], [0, 0.15, 0], 240, "Push +Y")}
+								onclick={() => triggerSandboxPush("+Y")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>+Y</span>
@@ -2815,9 +3025,9 @@ const bodyControlStatusText = $derived(
 							<button
 								type="button"
 								class="btn sm icon-text-btn"
+								data-testid="btn-push-ny"
 								title="Apply lateral -Y impulse wrench"
-								onclick={() =>
-									controller?.applyWrench([0, -4.2, 0.2], [-0.15, 0, 0], 240, "Push -Y")}
+								onclick={() => triggerSandboxPush("-Y")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>-Y</span>
@@ -2827,8 +3037,7 @@ const bodyControlStatusText = $derived(
 								class="btn sm icon-text-btn"
 								data-testid="btn-shake"
 								title="Lift and shake robot body"
-								onclick={() =>
-									controller?.applyWrench([0, 0, 9.5], [0.22, -0.18, 0.12], 420, "Pick Up & Shake")}
+								onclick={() => triggerSandboxPush("shake")}
 							>
 								<HudIcon name="shake-wrench" size={13} />
 								<span>Shake</span>
@@ -3017,6 +3226,8 @@ const bodyControlStatusText = $derived(
 				<span class="controls-hint">
 					{#if ui.snapshot.cameraMode === "orbit"}
 						Drag Orbit · Shift+Drag Pan · WASD Fly
+					{:else if isRotorcraft}
+						WASD / Arrows Fly · Space/R Up · C/F Down · Q/E Strafe
 					{:else}
 						WASD / Arrows Drive · Q/E Strafe
 					{/if}
@@ -3057,6 +3268,37 @@ const bodyControlStatusText = $derived(
 						<span class="joy-label left">◀</span>
 						<span class="joy-label right">▶</span>
 					</div>
+					{#if isRotorcraft}
+						<div class="mobile-drone-alt-col" data-testid="drone-alt-controls">
+							<button
+								type="button"
+								class="mobile-drone-alt-btn"
+								class:active={heldVerticalHudAxis > 0}
+								data-testid="btn-drone-up"
+								aria-label="Climb Up"
+								onpointerdown={(e) => startDroneAltitudeHold(1, e)}
+								onpointerup={stopDroneAltitudeHold}
+								onpointercancel={stopDroneAltitudeHold}
+							>
+								▲
+							</button>
+							<span class="mobile-drone-alt-val" data-testid="drone-alt-readout">
+								{telemetry ? `${telemetry.rootPosMj[2].toFixed(1)}m` : "--"}
+							</span>
+							<button
+								type="button"
+								class="mobile-drone-alt-btn"
+								class:active={heldVerticalHudAxis < 0}
+								data-testid="btn-drone-down"
+								aria-label="Descend Down"
+								onpointerdown={(e) => startDroneAltitudeHold(-1, e)}
+								onpointerup={stopDroneAltitudeHold}
+								onpointercancel={stopDroneAltitudeHold}
+							>
+								▼
+							</button>
+						</div>
+					{/if}
 				</div>
 
 				{#if ui.hud.openPanels.comms}
@@ -3437,8 +3679,7 @@ const bodyControlStatusText = $derived(
 								type="button"
 								class="btn m-btn icon-text-btn"
 								data-testid="btn-push-x"
-								onclick={() =>
-									controller?.applyWrench([4.5, 0, 0.3], [0, 0.12, 0], 240, "Push +X")}
+								onclick={() => triggerSandboxPush("+X")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>+X</span>
@@ -3446,8 +3687,8 @@ const bodyControlStatusText = $derived(
 							<button
 								type="button"
 								class="btn m-btn icon-text-btn"
-								onclick={() =>
-									controller?.applyWrench([0, 4.2, 0.2], [0, 0.15, 0], 240, "Push +Y")}
+								data-testid="btn-push-y"
+								onclick={() => triggerSandboxPush("+Y")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>+Y</span>
@@ -3455,8 +3696,8 @@ const bodyControlStatusText = $derived(
 							<button
 								type="button"
 								class="btn m-btn icon-text-btn"
-								onclick={() =>
-									controller?.applyWrench([0, -4.2, 0.2], [-0.15, 0, 0], 240, "Push -Y")}
+								data-testid="btn-push-ny"
+								onclick={() => triggerSandboxPush("-Y")}
 							>
 								<HudIcon name="push" size={13} />
 								<span>-Y</span>
@@ -3465,8 +3706,7 @@ const bodyControlStatusText = $derived(
 								type="button"
 								class="btn m-btn icon-text-btn"
 								data-testid="btn-shake"
-								onclick={() =>
-									controller?.applyWrench([0, 0, 9.5], [0.22, -0.18, 0.12], 420, "Pick Up & Shake")}
+								onclick={() => triggerSandboxPush("shake")}
 							>
 								<HudIcon name="shake-wrench" size={13} />
 								<span>Shake</span>
@@ -5911,5 +6151,76 @@ const bodyControlStatusText = $derived(
 		font-size: 11.5px;
 		font-style: italic;
 		color: #fde68a;
+	}
+	.drone-alt-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 5px;
+		margin-top: 4px;
+		padding: 3px 4px;
+		border-radius: 8px;
+		background: rgba(14, 116, 144, 0.18);
+		border: 1px solid rgba(56, 189, 248, 0.32);
+	}
+	.drone-alt-btn {
+		flex: 1;
+		font-weight: 700;
+		font-size: 11px;
+		touch-action: none;
+		user-select: none;
+	}
+	.drone-alt-btn.active {
+		background: rgba(14, 165, 233, 0.36);
+		border-color: rgba(125, 211, 252, 0.85);
+		color: #f0f9ff;
+	}
+	.drone-alt-readout {
+		font-size: 10.5px;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: #7dd3fc;
+		padding: 0 3px;
+		white-space: nowrap;
+	}
+	.mobile-drive-pad {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.mobile-drone-alt-col {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: space-between;
+		gap: 3px;
+		padding: 3px;
+		border-radius: 10px;
+		background: rgba(8, 15, 28, 0.82);
+		border: 1px solid rgba(56, 189, 248, 0.35);
+	}
+	.mobile-drone-alt-btn {
+		width: 32px;
+		height: 30px;
+		border-radius: 7px;
+		border: 1px solid rgba(148, 163, 184, 0.3);
+		background: rgba(30, 41, 59, 0.85);
+		color: #e2e8f0;
+		font-size: 12px;
+		font-weight: 700;
+		cursor: pointer;
+		touch-action: none;
+		user-select: none;
+	}
+	.mobile-drone-alt-btn.active {
+		background: rgba(14, 165, 233, 0.45);
+		border-color: rgba(125, 211, 252, 0.9);
+		color: #ffffff;
+	}
+	.mobile-drone-alt-val {
+		font-size: 9.5px;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+		color: #7dd3fc;
 	}
 </style>

@@ -1,0 +1,42 @@
+<mujoco model="turtlebot3">
+  <compiler angle="radian" coordinate="local" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" iterations="25" solver="Newton"/>
+  <default>
+    <geom condim="3" friction="0.95 0.015 0.002" margin="0"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="40 40 0.05" contype="1" conaffinity="3" friction="0.95 0.015 0.002" solref="0.014 1.0" rgba="0.78 0.80 0.84 1"/>
+    <body name="torso" pos="0 0 0.03300">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="0.8" diaginertia="0.00164599 0.00122626 0.00165494"/>
+      <site name="imu" pos="0 0 0" size="0.01"/>
+      <geom name="chassis_col" type="box" pos="-0.032 0 0.058" size="0.068 0.070 0.068" contype="1" conaffinity="1" friction="0.4 0.005 0.001"/>
+      <geom name="foot_2" type="sphere" pos="0.030 0 -0.024" size="0.009" contype="1" conaffinity="1" priority="2" friction="0.025 0.0005 0.0002"/>
+      <geom name="foot_3" type="sphere" pos="-0.082 0 -0.024" size="0.009" contype="1" conaffinity="1" priority="2" friction="0.025 0.0005 0.0002"/>
+      <body name="b_0_left_wheel" pos="0.0 0.08 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.06" diaginertia="2.13358e-05 1.73205e-05 1.58317e-05"/>
+        <joint name="j_0" type="hinge" axis="0 1 0" limited="false" damping="0.005" armature="0.0015"/>
+        <geom name="foot_0" type="cylinder" pos="0 0 0" euler="1.570796 0 0" size="0.033 0.009" contype="1" conaffinity="1" friction="1.25 0.01 0.002"/>
+      </body>
+      <body name="b_1_right_wheel" pos="0.0 -0.08 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.06" diaginertia="2.13358e-05 1.73205e-05 1.58317e-05"/>
+        <joint name="j_1" type="hinge" axis="0 1 0" limited="false" damping="0.005" armature="0.0015"/>
+        <geom name="foot_1" type="cylinder" pos="0 0 0" euler="1.570796 0 0" size="0.033 0.009" contype="1" conaffinity="1" friction="1.25 0.01 0.002"/>
+      </body>
+      <body name="b_2_lidar_spin" pos="-0.032 0.0 0.149" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.08" diaginertia="2.84477e-05 2.30939e-05 2.1109e-05"/>
+        <joint name="j_2" type="hinge" axis="0 0 1" limited="false" damping="0.002" armature="0.0005"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <velocity name="act_0" joint="j_0" kv="0.65" ctrlrange="-80 80" forcerange="-3.5 3.5"/>
+    <velocity name="act_1" joint="j_1" kv="0.65" ctrlrange="-80 80" forcerange="-3.5 3.5"/>
+    <velocity name="act_2" joint="j_2" kv="0.05" ctrlrange="-80 80" forcerange="-0.4 0.4"/>
+  </actuator>
+  <sensor>
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <accelerometer name="imu_accel" site="imu"/>
+  </sensor>
+</mujoco>

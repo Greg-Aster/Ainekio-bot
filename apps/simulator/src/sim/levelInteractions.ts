@@ -7,15 +7,16 @@
  * for both the Cockpit HUD and Three.js `LevelSceneBuilder` visual effects.
  */
 
-import type {
-	AchievementSuitability,
-	DynamicPropPose,
-	LevelAchievementView,
-	LevelInteractiveState,
-	RobotModelId,
-	RobotTelemetryState,
-	SimulatorBannerToast,
-	SimulatorLevelId,
+import {
+	type AchievementSuitability,
+	type DynamicPropPose,
+	type LevelAchievementView,
+	type LevelInteractiveState,
+	type RobotModelId,
+	type RobotTelemetryState,
+	type SimulatorBannerToast,
+	type SimulatorLevelId,
+	getRobotModelDescriptor,
 } from "./contracts";
 
 export type InteractionStorageLike = {
@@ -803,12 +804,7 @@ export class LevelInteractionTracker {
 		const tx = my;
 		const ty = mz;
 		const tz = mx;
-		const baseRootH =
-			this.#robotModel === "v3"
-				? 0.182
-				: this.#robotModel === "v1"
-					? 0.058
-					: 0.066;
+		const baseRootH = getRobotModelDescriptor(this.#robotModel).spawnZ;
 		const elevAboveFloor = ty - baseRootH;
 		const props = telemetry.dynamicProps;
 
@@ -1164,7 +1160,7 @@ export class LevelInteractionTracker {
 					dirty = true;
 				}
 			} else if (
-				this.#robotModel !== "v3" &&
+				getRobotModelDescriptor(this.#robotModel).massKg < 1.5 &&
 				!this.#heavyStrainNotified &&
 				Math.hypot(tx - hbx, tz - hbz) <= 0.34 &&
 				Math.hypot(hbx - -1.85, hbz - 6.05) < 0.05

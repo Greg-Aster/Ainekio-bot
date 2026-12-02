@@ -1,0 +1,91 @@
+<mujoco model="solo12">
+  <compiler angle="radian" coordinate="local" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" iterations="25" solver="Newton"/>
+  <default>
+    <geom condim="3" friction="0.95 0.015 0.002" margin="0"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="40 40 0.05" contype="1" conaffinity="3" friction="0.95 0.015 0.002" solref="0.014 1.0" rgba="0.78 0.80 0.84 1"/>
+    <body name="torso" pos="0 0 0.24200">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="1.16" diaginertia="0.00807662 0.013541 0.0152136"/>
+      <site name="imu" pos="0 0 0" size="0.01"/>
+      <geom name="torso_col" type="box" pos="0 0 0" size="0.19 0.085 0.032" contype="1" conaffinity="1" friction="0.6 0.005 0.001"/>
+      <body name="b_0_fl_haa" pos="0.2141 0.0875 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.14" diaginertia="0.000171652 0.000255771 0.0002342"/>
+        <joint name="j_0" type="hinge" axis="1 0 0" range="-0.9 0.9" damping="0.06" armature="0.003"/>
+        <body name="b_1_fl_hfe" pos="-0.0195 0.014 0.0" quat="1 0 0 0">
+          <inertial pos="0 0 0" mass="0.15" diaginertia="0.000183913 0.00027404 0.000250928"/>
+          <joint name="j_1" type="hinge" axis="0 1 0" range="-1.9 1.9" damping="0.06" armature="0.003"/>
+          <body name="b_2_fl_kfe" pos="0.0 0.03745 -0.16" quat="1 0 0 0">
+            <inertial pos="0 0 0" mass="0.12" diaginertia="0.00014713 0.000219232 0.000200743"/>
+            <joint name="j_2" type="hinge" axis="0 1 0" range="-2.6 2.6" damping="0.06" armature="0.003"/>
+            <geom name="shank_2" type="capsule" fromto="0 0.0090 -0.02 0 0.0090 -0.145" size="0.011" contype="1" conaffinity="1"/>
+            <geom name="foot_2" type="sphere" pos="0 0.0090 -0.160" size="0.016" contype="1" conaffinity="1" friction="1.05 0.015 0.002"/>
+          </body>
+        </body>
+      </body>
+      <body name="b_3_fr_haa" pos="0.2141 -0.0875 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.14" diaginertia="0.000171652 0.000255771 0.0002342"/>
+        <joint name="j_3" type="hinge" axis="1 0 0" range="-0.9 0.9" damping="0.06" armature="0.003"/>
+        <body name="b_4_fr_hfe" pos="-0.0195 -0.014 0.0" quat="1 0 0 0">
+          <inertial pos="0 0 0" mass="0.15" diaginertia="0.000183913 0.00027404 0.000250928"/>
+          <joint name="j_4" type="hinge" axis="0 1 0" range="-1.9 1.9" damping="0.06" armature="0.003"/>
+          <body name="b_5_fr_kfe" pos="0.0 -0.03745 -0.16" quat="1 0 0 0">
+            <inertial pos="0 0 0" mass="0.12" diaginertia="0.00014713 0.000219232 0.000200743"/>
+            <joint name="j_5" type="hinge" axis="0 1 0" range="-2.6 2.6" damping="0.06" armature="0.003"/>
+            <geom name="shank_5" type="capsule" fromto="0 -0.0090 -0.02 0 -0.0090 -0.145" size="0.011" contype="1" conaffinity="1"/>
+            <geom name="foot_3" type="sphere" pos="0 -0.0090 -0.160" size="0.016" contype="1" conaffinity="1" friction="1.05 0.015 0.002"/>
+          </body>
+        </body>
+      </body>
+      <body name="b_6_hl_haa" pos="-0.2141 0.0875 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.14" diaginertia="0.000171652 0.000255771 0.0002342"/>
+        <joint name="j_6" type="hinge" axis="1 0 0" range="-0.9 0.9" damping="0.06" armature="0.003"/>
+        <body name="b_7_hl_hfe" pos="0.0195 0.014 0.0" quat="1 0 0 0">
+          <inertial pos="0 0 0" mass="0.15" diaginertia="0.000183913 0.00027404 0.000250928"/>
+          <joint name="j_7" type="hinge" axis="0 1 0" range="-1.9 1.9" damping="0.06" armature="0.003"/>
+          <body name="b_8_hl_kfe" pos="0.0 0.03745 -0.16" quat="1 0 0 0">
+            <inertial pos="0 0 0" mass="0.12" diaginertia="0.00014713 0.000219232 0.000200743"/>
+            <joint name="j_8" type="hinge" axis="0 1 0" range="-2.6 2.6" damping="0.06" armature="0.003"/>
+            <geom name="shank_8" type="capsule" fromto="0 0.0090 -0.02 0 0.0090 -0.145" size="0.011" contype="1" conaffinity="1"/>
+            <geom name="foot_0" type="sphere" pos="0 0.0090 -0.160" size="0.016" contype="1" conaffinity="1" friction="1.05 0.015 0.002"/>
+          </body>
+        </body>
+      </body>
+      <body name="b_9_hr_haa" pos="-0.2141 -0.0875 0.0" quat="1 0 0 0">
+        <inertial pos="0 0 0" mass="0.14" diaginertia="0.000171652 0.000255771 0.0002342"/>
+        <joint name="j_9" type="hinge" axis="1 0 0" range="-0.9 0.9" damping="0.06" armature="0.003"/>
+        <body name="b_10_hr_hfe" pos="0.0195 -0.014 0.0" quat="1 0 0 0">
+          <inertial pos="0 0 0" mass="0.15" diaginertia="0.000183913 0.00027404 0.000250928"/>
+          <joint name="j_10" type="hinge" axis="0 1 0" range="-1.9 1.9" damping="0.06" armature="0.003"/>
+          <body name="b_11_hr_kfe" pos="0.0 -0.03745 -0.16" quat="1 0 0 0">
+            <inertial pos="0 0 0" mass="0.12" diaginertia="0.00014713 0.000219232 0.000200743"/>
+            <joint name="j_11" type="hinge" axis="0 1 0" range="-2.6 2.6" damping="0.06" armature="0.003"/>
+            <geom name="shank_11" type="capsule" fromto="0 -0.0090 -0.02 0 -0.0090 -0.145" size="0.011" contype="1" conaffinity="1"/>
+            <geom name="foot_1" type="sphere" pos="0 -0.0090 -0.160" size="0.016" contype="1" conaffinity="1" friction="1.05 0.015 0.002"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="act_0" joint="j_0" kp="18.0" kv="0.75" ctrlrange="-0.9 0.9" forcerange="-9.5 9.5"/>
+    <position name="act_1" joint="j_1" kp="18.0" kv="0.75" ctrlrange="-1.9 1.9" forcerange="-9.5 9.5"/>
+    <position name="act_2" joint="j_2" kp="18.0" kv="0.75" ctrlrange="-2.6 2.6" forcerange="-9.5 9.5"/>
+    <position name="act_3" joint="j_3" kp="18.0" kv="0.75" ctrlrange="-0.9 0.9" forcerange="-9.5 9.5"/>
+    <position name="act_4" joint="j_4" kp="18.0" kv="0.75" ctrlrange="-1.9 1.9" forcerange="-9.5 9.5"/>
+    <position name="act_5" joint="j_5" kp="18.0" kv="0.75" ctrlrange="-2.6 2.6" forcerange="-9.5 9.5"/>
+    <position name="act_6" joint="j_6" kp="18.0" kv="0.75" ctrlrange="-0.9 0.9" forcerange="-9.5 9.5"/>
+    <position name="act_7" joint="j_7" kp="18.0" kv="0.75" ctrlrange="-1.9 1.9" forcerange="-9.5 9.5"/>
+    <position name="act_8" joint="j_8" kp="18.0" kv="0.75" ctrlrange="-2.6 2.6" forcerange="-9.5 9.5"/>
+    <position name="act_9" joint="j_9" kp="18.0" kv="0.75" ctrlrange="-0.9 0.9" forcerange="-9.5 9.5"/>
+    <position name="act_10" joint="j_10" kp="18.0" kv="0.75" ctrlrange="-1.9 1.9" forcerange="-9.5 9.5"/>
+    <position name="act_11" joint="j_11" kp="18.0" kv="0.75" ctrlrange="-2.6 2.6" forcerange="-9.5 9.5"/>
+  </actuator>
+  <sensor>
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <accelerometer name="imu_accel" site="imu"/>
+  </sensor>
+</mujoco>
