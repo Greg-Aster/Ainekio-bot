@@ -12,12 +12,17 @@ import {
 	type DynamicPropPose,
 	type LevelAchievementView,
 	type LevelInteractiveState,
+	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
 	type RobotTelemetryState,
 	type SimulatorBannerToast,
 	type SimulatorLevelId,
 	getRobotModelDescriptor,
 } from "./contracts";
+
+const VALID_PERSISTED_ROBOT_IDS = new Set<string>(
+	ROBOT_MODEL_CATALOG.map((m) => m.id),
+);
 
 export type InteractionStorageLike = {
 	getItem(key: string): string | null;
@@ -531,6 +536,104 @@ const LEVEL_ACHIEVEMENTS: readonly AchievementDef[] = [
 		jokeQuote: "Paranormal investigators will blame ghosts for that.",
 	},
 
+	// ---- Mars · Jezero Crater 1:1 NASA HiRISE (mars_jezero) ----
+	{
+		id: "mars_rock_garden",
+		levelId: "mars_jezero",
+		title: "Adirondack Basalt Bench",
+		description:
+			"Climb the stepped Martian basalt proving slabs (-23.4 m, -19.0 m) up to the +0.54 m upper bench.",
+		icon: "🪨",
+		suitability: "all",
+		suitabilityLabel: "Suspension & Gait Trial",
+		jokeQuote:
+			"Rocker-bogie & 0.38g footing verified — JPL mobility engineers approve.",
+	},
+	{
+		id: "mars_sample_cache",
+		levelId: "mars_jezero",
+		title: "Three Forks Sample Depot",
+		description:
+			"Nudge or roll a dynamic Titanium Mars Sample Tube onto the glowing golden recovery pad (+36 m, +28 m).",
+		icon: "🧪",
+		suitability: "all",
+		suitabilityLabel: "0.38g Physics Prop",
+		jokeQuote:
+			"Titanium sample tube cached! Please wait 7–10 Earth years for Mars Sample Return.",
+	},
+	{
+		id: "mars_wright_airfield",
+		levelId: "mars_jezero",
+		title: "Wright Brothers Field",
+		description:
+			"Reach Ingenuity's historic Martian runway strip (+72 m, -18 m) across the Jezero regolith plain.",
+		icon: "🚁",
+		suitability: "all",
+		suitabilityLabel: "Flight Zone JZRO",
+		jokeQuote:
+			"ICAO Airport Code JZRO reached — first powered flight on another world!",
+	},
+	{
+		id: "mars_skycrane_wreck",
+		levelId: "mars_jezero",
+		title: "Seven Minutes of Terror",
+		description:
+			"Trek 152 m NE to inspect the crashed NASA Skycrane Descent Stage wreck (+118 m, -96 m).",
+		icon: "🚀",
+		suitability: "all",
+		suitabilityLabel: "152m Rover Traverse",
+		jokeQuote:
+			"Skycrane retro-thrusters cold — Kapton foil shiny, warranty definitely voided.",
+	},
+	{
+		id: "mars_belva_crater",
+		levelId: "mars_jezero",
+		title: "Belva Impact Crater",
+		description:
+			"Cross the raised ejecta rim and descend into the -10 m Belva Crater bowl (+165 m, +140 m) to inspect the iron meteorite.",
+		icon: "☄️",
+		suitability: "all",
+		suitabilityLabel: "92m Crater Descent",
+		jokeQuote:
+			"Iron-nickel meteorite logged at crater floor! Now let's see those motors climb back out.",
+	},
+	{
+		id: "mars_delta_terrace",
+		levelId: "mars_jezero",
+		title: "Ancient River Delta Trail",
+		description:
+			"Follow the 3-waypoint Neretva Alluvial Fan trail climbing +16 m onto the 3.5-billion-year-old Jezero Western Delta (-310 m, -295 m).",
+		icon: "🌊",
+		suitability: "all",
+		suitabilityLabel: "3-Waypoint Expedition",
+		jokeQuote:
+			"3.5 billion years ago this was beachfront property. Zero fossilized crabs found... yet.",
+	},
+	{
+		id: "mars_kodiak_summit",
+		levelId: "mars_jezero",
+		title: "Summit of Kodiak Butte (+77m)",
+		description:
+			"Conquer the +77.2 m flat-topped plateau of Kodiak Butte (-314 m, +93 m) via the Western Delta back-ridge ramp or Ingenuity flight.",
+		icon: "🏔️",
+		suitability: "all",
+		suitabilityLabel: "Apex · +77.2m Mesa",
+		jokeQuote:
+			"77.2 meters above Octavia E. Butler Landing — undisputed monarch of Jezero Crater!",
+	},
+	{
+		id: "mars_odyssey_250m",
+		levelId: "mars_jezero",
+		title: "Red Planet Odyssey (250m)",
+		description:
+			"Accumulate 250 meters of overland or aerial traverse across the 960×960 m Jezero Crater map.",
+		icon: "🧭",
+		suitability: "all",
+		suitabilityLabel: "Planetary Odometer",
+		jokeQuote:
+			"250 Martian meters logged — officially faster than Perseverance's daily Sol drive!",
+	},
+
 	// ---- Classic Worlds (1 exploration achievement each so every level participates) ----
 	{
 		id: "obs_explore",
@@ -618,6 +721,9 @@ export class LevelInteractionTracker {
 	readonly #canyonTrailStage = new Map<string, number>();
 	readonly #notifiedSurvivorsThisRun = new Set<string>();
 	readonly #insideBodyIds = new Set<string>();
+	#marsDeltaStage = 0;
+	#marsOdometerM = 0;
+	#marsLastPosXZ: readonly [number, number] | null = null;
 	#coneTipNotified = false;
 	#bridgeOnDeck = false;
 	#beamEntrySide: "south" | "north" | null = null;
@@ -652,8 +758,8 @@ export class LevelInteractionTracker {
 			if (raw) {
 				const parsed = JSON.parse(raw) as Record<string, string>;
 				for (const [k, v] of Object.entries(parsed)) {
-					if (v === "v1" || v === "v2" || v === "v3") {
-						this.#unlockedBy.set(k, v);
+					if (VALID_PERSISTED_ROBOT_IDS.has(v)) {
+						this.#unlockedBy.set(k, v as RobotModelId);
 					}
 				}
 			}
@@ -706,6 +812,9 @@ export class LevelInteractionTracker {
 		this.#canyonTrailStage.clear();
 		this.#notifiedSurvivorsThisRun.clear();
 		this.#insideBodyIds.clear();
+		this.#marsDeltaStage = 0;
+		this.#marsOdometerM = 0;
+		this.#marsLastPosXZ = null;
 		this.#coneTipNotified = false;
 		this.#bridgeOnDeck = false;
 		this.#beamEntrySide = null;
@@ -827,6 +936,17 @@ export class LevelInteractionTracker {
 				this.#stepRuinedCity(tx, ty, tz, props, nowMs, callbacks) || dirty;
 		} else if (this.#levelId === "graveyard") {
 			dirty = this.#stepGraveyard(tx, ty, tz, props, nowMs, callbacks) || dirty;
+		} else if (this.#levelId === "mars_jezero") {
+			dirty =
+				this.#stepMarsJezero(
+					tx,
+					ty,
+					tz,
+					elevAboveFloor,
+					props,
+					nowMs,
+					callbacks,
+				) || dirty;
 		} else {
 			// Classic levels: 4m exploration radius from (0,0)
 			if (Math.hypot(tx, tz) >= 4.0) {
@@ -1435,6 +1555,109 @@ export class LevelInteractionTracker {
 		return dirty;
 	}
 
+	#stepMarsJezero(
+		tx: number,
+		ty: number,
+		tz: number,
+		elevAboveFloor: number,
+		props: readonly DynamicPropPose[] | undefined,
+		nowMs: number,
+		callbacks: InteractionStepCallbacks,
+	): boolean {
+		let dirty = false;
+
+		// 1. Planetary Odometer (250m cumulative traverse across 960x960m Jezero Crater)
+		if (this.#marsLastPosXZ === null) {
+			this.#marsLastPosXZ = [tx, tz];
+		} else {
+			const stepDist = Math.hypot(
+				tx - this.#marsLastPosXZ[0],
+				tz - this.#marsLastPosXZ[1],
+			);
+			// Ignore instantaneous reset teleports (> 8m in a single 20ms frame)
+			if (stepDist >= 0.08 && stepDist < 8.0) {
+				const prevMetersInt = Math.floor(this.#marsOdometerM);
+				this.#marsOdometerM += stepDist;
+				this.#marsLastPosXZ = [tx, tz];
+				if (Math.floor(this.#marsOdometerM) !== prevMetersInt) {
+					dirty = true;
+				}
+				if (this.#marsOdometerM >= 250.0) {
+					if (this.#unlock("mars_odyssey_250m", nowMs, callbacks)) {
+						dirty = true;
+					}
+				}
+			} else if (stepDist >= 8.0) {
+				this.#marsLastPosXZ = [tx, tz];
+			}
+		}
+
+		// 2. Adirondack Basalt Proving Bench (-23.4, -19.0, top +0.54m)
+		if (Math.hypot(tx - -23.4, tz - -19.0) <= 3.6 && elevAboveFloor >= 0.34) {
+			if (this.#unlock("mars_rock_garden", nowMs, callbacks)) dirty = true;
+		}
+
+		// 3. Three Forks Sample Depot (+36, +28, pad radius 2.6m) — roll/nudge either Titanium Sample Tube onto pad!
+		for (const tubeId of ["dyn_mars_tube_alpha", "dyn_mars_tube_beta"]) {
+			const tube = findProp(props, tubeId);
+			if (tube) {
+				const px = tube.posMj[1];
+				const pz = tube.posMj[0];
+				if (Math.hypot(px - 36.0, pz - 28.0) <= 2.65) {
+					if (this.#unlock("mars_sample_cache", nowMs, callbacks)) dirty = true;
+				}
+			}
+		}
+
+		// 4. Wright Brothers Airfield (+72, -18, 22m x 13m runway strip)
+		if (Math.abs(tx - 72.0) <= 11.5 && Math.abs(tz - -18.0) <= 7.0) {
+			if (this.#unlock("mars_wright_airfield", nowMs, callbacks)) dirty = true;
+		}
+
+		// 5. Skycrane Descent Stage Wreck (+118, -96)
+		if (Math.hypot(tx - 118.0, tz - -96.0) <= 7.5) {
+			if (this.#unlock("mars_skycrane_wreck", nowMs, callbacks)) dirty = true;
+		}
+
+		// 6. Belva Impact Crater Floor & Iron Meteorite (+165, +140, bowl floor ~ -10.3m)
+		if (Math.hypot(tx - 165.0, tz - 140.0) <= 14.0 && ty <= -6.5) {
+			if (this.#unlock("mars_belva_crater", nowMs, callbacks)) dirty = true;
+		}
+
+		// 7. 3-Waypoint Neretva Ancient River-Delta Trail
+		const deltaWaypoints: readonly [number, number, number][] = [
+			[-115.0, -150.0, 12.0],
+			[-210.0, -230.0, 13.0],
+			[-310.0, -295.0, 15.0],
+		];
+		if (this.#marsDeltaStage < deltaWaypoints.length) {
+			const wp = deltaWaypoints[this.#marsDeltaStage];
+			if (wp && Math.hypot(tx - wp[0], tz - wp[1]) <= wp[2]) {
+				this.#marsDeltaStage += 1;
+				dirty = true;
+				if (this.#marsDeltaStage >= deltaWaypoints.length) {
+					this.#unlock("mars_delta_terrace", nowMs, callbacks);
+				} else {
+					callbacks.onPlaySfx("select");
+					this.#pushBanner(
+						"info",
+						"🌊",
+						`Ancient River Delta Trail · Waypoint ${this.#marsDeltaStage}/3`,
+						"Alluvial fan marker logged — keep climbing NW toward the Delta Terrace Overlook!",
+						nowMs,
+					);
+				}
+			}
+		}
+
+		// 8. Summit of Kodiak Butte (-314, +93, plateau Y ~ +77.2m)
+		if (Math.hypot(tx - -314.0, tz - 93.0) <= 22.0 && ty >= 72.0) {
+			if (this.#unlock("mars_kodiak_summit", nowMs, callbacks)) dirty = true;
+		}
+
+		return dirty;
+	}
+
 	snapshot(): LevelInteractiveState {
 		const defs = LEVEL_ACHIEVEMENTS.filter((d) => d.levelId === this.#levelId);
 		let unlockedCount = 0;
@@ -1469,6 +1692,15 @@ export class LevelInteractionTracker {
 				const stage = this.#canyonTrailStage.get(def.id) ?? 0;
 				if (trail && stage > 0) {
 					progressText = `On trail · Waypoint ${stage} / ${trail.waypoints.length} reached`;
+				}
+			} else if (!unlocked && this.#levelId === "mars_jezero") {
+				if (def.id === "mars_odyssey_250m" && this.#marsOdometerM >= 1) {
+					progressText = `${Math.min(250, Math.floor(this.#marsOdometerM))} / 250 m traversed`;
+				} else if (
+					def.id === "mars_delta_terrace" &&
+					this.#marsDeltaStage > 0
+				) {
+					progressText = `On delta fan · Waypoint ${this.#marsDeltaStage} / 3 reached`;
 				}
 			}
 

@@ -843,6 +843,27 @@ export class WorldAudioEngine {
 				lfoDepth.gain.value = 180;
 				break;
 			}
+			case "mars-wind": {
+				// Thin CO2 Martian atmosphere (0.02 kg/m^3) attenuates >250 Hz strongly,
+				// leaving the signature low, hollow SuperCam microphone dust-wind roar.
+				filter.type = "bandpass";
+				filter.frequency.value = 195;
+				filter.Q.value = 1.85;
+				noiseGain.gain.value = 0.24;
+				lfo.frequency.value = 0.085;
+				lfoDepth.gain.value = 82;
+
+				const subGust = ctx.createOscillator();
+				const subGain = ctx.createGain();
+				subGust.type = "sine";
+				subGust.frequency.value = 54;
+				subGain.gain.value = 0.011;
+				subGust.connect(subGain);
+				subGain.connect(rigGain);
+				subGust.start(now);
+				sources.push(subGust);
+				break;
+			}
 			case "moor-wind": {
 				filter.type = "bandpass";
 				filter.frequency.value = 290;

@@ -475,6 +475,7 @@ export const V2_CLIP_ACTIONS = [
 
 export type SimulatorLevelId =
 	| "v2_lab"
+	| "mars_jezero"
 	| "observatory"
 	| "yggdrasil"
 	| "miranda"
@@ -652,6 +653,10 @@ export type SceneGlbInstanceSpec = {
 	readonly pos: readonly [number, number, number];
 	readonly quat: readonly [number, number, number, number];
 	readonly scale: readonly [number, number, number];
+	/** Optional [centerX, centerZ, halfExtent] in Three.js meters for spatial LOD streaming */
+	readonly chunkBounds?: readonly [number, number, number] | undefined;
+	/** Optional coarse base-mesh node name hidden while this high-detail chunk is resident */
+	readonly occludesBaseCell?: string | undefined;
 };
 
 export type SceneLightSpec = {
@@ -698,6 +703,7 @@ export type LevelAmbientProfile =
 	| "meadow-wind"
 	| "astral-room"
 	| "canyon-wind"
+	| "mars-wind"
 	| "ruins-fire"
 	| "moor-wind";
 
@@ -737,6 +743,11 @@ export type LazyLevelBundle = {
 	readonly fogHex: string;
 	readonly fogDensity: number;
 	readonly useDefaultFloorPlane: boolean;
+	readonly gravityMps2?: number | undefined;
+	readonly airDensityKgM3?: number | undefined;
+	readonly planetaryScale?: boolean | undefined;
+	readonly terrainAlbedoUrl?: string | undefined;
+	readonly terrainAlbedoMobileUrl?: string | undefined;
 	readonly terrainStyle?: LevelTerrainStyle | undefined;
 	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly robotSpawnMj: readonly [number, number, number];
@@ -767,6 +778,11 @@ export type LevelDefinition = {
 	readonly floorSize: number;
 	readonly showGrid: boolean;
 	readonly useDefaultFloorPlane: boolean;
+	readonly gravityMps2?: number | undefined;
+	readonly airDensityKgM3?: number | undefined;
+	readonly planetaryScale?: boolean | undefined;
+	readonly terrainAlbedoUrl?: string | undefined;
+	readonly terrainAlbedoMobileUrl?: string | undefined;
 	readonly terrainStyle?: LevelTerrainStyle | undefined;
 	readonly skyPalette?: LevelSkyPalette | undefined;
 	readonly obstaclesMj: readonly ArenaBoxObstacle[];
@@ -949,6 +965,8 @@ export type WorkerInboundMessage =
 			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
+			readonly gravityMps2?: number | undefined;
+			readonly airDensityKgM3?: number | undefined;
 			readonly spawnMj: readonly [number, number, number];
 	  }
 	| {
@@ -959,6 +977,8 @@ export type WorkerInboundMessage =
 			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
+			readonly gravityMps2?: number | undefined;
+			readonly airDensityKgM3?: number | undefined;
 			readonly spawnMj: readonly [number, number, number];
 	  }
 	| {
@@ -968,6 +988,8 @@ export type WorkerInboundMessage =
 			readonly dynamicProps?: readonly DynamicPropSpec[] | undefined;
 			readonly hfield?: ArenaHeightfield | undefined;
 			readonly useDefaultFloorPlane?: boolean | undefined;
+			readonly gravityMps2?: number | undefined;
+			readonly airDensityKgM3?: number | undefined;
 			readonly spawnMj: readonly [number, number, number];
 	  }
 	| {
@@ -1154,6 +1176,9 @@ export function threePositionToMujoco(
 export const ORBIT_PITCH_MIN_RAD = -1.42; // ~ -81.4 deg (camera near ground looking straight up)
 export const ORBIT_PITCH_MAX_RAD = 1.48; // ~ +84.8 deg (top-down bird's-eye looking down)
 export const ORBIT_GROUND_CLEARANCE_M = 0.035;
+/** Follow-camera pitch limits: negative lowers the camera and tilts the gaze up into the sky. */
+export const FOLLOW_PITCH_MIN_RAD = -1.15;
+export const FOLLOW_PITCH_MAX_RAD = 0.72;
 
 export type OrbitCameraPose = {
 	readonly position: readonly [number, number, number];
@@ -1453,8 +1478,8 @@ export function computeFollowCameraPose(params: {
 	);
 	const yawOffset = params.yawOffsetRad ?? 0;
 	const pitchOffset = Math.max(
-		-0.25,
-		Math.min(0.72, params.pitchOffsetRad ?? 0),
+		FOLLOW_PITCH_MIN_RAD,
+		Math.min(FOLLOW_PITCH_MAX_RAD, params.pitchOffsetRad ?? 0),
 	);
 
 	let fx = params.forwardDir[0];
@@ -1485,6 +1510,9 @@ export function computeFollowCameraPose(params: {
 
 	const camX = params.robotPos[0] - fx * horizDist;
 	const camY = Math.max(spec.minCamY, params.robotPos[1] + heightOff);
+	// Looking up: below -0.2 rad the camera stays low and the gaze tilts progressively skyward
+	// (about 65 deg at the -1.15 rad limit).
+	const skyTilt = Math.max(0, -pitchOffset - 0.2);
 	const camZ = params.robotPos[2] - fz * horizDist;
 
 	// Portrait viewports shift lookTarget slightly downward so the robot sits in
@@ -1494,7 +1522,10 @@ export function computeFollowCameraPose(params: {
 	const lookX = params.robotPos[0] + fx * lookAhead;
 	const lookY = Math.max(
 		-0.02,
-		params.robotPos[1] + spec.lookHeight + portraitBiasY,
+		params.robotPos[1] +
+			spec.lookHeight +
+			portraitBiasY +
+			skyTilt * 2.1 * clampedDist,
 	);
 	const lookZ = params.robotPos[2] + fz * lookAhead;
 
@@ -1582,6 +1613,7 @@ const VALID_ROBOT_MODELS = new Set<RobotModelId>(
 );
 const VALID_LEVEL_IDS = new Set<SimulatorLevelId>([
 	"v2_lab",
+	"mars_jezero",
 	"observatory",
 	"yggdrasil",
 	"miranda",

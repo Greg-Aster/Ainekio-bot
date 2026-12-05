@@ -9,6 +9,7 @@ import {
 } from "../src/multiplayer/index";
 import {
 	FOLLOW_CAMERA_SPECS,
+	FOLLOW_PITCH_MIN_RAD,
 	ORBIT_GROUND_CLEARANCE_M,
 	ORBIT_PITCH_MAX_RAD,
 	ORBIT_PITCH_MIN_RAD,
@@ -130,9 +131,10 @@ function testCameraResolutions(): void {
 }
 
 function testDetachedLevelsAndAssets(): void {
-	assert.equal(SIMULATOR_LEVELS.length, 9);
+	assert.equal(SIMULATOR_LEVELS.length, 10);
 	const expectedIds = [
 		"v2_lab",
+		"mars_jezero",
 		"observatory",
 		"yggdrasil",
 		"miranda",
@@ -153,9 +155,10 @@ function testDetachedLevelsAndAssets(): void {
 	assert.equal(serialized.includes("story_note"), false);
 	assert.equal(serialized.includes("/posts/"), false);
 
-	// Verify lazy bundles for all 9 simulator worlds + simple-polygon & heightfield constraints
+	// Verify lazy bundles for all 10 simulator worlds + simple-polygon & heightfield constraints
 	for (const id of [
 		"v2_lab",
+		"mars_jezero",
 		"observatory",
 		"yggdrasil",
 		"miranda",
@@ -243,6 +246,73 @@ function testDetachedLevelsAndAssets(): void {
 				16,
 				"Observatory should reference all 16 terrain chunks",
 			);
+		}
+		if (id === "mars_jezero") {
+			const mars = parsed as unknown as {
+				readonly gravityMps2?: number;
+				readonly airDensityKgM3?: number;
+				readonly planetaryScale?: boolean;
+				readonly hfield?: {
+					readonly url: string;
+					readonly sizeMj: readonly number[];
+				};
+				readonly glbInstances: Array<{
+					readonly id: string;
+					readonly url: string;
+					readonly chunkBounds?: readonly number[];
+					readonly occludesBaseCell?: string;
+				}>;
+			};
+			assert.equal(mars.gravityMps2, 3.721, "Mars gravity must be 3.721 m/s^2");
+			assert.equal(
+				mars.airDensityKgM3,
+				0.02,
+				"Mars air density must be 0.02 kg/m^3",
+			);
+			assert.equal(mars.planetaryScale, true);
+			assert.ok(mars.hfield?.url);
+			assert.equal(mars.hfield.sizeMj[0], 480);
+			assert.equal(mars.hfield.sizeMj[1], 480);
+			const hfPath = path.join(APP_ROOT, "public", mars.hfield.url);
+			assert.ok(fs.existsSync(hfPath), "Missing mars-jezero.hfield.bin");
+			// 3 static GLBs (mars_horizon_base, skycrane, murray_outcrop) + 64 LOD0 chunks = 67
+			assert.equal(mars.glbInstances.length, 67);
+			for (const inst of mars.glbInstances) {
+				const glbPath = path.join(APP_ROOT, "public", inst.url);
+				assert.ok(fs.existsSync(glbPath), `Missing Mars GLB: ${inst.url}`);
+				const sz = fs.statSync(glbPath).size;
+				if (inst.id.startsWith("mars_chunk_")) {
+					assert.ok(
+						sz < 150 * 1024,
+						`Mars LOD0 chunk ${inst.id} exceeds 150 KB mobile budget (${sz} bytes)`,
+					);
+					assert.equal(inst.chunkBounds?.length, 3);
+					assert.ok(inst.occludesBaseCell?.startsWith("mars_base_"));
+				}
+			}
+			for (const albedo of [
+				"mars_terrain_albedo.webp",
+				"mars_terrain_albedo_mobile.webp",
+			]) {
+				const p = path.join(
+					APP_ROOT,
+					`public/assets/levels/mars_jezero/${albedo}`,
+				);
+				assert.ok(fs.existsSync(p), `Missing shared Mars albedo: ${albedo}`);
+				assert.ok(fs.statSync(p).size < 2 * 1024 * 1024);
+			}
+			for (const face of ["px", "nx", "py", "ny", "pz", "nz"]) {
+				const skyFace = path.join(
+					APP_ROOT,
+					`public/assets/skyboxes/mars_jezero/${face}.webp`,
+				);
+				assert.ok(
+					fs.existsSync(skyFace) && fs.statSync(skyFace).size > 1024,
+					`Missing Mars skybox face: ${face}.webp`,
+				);
+			}
+			const parsedLaunch = parseSimulatorLaunchParams("", "#level=mars_jezero");
+			assert.equal(parsedLaunch.level, "mars_jezero");
 		}
 	}
 
@@ -1464,6 +1534,96 @@ function testLevelInteractionsAndAchievements(): void {
 	tracker.step(makeTelemetry(-3.05, -4.5, 3.85), 9500, cbs);
 	assert.equal(hazardCount, hazardBeforeCanyon + 1);
 	assert.ok(tracker.snapshot().activeBanner?.title.includes("DEVIL'S KETTLE"));
+
+	// 10. Mars Jezero Crater (960x960m 1:1 scale): all 8 achievements + open-robot persistence
+	tracker.setContext("mars_jezero", "perseverance");
+	assert.equal(tracker.snapshot().totalCount, 8);
+
+	// 10a. Adirondack Basalt Bench (-23.4, -19.0, perseverance spawnZ=0.722 + 0.54 = 1.262)
+	tracker.step(makeTelemetry(-23.4, 1.26, -19.0), 10000, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_rock_garden")
+			?.unlocked,
+		true,
+	);
+
+	// 10b. Three Forks Sample Depot (+36, +28) dynamic Titanium Sample Tube physics check
+	tracker.step(
+		makeTelemetry(32.0, 0.722, 26.5, [
+			{
+				id: "dyn_mars_tube_alpha",
+				posMj: [28.4, 36.2, -0.44],
+				quatMjWxyz: [1, 0, 0, 0],
+			},
+		]),
+		10200,
+		cbs,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_sample_cache")
+			?.unlocked,
+		true,
+	);
+
+	// 10c. Wright Brothers Airfield (+72, -18), Skycrane Wreck (+118, -96), Belva Crater (+165, +140, y=-9.8)
+	tracker.step(makeTelemetry(72.0, -0.5, -18.0), 10400, cbs);
+	tracker.step(makeTelemetry(118.0, -0.1, -96.0), 10600, cbs);
+	tracker.step(makeTelemetry(165.0, -9.8, 140.0), 10800, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_wright_airfield")
+			?.unlocked,
+		true,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_skycrane_wreck")
+			?.unlocked,
+		true,
+	);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_belva_crater")
+			?.unlocked,
+		true,
+	);
+
+	// 10d. 3-Waypoint Neretva Delta Trail -> Kodiak Butte +77.2m Summit
+	tracker.step(makeTelemetry(-115.0, 8.0, -150.0), 11000, cbs);
+	assert.ok(
+		tracker
+			.snapshot()
+			.achievements.find((a) => a.id === "mars_delta_terrace")
+			?.progressText?.includes("Waypoint 1 / 3"),
+	);
+	tracker.step(makeTelemetry(-210.0, 13.2, -230.0), 11200, cbs);
+	tracker.step(makeTelemetry(-310.0, 16.8, -295.0), 11400, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_delta_terrace")
+			?.unlocked,
+		true,
+	);
+
+	tracker.step(makeTelemetry(-314.0, 77.9, 93.0), 11600, cbs);
+	assert.equal(
+		tracker.snapshot().achievements.find((a) => a.id === "mars_kodiak_summit")
+			?.unlocked,
+		true,
+	);
+
+	// 10e. 250m Planetary Odometer (simulate continuous 5m steps)
+	tracker.resetRunState();
+	for (let s = 0; s <= 52; s += 1) {
+		tracker.step(makeTelemetry(s * 5.0, 0.722, 0), 12000 + s * 40, cbs);
+	}
+	assert.equal(tracker.snapshot().unlockedCount, 8);
+
+	// Verify open-robot ("perseverance") achievement attribution survives storage reload!
+	const reloaded = new LevelInteractionTracker(memStore);
+	reloaded.setContext("mars_jezero", "v2");
+	assert.equal(reloaded.snapshot().unlockedCount, 8);
+	assert.equal(
+		reloaded.snapshot().achievements.find((a) => a.id === "mars_kodiak_summit")
+			?.unlockedByModel,
+		"perseverance",
+	);
 }
 
 function testSimulatorHudWorkspaceContracts(): void {
@@ -1815,7 +1975,26 @@ function testOpenRobotsCatalogAndBudgets(): void {
 	);
 }
 
+function testFollowCameraLooksUpAndPitchLimits(): void {
+	const base = {
+		modelId: "perseverance" as const,
+		robotPos: [0, 0.72, 0] as const,
+		forwardDir: [0, 0, 1] as const,
+	};
+	const level = computeFollowCameraPose({ ...base, pitchOffsetRad: 0 });
+	const up = computeFollowCameraPose({
+		...base,
+		pitchOffsetRad: FOLLOW_PITCH_MIN_RAD,
+	});
+	const beyond = computeFollowCameraPose({ ...base, pitchOffsetRad: -9 });
+	assert.ok(FOLLOW_PITCH_MIN_RAD < -1.0, "follow camera must allow looking up");
+	assert.ok(up.lookTarget[1] > level.lookTarget[1] + 1.0);
+	assert.ok(up.position[1] <= level.position[1]);
+	assert.deepEqual(beyond, up, "pitch below the limit must clamp");
+}
+
 testCoordinateTransforms();
+testFollowCameraLooksUpAndPitchLimits();
 testOrbitCameraLookUpAndContinuity();
 testFollowCameraCenteringAndRobotTailoring();
 testOpenRobotsCatalogAndBudgets();

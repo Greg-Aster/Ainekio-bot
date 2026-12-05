@@ -1491,6 +1491,15 @@ export class LevelSceneBuilder {
 	#levelGroup: THREE.Group | undefined;
 	#skyboxTexture: THREE.CubeTexture | undefined;
 	#loadGeneration = 0;
+	#groundField:
+		| {
+				readonly data: Float32Array;
+				readonly nrow: number;
+				readonly ncol: number;
+				readonly posMj: readonly [number, number, number];
+				readonly sizeMj: readonly [number, number, number, number];
+		  }
+		| undefined;
 	#fireflyMeshes: Array<{
 		readonly mesh: THREE.Mesh;
 		readonly basePos: THREE.Vector3;
@@ -1529,10 +1538,26 @@ export class LevelSceneBuilder {
 		readonly centerX: number;
 		readonly centerZ: number;
 		readonly halfExtent: number;
+		readonly occludesBaseCell?: string | undefined;
 		readonly instances: NonNullable<LevelDefinition["glbInstances"]>;
+		mountedNodes: THREE.Object3D[];
 		loading: boolean;
 		loaded: boolean;
 	}> = [];
+	readonly #baseTerrainCells = new Map<string, THREE.Object3D>();
+	readonly #distanceCulledPrims: Array<{
+		readonly mesh: THREE.Mesh;
+		readonly x: number;
+		readonly z: number;
+		readonly maxDistMobile: number;
+		readonly maxDistDesktop: number;
+	}> = [];
+	#sunLight: THREE.DirectionalLight | undefined;
+	#sunLightTarget: THREE.Object3D | undefined;
+	#sunBaseOffset = new THREE.Vector3(8, 14, 6);
+	#shadowExtent = 14;
+	#sharedTerrainMaterial: THREE.MeshStandardMaterial | undefined;
+	#sharedTerrainTexture: THREE.Texture | undefined;
 	#lastChunkCheckSec = -1;
 	readonly #dynamicPropNodes = new Map<string, THREE.Object3D>();
 	readonly #rescueBeaconBeams = new Map<string, THREE.Mesh>();
@@ -1563,6 +1588,32 @@ export class LevelSceneBuilder {
 		group.name = `Level_${level.id}`;
 		this.#levelGroup = group;
 		this.#scene.add(group);
+
+		// Terrain height sampler (same data as the MuJoCo <hfield>) so cameras never dip below ground
+		this.#groundField = undefined;
+		if (level.hfield) {
+			const hf = level.hfield;
+			void fetch(versionedAssetUrl(hf.url))
+				.then((r) => (r.ok ? r.arrayBuffer() : undefined))
+				.then((buf) => {
+					if (!buf || generation !== this.#loadGeneration) {
+						return;
+					}
+					const hdr = new Int32Array(buf, 0, 2);
+					const nrow = hdr[0] ?? 0;
+					const ncol = hdr[1] ?? 0;
+					if (nrow > 1 && ncol > 1) {
+						this.#groundField = {
+							data: new Float32Array(buf, 8, nrow * ncol),
+							nrow,
+							ncol,
+							posMj: hf.posMj,
+							sizeMj: hf.sizeMj,
+						};
+					}
+				})
+				.catch(() => undefined);
+		}
 
 		// Background & fog
 		this.#scene.background = new THREE.Color(level.backgroundHex);
@@ -1612,15 +1663,29 @@ export class LevelSceneBuilder {
 		sun.position.set(level.sunPos[0], level.sunPos[1], level.sunPos[2]);
 		sun.castShadow = true;
 		sun.shadow.mapSize.set(1024, 1024);
-		sun.shadow.camera.near = 0.5;
-		sun.shadow.camera.far = 120;
-		const shadowExtent = 14;
+		const isPlanetary = Boolean(level.planetaryScale);
+		const shadowExtent = isPlanetary ? 22 : 14;
+		this.#shadowExtent = shadowExtent;
+		const sunDist = Math.hypot(
+			level.sunPos[0],
+			level.sunPos[1],
+			level.sunPos[2],
+		);
+		this.#sunBaseOffset.set(level.sunPos[0], level.sunPos[1], level.sunPos[2]);
+		sun.shadow.camera.near = isPlanetary ? Math.max(8, sunDist - 120) : 0.5;
+		sun.shadow.camera.far = isPlanetary ? sunDist + 140 : 120;
 		sun.shadow.camera.left = -shadowExtent;
 		sun.shadow.camera.right = shadowExtent;
 		sun.shadow.camera.top = shadowExtent;
 		sun.shadow.camera.bottom = -shadowExtent;
 		sun.shadow.bias = -0.0005;
+		const sunTarget = new THREE.Object3D();
+		sunTarget.position.set(0, 0, 0);
+		group.add(sunTarget);
+		sun.target = sunTarget;
 		group.add(sun);
+		this.#sunLight = sun;
+		this.#sunLightTarget = sunTarget;
 
 		const rim = new THREE.DirectionalLight("#7dd3fc", 0.35);
 		rim.position.set(-level.sunPos[0] * 0.6, 10, -level.sunPos[2] * 0.6);
@@ -1808,10 +1873,35 @@ export class LevelSceneBuilder {
 				);
 				mesh.scale.set(prim.scale[0], prim.scale[1], prim.scale[2]);
 				mesh.castShadow =
-					opacity >= 0.9 && Math.hypot(prim.pos[0], prim.pos[2]) < 16;
+					opacity >= 0.9 &&
+					(Boolean(level.planetaryScale) ||
+						Math.hypot(prim.pos[0], prim.pos[2]) < 16);
 				mesh.receiveShadow = true;
 				mesh.name = prim.id;
 				group.add(mesh);
+
+				if (level.planetaryScale) {
+					const maxScale = Math.max(
+						prim.scale[0],
+						prim.scale[1],
+						prim.scale[2],
+					);
+					const isLandmarkBeacon =
+						prim.id.includes("beacon") ||
+						prim.id.includes("kodiak") ||
+						prim.id.includes("delta") ||
+						prim.id.includes("depot") ||
+						maxScale >= 1.5;
+					if (!isLandmarkBeacon) {
+						this.#distanceCulledPrims.push({
+							mesh,
+							x: prim.pos[0],
+							z: prim.pos[2],
+							maxDistMobile: 145,
+							maxDistDesktop: 260,
+						});
+					}
+				}
 
 				if (prim.id === "firefly_core") {
 					this.#fireflyMeshes.push({
@@ -1997,16 +2087,104 @@ export class LevelSceneBuilder {
 		this.#sparkGroup = sparkGroup;
 
 		// Lazy on-demand GLB/GLTF instances (URL-deduplicated; nearest-to-spawn batch awaited first,
-		// distant background chunks stream asynchronously without blocking controls)
+		// distant background chunks stream asynchronously with LOD base-cell occlusion + mobile LRU eviction)
+		if (level.terrainAlbedoUrl) {
+			const isMobileDevice =
+				typeof window !== "undefined" && window.innerWidth < 820;
+			const albedoPath =
+				isMobileDevice && level.terrainAlbedoMobileUrl
+					? level.terrainAlbedoMobileUrl
+					: level.terrainAlbedoUrl;
+			try {
+				const tex = await new THREE.TextureLoader().loadAsync(
+					versionedAssetUrl(albedoPath),
+				);
+				if (generation !== this.#loadGeneration) {
+					tex.dispose();
+					return;
+				}
+				tex.flipY = false;
+				tex.colorSpace = THREE.SRGBColorSpace;
+				tex.wrapS = THREE.ClampToEdgeWrapping;
+				tex.wrapT = THREE.ClampToEdgeWrapping;
+				tex.anisotropy = isMobileDevice ? 2 : 8;
+				this.#sharedTerrainTexture = tex;
+				this.#sharedTerrainMaterial = new THREE.MeshStandardMaterial({
+					map: tex,
+					roughness: 0.9,
+					metalness: 0.04,
+				});
+			} catch (err) {
+				console.warn("[simulator] Shared terrain albedo load warning:", err);
+			}
+		}
+
 		if (level.glbInstances && level.glbInstances.length > 0) {
-			const uniqueUrls: string[] = [];
+			const chunkPattern = /chunk_(\d+)_(\d+)_LOD/i;
+			const staticUrls: string[] = [];
+			const chunkUrls: string[] = [];
 			for (const inst of level.glbInstances) {
-				if (!uniqueUrls.includes(inst.url)) {
-					uniqueUrls.push(inst.url);
+				const isChunk =
+					Boolean(inst.chunkBounds) || chunkPattern.test(inst.url);
+				if (isChunk) {
+					if (!chunkUrls.includes(inst.url)) {
+						chunkUrls.push(inst.url);
+					}
+				} else if (!staticUrls.includes(inst.url)) {
+					staticUrls.push(inst.url);
 				}
 			}
 
-			const loadBatch = async (urls: readonly string[]): Promise<void> => {
+			const mountGlbScene = (
+				gltfScene: THREE.Group,
+				url: string,
+				isTerrainChunk: boolean,
+			): THREE.Object3D[] => {
+				const isHorizonBase = url.includes("mars_horizon_base");
+				gltfScene.traverse((obj) => {
+					if (obj instanceof THREE.Mesh) {
+						// Terrain tiles only receive shadows (saves 50k+ shadow-pass tris/frame on mobile!)
+						obj.castShadow = !isTerrainChunk && !isHorizonBase;
+						obj.receiveShadow = true;
+						if (
+							(isTerrainChunk || isHorizonBase) &&
+							this.#sharedTerrainMaterial
+						) {
+							obj.material = this.#sharedTerrainMaterial;
+						}
+					}
+				});
+				const mounted: THREE.Object3D[] = [];
+				for (const inst of level.glbInstances ?? []) {
+					if (inst.url !== url) {
+						continue;
+					}
+					const clone = gltfScene.clone(true);
+					clone.position.set(inst.pos[0], inst.pos[1], inst.pos[2]);
+					clone.quaternion.set(
+						inst.quat[0],
+						inst.quat[1],
+						inst.quat[2],
+						inst.quat[3],
+					);
+					clone.scale.set(inst.scale[0], inst.scale[1], inst.scale[2]);
+					clone.name = inst.id;
+					group.add(clone);
+					mounted.push(clone);
+					if (isHorizonBase) {
+						clone.traverse((child) => {
+							if (child.name.startsWith("mars_base_")) {
+								this.#baseTerrainCells.set(child.name, child);
+							}
+						});
+					}
+				}
+				return mounted;
+			};
+
+			const loadStaticBatch = async (
+				urls: readonly string[],
+			): Promise<void> => {
 				await Promise.all(
 					urls.map(async (url) => {
 						try {
@@ -2015,28 +2193,7 @@ export class LevelSceneBuilder {
 								disposeObject3D(gltf.scene);
 								return;
 							}
-							gltf.scene.traverse((obj) => {
-								if (obj instanceof THREE.Mesh) {
-									obj.castShadow = true;
-									obj.receiveShadow = true;
-								}
-							});
-							for (const inst of level.glbInstances ?? []) {
-								if (inst.url !== url) {
-									continue;
-								}
-								const clone = gltf.scene.clone(true);
-								clone.position.set(inst.pos[0], inst.pos[1], inst.pos[2]);
-								clone.quaternion.set(
-									inst.quat[0],
-									inst.quat[1],
-									inst.quat[2],
-									inst.quat[3],
-								);
-								clone.scale.set(inst.scale[0], inst.scale[1], inst.scale[2]);
-								clone.name = inst.id;
-								group.add(clone);
-							}
+							mountGlbScene(gltf.scene, url, false);
 						} catch (err) {
 							console.warn(
 								`[simulator] Level asset load warning (${url}):`,
@@ -2047,54 +2204,96 @@ export class LevelSceneBuilder {
 				);
 			};
 
-			const batchSize = 4;
-			// Await the nearest batch immediately so the spawn area is fully rendered
-			await loadBatch(uniqueUrls.slice(0, batchSize));
+			// 1. Load static landmarks & horizon base mesh first (in batches of 4)
+			const initialStatic = staticUrls.slice(0, 4);
+			await loadStaticBatch(initialStatic);
+			if (staticUrls.length > 4) {
+				void (async () => {
+					for (let i = 4; i < staticUrls.length; i += 4) {
+						if (generation !== this.#loadGeneration) {
+							return;
+						}
+						await loadStaticBatch(staticUrls.slice(i, i + 4));
+					}
+				})();
+			}
 
-			// For large chunked worlds (e.g. Observatory 4x4 terrain grid), defer distant chunks
-			// and stream them on demand as the robot or camera moves within range instead of
-			// downloading tens of megabytes of far terrain unconditionally on mobile/desktop.
-			if (uniqueUrls.length > batchSize) {
-				const remaining = uniqueUrls.slice(batchSize);
-				const chunkPattern = /chunk_(\d+)_(\d+)_LOD/i;
-				const allChunked = remaining.every((u) => chunkPattern.test(u));
-				if (allChunked) {
-					for (const url of remaining) {
+			// 2. Register all chunked terrain tiles for dynamic spatial streaming & mobile eviction,
+			//    and await the 4 nearest spawn chunks immediately so ground under the robot is LOD0 on frame 1!
+			if (chunkUrls.length > 0) {
+				for (const url of chunkUrls) {
+					const matchingInstances = (level.glbInstances ?? []).filter(
+						(inst) => inst.url === url,
+					);
+					const first = matchingInstances[0];
+					let centerX = 0;
+					let centerZ = 0;
+					let halfExtent = 50;
+					if (first?.chunkBounds) {
+						centerX = first.chunkBounds[0];
+						centerZ = first.chunkBounds[1];
+						halfExtent = first.chunkBounds[2];
+					} else {
 						const match = chunkPattern.exec(url);
 						const cx = Number(match?.[1] ?? 0);
 						const cz = Number(match?.[2] ?? 0);
-						const matchingInstances = (level.glbInstances ?? []).filter(
-							(inst) => inst.url === url,
-						);
-						const refPos = matchingInstances[0]?.pos ?? [0, 0, 0];
-						this.#pendingChunks.push({
-							url,
-							centerX: refPos[0] + (-150 + cx * 100),
-							centerZ: refPos[2] + (-150 + cz * 100),
-							halfExtent: 50,
-							instances: matchingInstances,
-							loading: false,
-							loaded: false,
-						});
+						const refPos = first?.pos ?? [0, 0, 0];
+						centerX = refPos[0] + (-150 + cx * 100);
+						centerZ = refPos[2] + (-150 + cz * 100);
+						halfExtent = 50;
 					}
-					this.#lastChunkCheckSec = -1;
-				} else {
-					void (async () => {
-						for (let i = batchSize; i < uniqueUrls.length; i += batchSize) {
+					this.#pendingChunks.push({
+						url,
+						centerX,
+						centerZ,
+						halfExtent,
+						occludesBaseCell: first?.occludesBaseCell,
+						instances: matchingInstances,
+						mountedNodes: [],
+						loading: false,
+						loaded: false,
+					});
+				}
+
+				const spawnBatch = this.#pendingChunks.slice(0, 4);
+				await Promise.all(
+					spawnBatch.map(async (chunk) => {
+						chunk.loading = true;
+						try {
+							const gltf = await this.#gltfLoader.loadAsync(chunk.url);
 							if (generation !== this.#loadGeneration) {
+								disposeObject3D(gltf.scene);
+								chunk.loading = false;
 								return;
 							}
-							await loadBatch(uniqueUrls.slice(i, i + batchSize));
+							chunk.mountedNodes = mountGlbScene(gltf.scene, chunk.url, true);
+							chunk.loaded = true;
+							chunk.loading = false;
+							if (chunk.occludesBaseCell) {
+								const baseCell = this.#baseTerrainCells.get(
+									chunk.occludesBaseCell,
+								);
+								if (baseCell) {
+									baseCell.visible = false;
+								}
+							}
+						} catch (err) {
+							chunk.loading = false;
+							console.warn(
+								`[simulator] Spawn chunk load warning (${chunk.url}):`,
+								err,
+							);
 						}
-					})();
-				}
+					}),
+				);
+				this.#lastChunkCheckSec = -1;
 			}
 		}
 	}
 
 	#streamNearbyChunks(focusPos: THREE.Vector3): void {
 		const group = this.#levelGroup;
-		if (!group || this.#pendingChunks.length === 0) {
+		if (!group) {
 			return;
 		}
 		const generation = this.#loadGeneration;
@@ -2106,8 +2305,50 @@ export class LevelSceneBuilder {
 				: undefined;
 		const isConstrained =
 			Boolean(nav?.connection?.saveData) ||
-			(typeof window !== "undefined" && window.innerWidth < 768);
-		const streamRadius = isConstrained ? 85 : 120;
+			(typeof window !== "undefined" && window.innerWidth < 820);
+
+		// Cull distant small detail primitives on planetary maps to keep mobile draw calls minimal
+		if (this.#distanceCulledPrims.length > 0) {
+			for (const item of this.#distanceCulledPrims) {
+				const maxD = isConstrained ? item.maxDistMobile : item.maxDistDesktop;
+				item.mesh.visible =
+					Math.hypot(focusPos.x - item.x, focusPos.z - item.z) <= maxD;
+			}
+		}
+
+		if (this.#pendingChunks.length === 0) {
+			return;
+		}
+		const streamRadius = isConstrained ? 95 : 175;
+		const unloadRadius = isConstrained ? 165 : 285;
+
+		// Evict & GPU-dispose far LOD0 chunks that have a seamless Tier-2 base cell underneath,
+		// ensuring mid-range mobile devices maintain a tiny, constant VRAM ceiling across huge maps!
+		for (const chunk of this.#pendingChunks) {
+			if (!chunk.loaded || !chunk.occludesBaseCell) {
+				continue;
+			}
+			const dx = Math.max(
+				0,
+				Math.abs(focusPos.x - chunk.centerX) - chunk.halfExtent,
+			);
+			const dz = Math.max(
+				0,
+				Math.abs(focusPos.z - chunk.centerZ) - chunk.halfExtent,
+			);
+			if (Math.hypot(dx, dz) > unloadRadius) {
+				const baseCell = this.#baseTerrainCells.get(chunk.occludesBaseCell);
+				if (baseCell) {
+					baseCell.visible = true;
+				}
+				for (const node of chunk.mountedNodes) {
+					group.remove(node);
+					disposeObject3D(node);
+				}
+				chunk.mountedNodes = [];
+				chunk.loaded = false;
+			}
+		}
 
 		let activeLoads = 0;
 		for (const chunk of this.#pendingChunks) {
@@ -2119,21 +2360,24 @@ export class LevelSceneBuilder {
 			return;
 		}
 
-		for (const chunk of this.#pendingChunks) {
-			if (chunk.loaded || chunk.loading) {
-				continue;
-			}
-			const dx = Math.max(
-				0,
-				Math.abs(focusPos.x - chunk.centerX) - chunk.halfExtent,
-			);
-			const dz = Math.max(
-				0,
-				Math.abs(focusPos.z - chunk.centerZ) - chunk.halfExtent,
-			);
-			if (Math.hypot(dx, dz) > streamRadius) {
-				continue;
-			}
+		// Sort candidate chunks by current distance to focusPos so chunks ahead of a fast rover load first!
+		const candidates = this.#pendingChunks
+			.filter((c) => !c.loaded && !c.loading)
+			.map((chunk) => {
+				const dx = Math.max(
+					0,
+					Math.abs(focusPos.x - chunk.centerX) - chunk.halfExtent,
+				);
+				const dz = Math.max(
+					0,
+					Math.abs(focusPos.z - chunk.centerZ) - chunk.halfExtent,
+				);
+				return { chunk, dist: Math.hypot(dx, dz) };
+			})
+			.filter((entry) => entry.dist <= streamRadius)
+			.sort((a, b) => a.dist - b.dist);
+
+		for (const { chunk } of candidates) {
 			chunk.loading = true;
 			activeLoads += 1;
 			void this.#gltfLoader
@@ -2148,10 +2392,14 @@ export class LevelSceneBuilder {
 					}
 					gltf.scene.traverse((obj) => {
 						if (obj instanceof THREE.Mesh) {
-							obj.castShadow = true;
+							obj.castShadow = false;
 							obj.receiveShadow = true;
+							if (this.#sharedTerrainMaterial) {
+								obj.material = this.#sharedTerrainMaterial;
+							}
 						}
 					});
+					const mounted: THREE.Object3D[] = [];
 					for (const inst of chunk.instances) {
 						const clone = gltf.scene.clone(true);
 						clone.position.set(inst.pos[0], inst.pos[1], inst.pos[2]);
@@ -2164,9 +2412,17 @@ export class LevelSceneBuilder {
 						clone.scale.set(inst.scale[0], inst.scale[1], inst.scale[2]);
 						clone.name = inst.id;
 						group.add(clone);
+						mounted.push(clone);
 					}
+					chunk.mountedNodes = mounted;
 					chunk.loaded = true;
 					chunk.loading = false;
+					if (chunk.occludesBaseCell) {
+						const baseCell = this.#baseTerrainCells.get(chunk.occludesBaseCell);
+						if (baseCell) {
+							baseCell.visible = false;
+						}
+					}
 				})
 				.catch((err) => {
 					chunk.loading = false;
@@ -2181,10 +2437,54 @@ export class LevelSceneBuilder {
 		}
 	}
 
+	/**
+	 * Bilinear terrain surface height (Three.js Y) at world (x, z), or `undefined` when the
+	 * level has no heightfield (flat floor / indoor arenas). Clamped to the map edge.
+	 */
+	groundHeightAt(x: number, z: number): number | undefined {
+		const g = this.#groundField;
+		if (!g) {
+			return undefined;
+		}
+		const [posX, posY, posZ] = g.posMj;
+		const [halfZ, halfX, elev] = g.sizeMj;
+		const fr = Math.max(
+			0,
+			Math.min(g.nrow - 1, (((x - posY) / halfX + 1) / 2) * (g.nrow - 1)),
+		);
+		const fc = Math.max(
+			0,
+			Math.min(g.ncol - 1, (((z - posX) / halfZ + 1) / 2) * (g.ncol - 1)),
+		);
+		const r0 = Math.min(g.nrow - 2, Math.floor(fr));
+		const c0 = Math.min(g.ncol - 2, Math.floor(fc));
+		const tr = fr - r0;
+		const tc = fc - c0;
+		const h = (r: number, c: number) => g.data[r * g.ncol + c] ?? 0;
+		const hn =
+			(1 - tr) * ((1 - tc) * h(r0, c0) + tc * h(r0, c0 + 1)) +
+			tr * ((1 - tc) * h(r0 + 1, c0) + tc * h(r0 + 1, c0 + 1));
+		return posZ + hn * elev;
+	}
+
 	update(timeSec: number, focusPos?: THREE.Vector3): void {
+		if (focusPos && this.#sunLight && this.#sunLightTarget) {
+			// Snap directional shadow frustum to texel grid around focusPos so shadows stay sharp everywhere across 960x960m!
+			const texelStep = (this.#shadowExtent * 2) / 1024;
+			const sx = Math.round(focusPos.x / texelStep) * texelStep;
+			const sy = Math.round(focusPos.y / texelStep) * texelStep;
+			const sz = Math.round(focusPos.z / texelStep) * texelStep;
+			this.#sunLightTarget.position.set(sx, sy, sz);
+			this.#sunLight.position.set(
+				sx + this.#sunBaseOffset.x,
+				sy + this.#sunBaseOffset.y,
+				sz + this.#sunBaseOffset.z,
+			);
+		}
 		if (
 			focusPos &&
-			this.#pendingChunks.length > 0 &&
+			(this.#pendingChunks.length > 0 ||
+				this.#distanceCulledPrims.length > 0) &&
 			(this.#lastChunkCheckSec < 0 || timeSec - this.#lastChunkCheckSec >= 0.35)
 		) {
 			this.#lastChunkCheckSec = timeSec;
@@ -2481,6 +2781,15 @@ export class LevelSceneBuilder {
 		this.#spaceDrifters = [];
 		this.#pulsingLights = [];
 		this.#pendingChunks = [];
+		this.#baseTerrainCells.clear();
+		this.#distanceCulledPrims.length = 0;
+		this.#sunLight = undefined;
+		this.#sunLightTarget = undefined;
+		this.#sharedTerrainMaterial?.dispose();
+		this.#sharedTerrainMaterial = undefined;
+		this.#sharedTerrainTexture?.dispose();
+		this.#sharedTerrainTexture = undefined;
+		this.#groundField = undefined;
 		this.#lastChunkCheckSec = -1;
 		this.#dynamicPropNodes.clear();
 		this.#rescueBeaconBeams.clear();

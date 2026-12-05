@@ -326,6 +326,8 @@ export class OpenRobotInstance {
 		dt: number,
 		userWrench: Float64Array | undefined,
 		footContacts: readonly [boolean, boolean, boolean, boolean],
+		gravityMps2 = 9.80665,
+		airDensityKgM3 = 1.225,
 	): void {
 		void mjModel;
 		const cfg = this.config;
@@ -571,14 +573,20 @@ export class OpenRobotInstance {
 				const rotors = (cfg.controller.rotorJoints as number[]) ?? [0, 1];
 
 				const curZ = mjData.qpos[2] ?? 0;
+				const gLocal = Math.max(0.1, gravityMps2);
+				// In Mars's 0.02 kg/m^3 CO2 atmosphere (1.6% Earth density), tiny 45mm micro-quadrotor props
+				// (Crazyflie 2.1) spin at stall limit and barely skim ~0.28m in ground effect, whereas NASA's
+				// Ingenuity (1.2m coaxial carbon-fiber blades @ 2,537 RPM) maintains full high-altitude authority!
+				const thinMarsAirMicroDrone =
+					airDensityKgM3 < 0.1 && cfg.id === "crazyflie2";
 				if (this.flightMode === "landed") {
 					// Gentle controlled descent until skids touch the ground, then spin down!
 					if (!anyContact && curZ > cfg.standingRootHeightM + 0.02) {
 						const descendAcc = altKp * (-0.35 - vzW) * 0.35;
 						const thrust = clamp(
-							cfg.massKg * (9.80665 + descendAcc),
+							cfg.massKg * (gLocal + descendAcc),
 							0,
-							cfg.massKg * 12,
+							cfg.massKg * (gLocal * 2.2),
 						);
 						const [fx, fy, fz] = rotateBodyVecToWorld(
 							qw,
@@ -616,14 +624,21 @@ export class OpenRobotInstance {
 
 				// Flying mode: integrate manual vertical climb/descent + auto-clear rising terrain
 				const vertCmd = isWalking ? this.walkVertical : 0;
+				const maxClimbZ = thinMarsAirMicroDrone
+					? curZ + 0.28
+					: this.baseFloorZ + 92.0;
 				if (Math.abs(vertCmd) > 0.04) {
 					const climbRateMS =
-						(cfg.id === "ingenuity" ? 1.65 : 1.15) * Math.min(1.5, spd);
-					const minZ = this.baseFloorZ + cfg.standingRootHeightM;
+						(cfg.id === "ingenuity"
+							? 2.85
+							: thinMarsAirMicroDrone
+								? 0.35
+								: 1.15) * Math.min(1.5, spd);
+					const minZ = Math.min(this.baseFloorZ - 25.0, curZ - 1.5);
 					this.targetHoverZ = clamp(
 						this.targetHoverZ + vertCmd * climbRateMS * dt,
 						minZ,
-						this.baseFloorZ + 18.0,
+						maxClimbZ,
 					);
 					if (
 						vertCmd < -0.15 &&
@@ -678,13 +693,18 @@ export class OpenRobotInstance {
 				);
 
 				const tiltCos = Math.max(0.4, Math.cos(roll) * Math.cos(pitch));
+				const cappedZGoal = thinMarsAirMicroDrone
+					? Math.min(zGoal, this.baseFloorZ + 0.34)
+					: zGoal;
 				const zAcc =
-					9.80665 +
-					(altKp * (zGoal - curZ) - altKd * vzW) / Math.max(0.025, cfg.massKg);
+					gLocal +
+					(altKp * (cappedZGoal - curZ) - altKd * vzW) /
+						Math.max(0.025, cfg.massKg);
+				const maxThrustMult = thinMarsAirMicroDrone ? gLocal * 1.08 : 26.0;
 				const totalThrust = clamp(
 					(cfg.massKg * zAcc) / tiltCos,
 					0,
-					cfg.massKg * 26.0,
+					cfg.massKg * maxThrustMult,
 				);
 
 				const tauX = attKp * (desRoll - roll) - attKd * wxB;

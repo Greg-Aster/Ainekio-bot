@@ -437,6 +437,8 @@ export class AinekioSimulatorController {
 			dynamicProps: initialLevel.dynamicProps,
 			hfield: initialLevel.hfield,
 			useDefaultFloorPlane: initialLevel.useDefaultFloorPlane,
+			gravityMps2: initialLevel.gravityMps2,
+			airDensityKgM3: initialLevel.airDensityKgM3,
 			spawnMj: this.#robotSpawnForLevel(initialLevel.robotSpawnMj),
 		});
 
@@ -543,6 +545,8 @@ export class AinekioSimulatorController {
 			dynamicProps: level.dynamicProps,
 			hfield: level.hfield,
 			useDefaultFloorPlane: level.useDefaultFloorPlane,
+			gravityMps2: level.gravityMps2,
+			airDensityKgM3: level.airDensityKgM3,
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
 		});
 		await this.#viewport.loadRobot(desc.glbUrl, targetModel);
@@ -589,6 +593,8 @@ export class AinekioSimulatorController {
 			dynamicProps: level.dynamicProps,
 			hfield: level.hfield,
 			useDefaultFloorPlane: level.useDefaultFloorPlane,
+			gravityMps2: level.gravityMps2,
+			airDensityKgM3: level.airDensityKgM3,
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
 		});
 		await this.#viewport.loadLevel(level);

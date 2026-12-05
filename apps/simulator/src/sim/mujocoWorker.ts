@@ -243,6 +243,8 @@ let config: V2PhysicsConfig | undefined;
 let baseXml = "";
 let workerBaseUrl = "";
 const hfieldCache = new Map<string, Uint8Array>();
+let activeGravityMps2 = 9.80665;
+let activeAirDensityKgM3 = 1.225;
 let extraWorldGeomCount = 0;
 let activeDynamicProps: readonly DynamicPropSpec[] = [];
 
@@ -659,6 +661,14 @@ function buildLevelXml(
 			'<geom name="floor" type="plane" pos="0 0 -200"',
 		);
 	}
+	const gZ = -Math.max(0.1, activeGravityMps2);
+	const airRho = Math.max(0, activeAirDensityKgM3);
+	xml = xml.replace(/<option\b([^>]*?)\/>/, (_m, attrs: string) => {
+		const cleaned = attrs
+			.replace(/\bgravity="[^"]*"/g, "")
+			.replace(/\bdensity="[^"]*"/g, "");
+		return `<option${cleaned} gravity="0 0 ${gZ.toFixed(5)}" density="${airRho.toFixed(5)}"/>`;
+	});
 
 	const geoms: string[] = [];
 	if (hfield) {
@@ -790,10 +800,14 @@ async function loadMujocoModel(
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
 	dynamicProps: readonly DynamicPropSpec[] = [],
+	gravityMps2 = 9.80665,
+	airDensityKgM3 = 1.225,
 ): Promise<void> {
 	if (!mujoco || !config) {
 		return;
 	}
+	activeGravityMps2 = gravityMps2;
+	activeAirDensityKgM3 = airDensityKgM3;
 	currentSpawnMj = spawnMj;
 	activeDynamicProps = dynamicProps;
 	try {
@@ -1077,6 +1091,8 @@ async function handleSetRobot(
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
 	dynamicProps: readonly DynamicPropSpec[] = [],
+	gravityMps2 = 9.80665,
+	airDensityKgM3 = 1.225,
 ): Promise<void> {
 	poseRequestSeq += 1;
 	if (robotModel === "v1") {
@@ -1096,6 +1112,8 @@ async function handleSetRobot(
 		hfield,
 		useDefaultFloorPlane,
 		dynamicProps,
+		gravityMps2,
+		airDensityKgM3,
 	);
 	if (!isAinekioOriginalModel(robotModel)) {
 		const openInst = openRobotInstances.get(robotModel);
@@ -2044,7 +2062,7 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 			const tUs = (tS + config.imuPrehistoryS) * 1_000_000;
 			fw.HEAPF64[ai] = 0;
 			fw.HEAPF64[ai + 1] = 0;
-			fw.HEAPF64[ai + 2] = 9.80665;
+			fw.HEAPF64[ai + 2] = activeGravityMps2;
 			fw.HEAPF64[gi] = 0;
 			fw.HEAPF64[gi + 1] = 0;
 			fw.HEAPF64[gi + 2] = 0;
@@ -3522,7 +3540,15 @@ function stepOpenRobotControlFrame(openInst: OpenRobotInstance): void {
 
 	for (let s = 0; s < substeps; s += 1) {
 		const userWrench = nowWallMs <= wrenchUntilMs ? activeWrench : undefined;
-		openInst.stepSubstep(mjModel, mjData, dt, userWrench, footContacts);
+		openInst.stepSubstep(
+			mjModel,
+			mjData,
+			dt,
+			userWrench,
+			footContacts,
+			activeGravityMps2,
+			activeAirDensityKgM3,
+		);
 		if (pinnedJoints.size > 0) {
 			for (const [j, lockedVal] of pinnedJoints) {
 				const qIdx = cfg.qadr[j];
@@ -4124,6 +4150,8 @@ async function handleInit(
 	hfield?: ArenaHeightfield,
 	useDefaultFloorPlane = true,
 	dynamicProps: readonly DynamicPropSpec[] = [],
+	gravityMps2 = 9.80665,
+	airDensityKgM3 = 1.225,
 ): Promise<void> {
 	const prefix = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
 	workerBaseUrl = prefix;
@@ -4262,6 +4290,8 @@ async function handleInit(
 		hfield,
 		useDefaultFloorPlane,
 		dynamicProps,
+		gravityMps2,
+		airDensityKgM3,
 	);
 
 	// Reset virtual_body (11-double settings array matching virtual_body.c)
@@ -4358,6 +4388,8 @@ self.addEventListener(
 				msg.hfield,
 				msg.useDefaultFloorPlane ?? true,
 				msg.dynamicProps ?? [],
+				msg.gravityMps2 ?? 9.80665,
+				msg.airDensityKgM3 ?? 1.225,
 			).catch((error) => {
 				post({
 					type: "error",
@@ -4384,6 +4416,8 @@ self.addEventListener(
 					msg.hfield,
 					msg.useDefaultFloorPlane ?? true,
 					msg.dynamicProps ?? [],
+					msg.gravityMps2 ?? 9.80665,
+					msg.airDensityKgM3 ?? 1.225,
 				).catch((error) => {
 					post({
 						type: "error",
@@ -4402,6 +4436,8 @@ self.addEventListener(
 					msg.hfield,
 					msg.useDefaultFloorPlane ?? true,
 					msg.dynamicProps ?? [],
+					msg.gravityMps2 ?? 9.80665,
+					msg.airDensityKgM3 ?? 1.225,
 				).catch((error) => {
 					post({
 						type: "error",

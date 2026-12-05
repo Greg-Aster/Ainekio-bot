@@ -11,6 +11,8 @@ import type { MultiplayerRemotePlayer } from "../multiplayer/index.js";
 import {
 	type DynamicPropPose,
 	FOLLOW_CAMERA_SPECS,
+	FOLLOW_PITCH_MAX_RAD,
+	FOLLOW_PITCH_MIN_RAD,
 	type LevelDefinition,
 	type LevelInteractiveState,
 	ORBIT_PITCH_MAX_RAD,
@@ -42,6 +44,7 @@ export class SimulatorViewport {
 	#cameraMode: SimulatorCameraMode = "follow";
 	#activeModelId: RobotModelId = "v2";
 	#activeLevelId: SimulatorLevelId = "v2_lab";
+	#planetaryScale = false;
 	#orbitTarget = new THREE.Vector3(0, 0.14, 0.12);
 	#orbitYaw = 0.72;
 	#orbitPitch = 0.36;
@@ -76,7 +79,10 @@ export class SimulatorViewport {
 			powerPreference: "high-performance",
 			preserveDrawingBuffer: false,
 		});
-		this.#renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+		const maxDpr = width < 820 ? 1.5 : 2;
+		this.#renderer.setPixelRatio(
+			Math.min(window.devicePixelRatio || 1, maxDpr),
+		);
 		this.#renderer.setSize(width, height, false);
 		this.#renderer.shadowMap.enabled = true;
 		this.#renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -140,6 +146,10 @@ export class SimulatorViewport {
 
 	async loadLevel(level: LevelDefinition): Promise<void> {
 		this.#activeLevelId = level.id;
+		this.#planetaryScale = Boolean(level.planetaryScale);
+		this.#camera.near = this.#planetaryScale ? 0.03 : 0.015;
+		this.#camera.far = this.#planetaryScale ? 1800 : 520;
+		this.#camera.updateProjectionMatrix();
 		await this.#levelBuilder.loadLevel(level);
 		this.#followUserZoomed = false;
 		this.#followYawOffset = 0;
@@ -219,8 +229,11 @@ export class SimulatorViewport {
 		} else if (this.#cameraMode === "follow") {
 			this.#followYawOffset -= rightX * 2.15 * dtSec;
 			this.#followPitchOffset = Math.max(
-				-0.25,
-				Math.min(0.72, this.#followPitchOffset + rightY * 1.35 * dtSec),
+				FOLLOW_PITCH_MIN_RAD,
+				Math.min(
+					FOLLOW_PITCH_MAX_RAD,
+					this.#followPitchOffset + rightY * 1.35 * dtSec,
+				),
 			);
 		}
 	}
@@ -318,6 +331,20 @@ export class SimulatorViewport {
 			pose.lookTarget[1],
 			pose.lookTarget[2],
 		);
+		this.#clampCameraAboveGround(0.04);
+	}
+
+	/** Lift the camera above the terrain surface so the skybox nadir is never visible. */
+	#clampCameraAboveGround(clearanceM: number): void {
+		const p = this.#camera.position;
+		const ground = this.#levelBuilder.groundHeightAt(p.x, p.z);
+		if (ground === undefined) {
+			return;
+		}
+		const minY = ground + clearanceM;
+		if (p.y < minY) {
+			p.y = minY;
+		}
 	}
 
 	#updateCameraFrame(dt: number): void {
@@ -362,6 +389,9 @@ export class SimulatorViewport {
 				const alpha = 1 - Math.exp(-dt * 7.5);
 				this.#camera.position.lerp(desiredPos, alpha);
 			}
+			this.#clampCameraAboveGround(
+				Math.max(0.05, FOLLOW_CAMERA_SPECS[this.#activeModelId].minCamY * 0.5),
+			);
 			this.#camera.lookAt(
 				pose.lookTarget[0],
 				pose.lookTarget[1],
@@ -400,7 +430,7 @@ export class SimulatorViewport {
 			}
 			if (this.#keysDown.has("KeyQ")) {
 				this.#orbitTarget.y = Math.max(
-					0.05,
+					this.#planetaryScale ? -16.0 : 0.05,
 					this.#orbitTarget.y - moveSpeed * 0.7,
 				);
 			}
@@ -450,6 +480,10 @@ export class SimulatorViewport {
 			this.#camera.fov = aspect < 0.78 ? 56 : 48;
 		}
 		this.#camera.updateProjectionMatrix();
+		const maxDpr = width < 820 ? 1.5 : 2;
+		this.#renderer.setPixelRatio(
+			Math.min(window.devicePixelRatio || 1, maxDpr),
+		);
 		this.#renderer.setSize(width, height, false);
 	}
 
@@ -537,9 +571,10 @@ export class SimulatorViewport {
 							Math.min(spec.maxDistance, this.#followDistance * ratio),
 						);
 					} else {
+						const maxOrbit = this.#planetaryScale ? 240 : 28;
 						this.#orbitDistance = Math.max(
 							0.22,
-							Math.min(28, this.#orbitDistance * ratio),
+							Math.min(maxOrbit, this.#orbitDistance * ratio),
 						);
 						this.#panOrbitBy(
 							midX - this.#pinchLastMidX,
@@ -562,8 +597,8 @@ export class SimulatorViewport {
 		if (this.#cameraMode === "follow") {
 			this.#followYawOffset -= dx * 0.0065;
 			this.#followPitchOffset = Math.max(
-				-0.25,
-				Math.min(0.72, this.#followPitchOffset + dy * 0.0065),
+				FOLLOW_PITCH_MIN_RAD,
+				Math.min(FOLLOW_PITCH_MAX_RAD, this.#followPitchOffset + dy * 0.0065),
 			);
 		} else if (this.#panMode) {
 			this.#panOrbitBy(dx, dy);
@@ -619,9 +654,10 @@ export class SimulatorViewport {
 			);
 			return;
 		}
+		const maxOrbit = this.#planetaryScale ? 240 : 28;
 		this.#orbitDistance = Math.max(
 			0.22,
-			Math.min(28, this.#orbitDistance * factor),
+			Math.min(maxOrbit, this.#orbitDistance * factor),
 		);
 	};
 
