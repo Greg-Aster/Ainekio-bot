@@ -259,8 +259,21 @@ function testDetachedLevelsAndAssets(): void {
 				readonly glbInstances: Array<{
 					readonly id: string;
 					readonly url: string;
+					readonly pos: readonly [number, number, number];
+					readonly scale: readonly [number, number, number];
 					readonly chunkBounds?: readonly number[];
 					readonly occludesBaseCell?: string;
+				}>;
+				readonly primitives: Array<{
+					readonly id: string;
+					readonly pos: readonly [number, number, number];
+					readonly opacity?: number;
+				}>;
+				readonly colliders: Array<{
+					readonly id: string;
+					readonly shape: string;
+					readonly posMj: readonly [number, number, number];
+					readonly sizeMj: readonly number[];
 				}>;
 			};
 			assert.equal(mars.gravityMps2, 3.721, "Mars gravity must be 3.721 m/s^2");
@@ -311,6 +324,102 @@ function testDetachedLevelsAndAssets(): void {
 					`Missing Mars skybox face: ${face}.webp`,
 				);
 			}
+			// Guard against invisible-wall regressions on Mars Jezero:
+			// 1) Every MuJoCo collider must have a visible primitive or non-chunk GLB prop within 1m horizontally.
+			for (const col of mars.colliders) {
+				const cx = col.posMj[1];
+				const cz = col.posMj[0];
+				const hasPrim = mars.primitives.some(
+					(p) =>
+						(p.opacity ?? 1) >= 0.3 &&
+						Math.hypot(p.pos[0] - cx, p.pos[2] - cz) < 1.0,
+				);
+				const hasPropGlb = mars.glbInstances.some(
+					(g) =>
+						!g.id.startsWith("mars_chunk_") &&
+						g.id !== "mars_horizon_base" &&
+						Math.hypot(g.pos[0] - cx, g.pos[2] - cz) < 1.0,
+				);
+				assert.ok(
+					hasPrim || hasPropGlb,
+					`Mars collider ${col.id} has no visible mesh at (${cx}, ${cz})`,
+				);
+			}
+			// 2) Murray Outcrop GLB must be exported at full 1:1 meter scale (not shrunk 0.01x by a leftover Y_UP parent)
+			//    so its visual footprint encompasses the murray_outcrop_core cylinder collider.
+			const murrayCol = mars.colliders.find(
+				(c) => c.id === "murray_outcrop_core",
+			);
+			assert.ok(murrayCol, "Missing murray_outcrop_core collider");
+			const murrayGlbBuf = fs.readFileSync(
+				path.join(
+					APP_ROOT,
+					"public/assets/levels/mars_jezero/murray_outcrop.glb",
+				),
+			);
+			const murrayJsonLen = murrayGlbBuf.readUInt32LE(12);
+			const murrayGltf = JSON.parse(
+				murrayGlbBuf.subarray(20, 20 + murrayJsonLen).toString("utf8"),
+			) as {
+				readonly nodes: Array<{
+					readonly name?: string;
+					readonly mesh?: number;
+					readonly scale?: readonly [number, number, number];
+					readonly children?: readonly number[];
+				}>;
+				readonly meshes: Array<{
+					readonly primitives: Array<{
+						readonly attributes: { readonly POSITION: number };
+					}>;
+				}>;
+				readonly accessors: Array<{
+					readonly normalized?: boolean;
+					readonly componentType?: number;
+					readonly min?: readonly [number, number, number];
+					readonly max?: readonly [number, number, number];
+				}>;
+			};
+			const murrayParentScale = (nodeIdx: number): [number, number, number] => {
+				const n = murrayGltf.nodes[nodeIdx];
+				const own: [number, number, number] = n?.scale
+					? [n.scale[0], n.scale[1], n.scale[2]]
+					: [1, 1, 1];
+				const parentIdx = murrayGltf.nodes.findIndex((p) =>
+					p.children?.includes(nodeIdx),
+				);
+				if (parentIdx < 0) return own;
+				const ps = murrayParentScale(parentIdx);
+				return [own[0] * ps[0], own[1] * ps[1], own[2] * ps[2]];
+			};
+			const murrayNodeIdx = murrayGltf.nodes.findIndex(
+				(n) => n.mesh !== undefined,
+			);
+			assert.ok(murrayNodeIdx >= 0, "murray_outcrop.glb missing mesh node");
+			const murrayScale = murrayParentScale(murrayNodeIdx);
+			const murrayMeshIdx = murrayGltf.nodes[murrayNodeIdx]?.mesh ?? 0;
+			const murrayPosAccIdx =
+				murrayGltf.meshes[murrayMeshIdx]?.primitives[0]?.attributes.POSITION ??
+				0;
+			const murrayPosAcc = murrayGltf.accessors[murrayPosAccIdx];
+			assert.ok(murrayPosAcc?.min && murrayPosAcc?.max);
+			const normDiv =
+				murrayPosAcc.normalized && murrayPosAcc.componentType === 5122
+					? 32767
+					: 1;
+			const spanX =
+				((murrayPosAcc.max[0] - murrayPosAcc.min[0]) / normDiv) *
+				murrayScale[0];
+			const spanY =
+				((murrayPosAcc.max[1] - murrayPosAcc.min[1]) / normDiv) *
+				murrayScale[1];
+			const spanZ =
+				((murrayPosAcc.max[2] - murrayPosAcc.min[2]) / normDiv) *
+				murrayScale[2];
+			const colDiam = (murrayCol.sizeMj[0] ?? 0) * 2;
+			assert.ok(
+				spanX >= colDiam && spanZ >= colDiam && spanY >= 2.0,
+				`murray_outcrop.glb visual size (${spanX.toFixed(2)}x${spanY.toFixed(2)}x${spanZ.toFixed(2)}m) must cover collider diameter ${colDiam}m`,
+			);
 			const parsedLaunch = parseSimulatorLaunchParams("", "#level=mars_jezero");
 			assert.equal(parsedLaunch.level, "mars_jezero");
 		}

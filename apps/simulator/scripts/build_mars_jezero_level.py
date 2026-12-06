@@ -730,6 +730,12 @@ for o in meshes:
 bpy.context.view_layer.objects.active = meshes[0]
 bpy.ops.object.join()
 joined = bpy.context.view_layer.objects.active
+# Clear the imported 0.01 diorama-scale Y_UP parent without keeping its scale so local
+# Curiosity stereo-photogrammetry units remain true 1:1 meters (~11.6m outcrop vs 7.2m core collider).
+joined.parent = None
+for o in list(bpy.data.objects):
+    if o != joined:
+        bpy.data.objects.remove(o, do_unlink=True)
 bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
 # Crop an authentic 11m x 9m layered sandstone outcrop ridge from the highest-relief photogrammetry zone

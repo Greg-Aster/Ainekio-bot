@@ -450,11 +450,10 @@ export class SimulatorViewport {
 			);
 			this.#lastFrameTime = now;
 			this.#updateCameraFrame(dt);
+			const robotPos = this.#robotRig.getWorldPosition();
 			const focusPos =
-				this.#cameraMode === "orbit"
-					? this.#orbitTarget
-					: this.#robotRig.getWorldPosition();
-			this.#levelBuilder.update(now * 0.001, focusPos);
+				this.#cameraMode === "orbit" ? this.#orbitTarget : robotPos;
+			this.#levelBuilder.update(now * 0.001, focusPos, robotPos);
 			this.#remotePeers.update(dt);
 			this.#renderer.render(this.#scene, this.#camera);
 			this.#rafId = requestAnimationFrame(tick);

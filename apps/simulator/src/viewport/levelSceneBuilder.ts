@@ -1839,6 +1839,12 @@ export class LevelSceneBuilder {
 
 		// Scene primitives (Robotics Lab, Yggdrasil, Solitude, Miranda Wreck, Sci Fi Room)
 		if (level.primitives && level.primitives.length > 0) {
+			const colliders = level.collidersMj ?? [];
+			const solidColliderIds = new Set(colliders.map((c) => c.id));
+			const solidColliderXZ = colliders.map((c) => ({
+				x: c.posMj[1],
+				z: c.posMj[0],
+			}));
 			for (const prim of level.primitives) {
 				const geom = buildPrimitiveGeometry(prim);
 				const opacity = prim.opacity ?? 1;
@@ -1886,13 +1892,18 @@ export class LevelSceneBuilder {
 						prim.scale[1],
 						prim.scale[2],
 					);
+					const isSolidObstacle =
+						solidColliderIds.has(prim.id) ||
+						solidColliderXZ.some(
+							(c) => Math.hypot(prim.pos[0] - c.x, prim.pos[2] - c.z) < 0.75,
+						);
 					const isLandmarkBeacon =
 						prim.id.includes("beacon") ||
 						prim.id.includes("kodiak") ||
 						prim.id.includes("delta") ||
 						prim.id.includes("depot") ||
 						maxScale >= 1.5;
-					if (!isLandmarkBeacon) {
+					if (!isSolidObstacle && !isLandmarkBeacon) {
 						this.#distanceCulledPrims.push({
 							mesh,
 							x: prim.pos[0],
@@ -2291,7 +2302,7 @@ export class LevelSceneBuilder {
 		}
 	}
 
-	#streamNearbyChunks(focusPos: THREE.Vector3): void {
+	#streamNearbyChunks(focusPos: THREE.Vector3, robotPos?: THREE.Vector3): void {
 		const group = this.#levelGroup;
 		if (!group) {
 			return;
@@ -2307,12 +2318,37 @@ export class LevelSceneBuilder {
 			Boolean(nav?.connection?.saveData) ||
 			(typeof window !== "undefined" && window.innerWidth < 820);
 
-		// Cull distant small detail primitives on planetary maps to keep mobile draw calls minimal
+		const minPointDist = (x: number, z: number): number => {
+			const dFocus = Math.hypot(focusPos.x - x, focusPos.z - z);
+			if (!robotPos) {
+				return dFocus;
+			}
+			return Math.min(dFocus, Math.hypot(robotPos.x - x, robotPos.z - z));
+		};
+		const minChunkDist = (
+			cx: number,
+			cz: number,
+			halfExtent: number,
+		): number => {
+			const dFocus = Math.hypot(
+				Math.max(0, Math.abs(focusPos.x - cx) - halfExtent),
+				Math.max(0, Math.abs(focusPos.z - cz) - halfExtent),
+			);
+			if (!robotPos) {
+				return dFocus;
+			}
+			const dRobot = Math.hypot(
+				Math.max(0, Math.abs(robotPos.x - cx) - halfExtent),
+				Math.max(0, Math.abs(robotPos.z - cz) - halfExtent),
+			);
+			return Math.min(dFocus, dRobot);
+		};
+
+		// Cull distant small decorative primitives on planetary maps to keep mobile draw calls minimal
 		if (this.#distanceCulledPrims.length > 0) {
 			for (const item of this.#distanceCulledPrims) {
 				const maxD = isConstrained ? item.maxDistMobile : item.maxDistDesktop;
-				item.mesh.visible =
-					Math.hypot(focusPos.x - item.x, focusPos.z - item.z) <= maxD;
+				item.mesh.visible = minPointDist(item.x, item.z) <= maxD;
 			}
 		}
 
@@ -2328,15 +2364,10 @@ export class LevelSceneBuilder {
 			if (!chunk.loaded || !chunk.occludesBaseCell) {
 				continue;
 			}
-			const dx = Math.max(
-				0,
-				Math.abs(focusPos.x - chunk.centerX) - chunk.halfExtent,
-			);
-			const dz = Math.max(
-				0,
-				Math.abs(focusPos.z - chunk.centerZ) - chunk.halfExtent,
-			);
-			if (Math.hypot(dx, dz) > unloadRadius) {
+			if (
+				minChunkDist(chunk.centerX, chunk.centerZ, chunk.halfExtent) >
+				unloadRadius
+			) {
 				const baseCell = this.#baseTerrainCells.get(chunk.occludesBaseCell);
 				if (baseCell) {
 					baseCell.visible = true;
@@ -2360,20 +2391,13 @@ export class LevelSceneBuilder {
 			return;
 		}
 
-		// Sort candidate chunks by current distance to focusPos so chunks ahead of a fast rover load first!
+		// Sort candidate chunks by current distance to focusPos/robotPos so chunks under and ahead of a fast rover load first!
 		const candidates = this.#pendingChunks
 			.filter((c) => !c.loaded && !c.loading)
-			.map((chunk) => {
-				const dx = Math.max(
-					0,
-					Math.abs(focusPos.x - chunk.centerX) - chunk.halfExtent,
-				);
-				const dz = Math.max(
-					0,
-					Math.abs(focusPos.z - chunk.centerZ) - chunk.halfExtent,
-				);
-				return { chunk, dist: Math.hypot(dx, dz) };
-			})
+			.map((chunk) => ({
+				chunk,
+				dist: minChunkDist(chunk.centerX, chunk.centerZ, chunk.halfExtent),
+			}))
 			.filter((entry) => entry.dist <= streamRadius)
 			.sort((a, b) => a.dist - b.dist);
 
@@ -2467,7 +2491,11 @@ export class LevelSceneBuilder {
 		return posZ + hn * elev;
 	}
 
-	update(timeSec: number, focusPos?: THREE.Vector3): void {
+	update(
+		timeSec: number,
+		focusPos?: THREE.Vector3,
+		robotPos?: THREE.Vector3,
+	): void {
 		if (focusPos && this.#sunLight && this.#sunLightTarget) {
 			// Snap directional shadow frustum to texel grid around focusPos so shadows stay sharp everywhere across 960x960m!
 			const texelStep = (this.#shadowExtent * 2) / 1024;
@@ -2488,7 +2516,7 @@ export class LevelSceneBuilder {
 			(this.#lastChunkCheckSec < 0 || timeSec - this.#lastChunkCheckSec >= 0.35)
 		) {
 			this.#lastChunkCheckSec = timeSec;
-			this.#streamNearbyChunks(focusPos);
+			this.#streamNearbyChunks(focusPos, robotPos);
 		}
 		if (this.#fireflyMeshes.length > 0 || this.#fireflyLights.length > 0) {
 			// Serene, lonely floating figure-eight drift + gentle wing flutter & golden pulse
