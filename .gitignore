@@ -50,6 +50,7 @@ snapshots/
 # Local Blender scenes and backups; publish STL exports instead.
 *.blend
 *.blend[0-9]*
+*.mtl
 /third_party/simulator-open-robots/
 /third_party/simulator-mars-jezero/
 

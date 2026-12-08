@@ -2505,6 +2505,50 @@ class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(forwarded_events[1]["data"]["stopped_commands"], ["requestMotion"])
             conn.cancel_pending()
 
+    def test_status_joint_contract_matches_connected_v2_and_v1_bodies(self) -> None:
+        from protocol.joints_v1 import JOINT_LABELS as V1_LABELS
+        from protocol.joints_v2 import JOINT_LABELS as V2_LABELS
+
+        service = GatewayService(GatewayServiceConfig(tokens={}))
+
+        # No body connected defaults to active V2 12-servo contract.
+        idle_status = service.status()
+        self.assertEqual(idle_status["joint_contract"]["version"], 2)
+        self.assertEqual(
+            [j["label"] for j in idle_status["joint_contract"]["joints"]],
+            list(V2_LABELS),
+        )
+
+        # Connected V2 12-servo body emits 12-joint V2 contract at top-level and per-robot.
+        v2_conn = GatewayConnection(service, object(), "ainekio-v2-sim", 1, model="v2-12servo", firmware="virtual-v2")
+        service._connections["ainekio-v2-sim"] = v2_conn
+        v2_status = service.status()
+        self.assertEqual(v2_status["joint_contract"]["version"], 2)
+        self.assertEqual(v2_status["joint_contract"]["units"], "signed_model_degrees")
+        self.assertEqual(
+            [j["label"] for j in v2_status["joint_contract"]["joints"]],
+            list(V2_LABELS),
+        )
+        self.assertEqual(
+            v2_status["robots"]["ainekio-v2-sim"]["joint_contract"],
+            v2_status["joint_contract"],
+        )
+
+        # Connected V1 8-servo body emits 8-joint V1 contract when it is the active body.
+        service._connections.clear()
+        v1_conn = GatewayConnection(service, object(), "ainekio-v1-01", 1, model="v1-8servo")
+        service._connections["ainekio-v1-01"] = v1_conn
+        v1_status = service.status()
+        self.assertEqual(v1_status["joint_contract"]["version"], 1)
+        self.assertEqual(
+            [j["label"] for j in v1_status["joint_contract"]["joints"]],
+            list(V1_LABELS),
+        )
+        self.assertEqual(
+            v1_status["robots"]["ainekio-v1-01"]["joint_contract"],
+            v1_status["joint_contract"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

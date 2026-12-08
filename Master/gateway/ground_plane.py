@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 
 if __package__:
-    from .depth_motion import rigid
+    from .depth_motion import align_source_gray, rigid, track_ground_contact
 else:
-    from depth_motion import rigid
+    from depth_motion import align_source_gray, rigid, track_ground_contact
 
 
 def array(value, shape, name):
@@ -199,26 +199,19 @@ class GroundPlane:
                 if contact["currentFrameId"] != old_identity["frameId"] or old_identity["epoch"] != epoch:
                     contact.update(available=False, reason="Ground contact frame continuity lost")
                     continue
-                old_track_gray = old_gray
+                old_track_gray = align_source_gray(old_gray, gray)
+                if old_track_gray is None:
+                    contact.update(available=False, reason="Ground contact frame continuity lost")
+                    continue
                 px, py = float(contact["pixel"][0]), float(contact["pixel"][1])
                 if old_gray.shape != gray.shape:
-                    if (
-                        old_gray.shape[0] <= 0
-                        or old_gray.shape[1] <= 0
-                        or abs((old_gray.shape[1] / old_gray.shape[0]) - (gray.shape[1] / gray.shape[0])) > 0.03
-                    ):
-                        contact.update(available=False, reason="Ground contact frame continuity lost")
-                        continue
-                    interp = cv2.INTER_AREA if old_gray.shape[1] > gray.shape[1] else cv2.INTER_LINEAR
-                    old_track_gray = cv2.resize(old_gray, (gray.shape[1], gray.shape[0]), interpolation=interp)
                     px = px * (gray.shape[1] / old_gray.shape[1])
                     py = py * (gray.shape[0] / old_gray.shape[0])
-                pixel = np.array([px, py], np.float32).reshape(1, 1, 2)
-                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_track_gray, gray, pixel, None)
-                if tracked is None or not valid[0, 0]:
+                tracked = track_ground_contact(old_track_gray, gray, (px, py))
+                if tracked is None:
                     contact.update(available=False, reason="Selected ground contact optical tracking lost")
                 else:
-                    contact.update(pixel=tracked.reshape(2).tolist(), currentFrameId=identity["frameId"])
+                    contact.update(pixel=[tracked[0], tracked[1]], currentFrameId=identity["frameId"])
         self.frames[robot] = (gray, identity)
         history = self.frame_history.get(robot)
         if history is None:
@@ -278,16 +271,7 @@ class GroundPlane:
 
     @staticmethod
     def _align_source_gray(old_gray, target_gray):
-        if old_gray is None or old_gray.shape[0] <= 0 or old_gray.shape[1] <= 0:
-            return None
-        if old_gray.shape == target_gray.shape:
-            return old_gray
-        old_aspect = old_gray.shape[1] / old_gray.shape[0]
-        target_aspect = target_gray.shape[1] / target_gray.shape[0]
-        if abs(old_aspect - target_aspect) > 0.03:
-            return None
-        interp = cv2.INTER_AREA if old_gray.shape[1] > target_gray.shape[1] else cv2.INTER_LINEAR
-        return cv2.resize(old_gray, (target_gray.shape[1], target_gray.shape[0]), interpolation=interp)
+        return align_source_gray(old_gray, target_gray)
 
     def range(self, frame_id, point, source_frame=None):
         xy = array([point.get("x"), point.get("y")], (2,), "groundContact")
@@ -322,12 +306,12 @@ class GroundPlane:
                 aligned = self._align_source_gray(hist_gray, gray)
                 if aligned is None:
                     return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
-                source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
-                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(aligned, gray, source_pixel, None)
-                if tracked is None or valid is None or not valid[0, 0]:
+                source_pixel = (float(xy[0] * gray.shape[1]), float(xy[1] * gray.shape[0]))
+                tracked = track_ground_contact(aligned, gray, source_pixel)
+                if tracked is None:
                     return {"available": False, "reason": "Selected source-to-current optical correspondence lost"}
                 self.contacts[key] = {"robotId": robot, "available": True,
-                    "currentFrameId": identity["frameId"], "pixel": tracked.reshape(2).tolist(),
+                    "currentFrameId": identity["frameId"], "pixel": [tracked[0], tracked[1]],
                     "referenceFrameTimestamp": source_frame.get("frameTimestamp") if source_frame else hist_id.get("frameTimestamp")}
                 break
         if key not in self.contacts and source_frame is not None:
@@ -341,12 +325,12 @@ class GroundPlane:
                 old_gray = self._align_source_gray(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE), gray)
                 if old_gray is None:
                     return {"available": False, "reason": "Selected source image geometry unavailable or changed"}
-                source_pixel = (xy * [gray.shape[1], gray.shape[0]]).astype(np.float32).reshape(1, 1, 2)
-                tracked, valid, _ = cv2.calcOpticalFlowPyrLK(old_gray, gray, source_pixel, None)
-                if tracked is None or valid is None or not valid[0, 0]:
+                source_pixel = (float(xy[0] * gray.shape[1]), float(xy[1] * gray.shape[0]))
+                tracked = track_ground_contact(old_gray, gray, source_pixel)
+                if tracked is None:
                     return {"available": False, "reason": "Selected source-to-current optical correspondence lost"}
                 self.contacts[key] = {"robotId": robot, "available": True,
-                    "currentFrameId": identity["frameId"], "pixel": tracked.reshape(2).tolist(),
+                    "currentFrameId": identity["frameId"], "pixel": [tracked[0], tracked[1]],
                     "referenceFrameTimestamp": source_frame.get("frameTimestamp")}
         contact = self.contacts.get(key)
         if not contact:

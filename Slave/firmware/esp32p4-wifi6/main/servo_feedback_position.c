@@ -39,8 +39,7 @@ static bool joint_pulse(const ainekio_p4_feedback_snapshot_t *s,unsigned j,doubl
 /* An endpoint command can arrive on either side of the measured endpoint.
  * Apply the already configured arrival tolerance there too: raw 254 versus
  * a calibrated raw 258 at 500 us is noise around arrival, not missing data.
- * This does not make extrapolated positions usable for balance frames; stall
- * and thermal protection still observe non-railed signals outside [p0, p2]. */
+ * This does not make extrapolated positions usable for balance or jam checks. */
 static bool arrival_pulse(const ainekio_p4_feedback_snapshot_t *s,unsigned j,
     unsigned target,double *pulse)
 {
@@ -77,11 +76,9 @@ static bool jam_measurement(const ainekio_p4_feedback_snapshot_t *s,
     const ainekio_p4_joint_config_t *mapping,unsigned j,
     double *measured_us,double *velocity_us_s)
 {
-    const ainekio_feedback_joint_t *joint=&s->config.joint[j];
-    const unsigned c=joint->channel;
+    double pulse_us=0.;
     ainekio_v2_frame_t frame={0};
-    if(!s->config.enabled || !s->initialized || !(s->valid_mask&(1U<<c)) ||
-       s->raw[c]==0 || s->raw[c]==4095 || !ainekio_feedback_calibrated(joint) ||
+    if(!joint_pulse(s,j,&pulse_us) ||
        !joint_position(s,mapping,j,measured_us,&frame))return false;
     const double direction=mapping[j].invert?-1.:1.;
     *velocity_us_s=direction*((double)frame.velocity[j]/100.)*mapping[j].us_per_degree;

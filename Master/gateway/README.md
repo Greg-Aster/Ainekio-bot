@@ -38,12 +38,12 @@ Configure an untracked `.env` in the repository root (`AINEKIO_ROBOT_ID`, `AINEK
 
 ```sh
 # Start physical Body Control (offers local, LAN / Wi-Fi, or Cloudflare access on interactive terminals)
-./Master/start-physical-gateway.sh
+./Master/start.sh
 
 # Non-interactive validation, systemd user service installation, and clean shutdown
-./Master/start-physical-gateway.sh --check
-./Master/start-physical-gateway.sh --install-service && systemctl --user daemon-reload
-./Master/stop-physical-gateway.sh
+./Master/start.sh --check
+./Master/start.sh --install-service && systemctl --user daemon-reload
+./Master/stop.sh
 
 # Optional neural gait service (127.0.0.1:8796) and Cloudflare /robot relay
 ./Master/start-neural-gait.sh
@@ -74,16 +74,16 @@ Robot pairing identity belongs to the robot. To move Body Control between a desk
 
 ```sh
 # Source host
-./Master/start-physical-gateway.sh --export-pairing /tmp/ainekio-pairing.json
+./Master/start.sh --export-pairing /tmp/ainekio-pairing.json
 
 # Target host (after private transfer)
 chmod 600 /tmp/ainekio-pairing.json
-./Master/start-physical-gateway.sh --import-pairing /tmp/ainekio-pairing.json
-./Master/start-physical-gateway.sh --check
+./Master/start.sh --import-pairing /tmp/ainekio-pairing.json
+./Master/start.sh --check
 rm -f /tmp/ainekio-pairing.json
 ```
 
-- **Connection handoff**: P4 `gateway_switching_v1` stores up to four ordered `(SSID, controller URL)` slots plus `_ainekio._tcp` DNS-SD discovery on plain-WS LAN profiles. A healthy `/robot` session is sticky; stop the active host (`./Master/stop-physical-gateway.sh`) so the robot cleanly closes the old epoch and connects to the alternate host.
+- **Connection handoff**: P4 `gateway_switching_v1` stores up to four ordered `(SSID, controller URL)` slots plus `_ainekio._tcp` DNS-SD discovery on plain-WS LAN profiles. A healthy `/robot` session is sticky; stop the active host (`./Master/stop.sh`) so the robot cleanly closes the old epoch and connects to the alternate host.
 - **Remote Ainekio OS bridge**: Ainekio OS's single Environment Bridge watches `/environment` across configured local and SSH/Cloudflare-forwarded loopback endpoints (`bridge.watch` → `bridge.availability`) and connects its active control stream where the selected robot is online (see [`STARTUP.md`](../../docs/STARTUP.md)).
 
 ## Continuous camera processing

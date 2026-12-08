@@ -172,6 +172,68 @@ class GroundPlaneTests(unittest.TestCase):
         self.assertNotIn('rangeMetres', contact)
         self.assertEqual(contact['referenceFrameId'], 'frame0')
 
+    @staticmethod
+    def _proving_lab_scene(shift_x=0.0, shift_y=0.0):
+        """Rich upper-room geometry (walls/screens/walkways) above a solid black low-texture floor."""
+        image = np.zeros((480, 640), np.uint8)
+        for col in range(6):
+            x0 = 40 + col * 95
+            cv2.rectangle(image, (x0, 35), (x0 + 55, 115), 220, 2)
+            cv2.line(image, (x0, 35), (x0 + 55, 115), 180, 2)
+            cv2.circle(image, (x0 + 28, 175), 18, 240, -1)
+            cv2.rectangle(image, (x0 + 10, 220), (x0 + 42, 265), 200, -1)
+        # Neon side walkways flanking the solid black center floor at y > 280
+        cv2.polylines(image, [np.array([[20, 460], [150, 280], [185, 280], [90, 460]])], True, 255, 3)
+        cv2.polylines(image, [np.array([[620, 460], [490, 280], [455, 280], [550, 460]])], True, 255, 3)
+        if shift_x != 0.0 or shift_y != 0.0:
+            image = cv2.warpAffine(image, np.array([[1.0, 0.0, shift_x], [0.0, 1.0, shift_y]]), (640, 480))
+        return image
+
+    def test_low_texture_floor_point_tracks_when_stationary_and_rejects_scene_change(self):
+        source = self._proving_lab_scene()
+        current_stationary = self._proving_lab_scene()
+        current_id = {**self.identity, 'frameId': 'ainekio-camera-gateway-test-robot-1-20'}
+        self.owner.frames['robot'] = (current_stationary, current_id)
+        self.owner._publish('robot', current_id, self.initial, {'ambiguous': False})
+        payload = {
+            'frameId': 'ainekio-camera-gateway-test-robot-1-12',
+            'robotId': 'robot',
+            'epoch': 1,
+            'gatewayInstance': 'gateway-test',
+            'frameTimestamp': '2026-01-01T00:00:00Z',
+            'jpeg': base64.b64encode(cv2.imencode('.jpg', source)[1]).decode(),
+        }
+        floor_point = {'x': 0.496, 'y': 0.742}
+        result = self.owner.range(payload['frameId'], floor_point, payload)
+        self.assertTrue(result['available'], f"Expected stationary low-texture floor point to succeed: {result}")
+        np.testing.assert_allclose(
+            [result['groundContact']['x'], result['groundContact']['y']],
+            [floor_point['x'], floor_point['y']],
+            atol=0.005,
+        )
+
+        # Smooth camera motion with textured walls/walkways still tracks the floor point cleanly.
+        self.owner.contacts.clear()
+        shifted = self._proving_lab_scene(shift_x=10.0, shift_y=4.0)
+        self.owner.frames['robot'] = (shifted, current_id)
+        moved = self.owner.range(payload['frameId'], floor_point, payload)
+        self.assertTrue(moved['available'], f"Expected smooth motion floor correspondence to succeed: {moved}")
+        np.testing.assert_allclose(
+            [moved['groundContact']['x'] * 640, moved['groundContact']['y'] * 480],
+            [0.496 * 640 + 10.0, 0.742 * 480 + 4.0],
+            atol=1.5,
+        )
+
+        # Genuine unrecoverable scene change (completely different scene) must still fail correspondence.
+        self.owner.contacts.clear()
+        rng = np.random.default_rng(77)
+        unrelated = rng.integers(0, 256, (480, 640), dtype=np.uint8)
+        self.owner.frames['robot'] = (unrelated, current_id)
+        lost = self.owner.range(payload['frameId'], floor_point, payload)
+        self.assertFalse(lost['available'])
+        self.assertEqual(lost['reason'], 'Selected source-to-current optical correspondence lost')
+        self.assertNotIn('rangeMetres', lost)
+
 
 class CalibrationOwnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_initial_reference_uses_existing_camera_expiry_and_publication(self):

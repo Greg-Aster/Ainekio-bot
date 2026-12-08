@@ -475,7 +475,7 @@ Changed files, grouped by owner (paths are relative to the named directory):
 | Root/docs | `.env.example`, `docs/BODY_CONTROL_INTEGRATION.md`, `docs/DISTRIBUTED_ROBOT_FOUNDATION.md` |
 
 **Configuration changes to use after review/build.** Export pairing once from
-the working host with `./Master/start-physical-gateway.sh --export-pairing FILE`;
+the working host with `./Master/start.sh --export-pairing FILE`;
 privately copy that file, retain mode 0600, then use `--import-pairing FILE` and
 `--check` on the other host. Each host installs its own dependencies and uses
 its own `.venv`; machine paths, local Bridge tokens and tunnel credentials stay

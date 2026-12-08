@@ -551,7 +551,7 @@ class DetectorBackend:
         if source != self._track_source:
             self._tracker.reset()
             self._track_source = source
-            self._track_namespace = uuid4().hex
+            self._track_namespace = uuid4().hex[:6]
 
         dets: list[tuple[int, str, float, tuple[float, float, float, float]]] = []
         for index, item in enumerate(result.objects):

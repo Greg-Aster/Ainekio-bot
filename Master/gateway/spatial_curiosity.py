@@ -126,6 +126,15 @@ class SpatialCuriosityTracker:
             tid = raw.strip()
             target = record.tracked_objects.get(tid)
             if target is not None:
+                if (
+                    record.heading_deg is not None
+                    and target.bearing_deg is not None
+                    and record.current_sector is not None
+                    and target.sector != record.current_sector
+                ):
+                    rel_now = ((target.bearing_deg - record.heading_deg + 180.0) % 360.0) - 180.0
+                    if abs(rel_now) > 50.0:
+                        continue
                 target.inspected = True
                 marked.append(tid)
         return marked
@@ -314,6 +323,11 @@ class SpatialCuriosityTracker:
             else None
         )
 
+        def _current_relative_bearing(item: _TrackedObjectRecord) -> float | None:
+            if item.bearing_deg is not None and record.heading_deg is not None:
+                return round(((item.bearing_deg - record.heading_deg + 180.0) % 360.0) - 180.0, 1)
+            return item.relative_bearing_deg
+
         tracked = [
             {
                 "trackId": item.track_id,
@@ -322,7 +336,7 @@ class SpatialCuriosityTracker:
                 "inspected": item.inspected,
                 "lastSeenSecAgo": round(max(0.0, now - item.last_seen_at), 1),
                 **({"bearingDeg": item.bearing_deg} if item.bearing_deg is not None else {}),
-                **({"relativeBearingDeg": item.relative_bearing_deg} if item.relative_bearing_deg is not None else {}),
+                **({"relativeBearingDeg": rel_b} if (rel_b := _current_relative_bearing(item)) is not None else {}),
                 **({"rangeMeters": item.range_meters} if item.range_meters is not None else {}),
             }
             for item in sorted(
@@ -339,6 +353,7 @@ class SpatialCuriosityTracker:
             sec_floor = record.sectors[item.sector].free_floor_meters
             age_s = max(0.0, now - item.last_seen_at)
             novelty = round((0.85 if not item.inspected else 0.15) + min(0.15, age_s / 600.0), 2)
+            rel_b = _current_relative_bearing(item)
             affordances.append(
                 {
                     "id": f"inspect:{item.track_id}",
@@ -348,7 +363,7 @@ class SpatialCuriosityTracker:
                     "sector": item.sector,
                     "inspected": item.inspected,
                     **({"bearingDeg": item.bearing_deg} if item.bearing_deg is not None else {}),
-                    **({"relativeBearingDeg": item.relative_bearing_deg} if item.relative_bearing_deg is not None else {}),
+                    **({"relativeBearingDeg": rel_b} if rel_b is not None else {}),
                     **({"rangeMeters": item.range_meters} if item.range_meters is not None else {}),
                     **({"clearanceMeters": sec_floor} if sec_floor is not None else {}),
                     "noveltyScore": novelty,

@@ -604,10 +604,79 @@ class EnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gateway.calls[-2], ("request_motion", ("stand", robot_id)))
             self.assertEqual(gateway.calls[-1][1][1], robot_id)
         robots["v2"]["connected"] = True
-        self.assertEqual(adapter._selected_robot(), (None, None))
+        self.assertEqual(adapter._selected_robot()[0], "v2")
         for robot in robots.values():
             robot["connected"] = False
         self.assertEqual(adapter._selected_robot(), (None, None))
+
+    async def test_multi_body_selection_prefers_physical_over_sim_and_honors_explicit_pin(self) -> None:
+        from protocol.joints_v1 import joint_contract as v1_joint_contract
+        from protocol.joints_v2 import joint_contract as v2_joint_contract
+
+        gateway = FakeGateway()
+        robots = {
+            "ainekio-v2-sim": {
+                "connected": True,
+                "connection_state": "online",
+                "model": "v2-12servo",
+                "virtual": True,
+                "epoch": 4,
+                "features": ["body_commands_v1", "motion_targets_v1"],
+                "joint_contract": v2_joint_contract(),
+                "status": {"camera_ready": True},
+            },
+            "ainekio-p4-e6ebe5": {
+                "connected": True,
+                "connection_state": "online",
+                "model": "v2-12servo",
+                "virtual": False,
+                "epoch": 2,
+                "features": ["body_commands_v1", "motion_targets_v1"],
+                "joint_contract": v2_joint_contract(),
+                "status": {"camera_ready": True},
+            },
+        }
+        gateway.status = lambda: {"joint_contract": v2_joint_contract(), "robots": robots}
+        adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(
+            receipt_path=":memory:", token="adapter-secret"))
+        self.addCleanup(adapter.receipts.close)
+
+        # Unpinned with both physical V2 and simulator connected: deterministically chooses physical body.
+        self.assertEqual(adapter._selected_robot()[0], "ainekio-p4-e6ebe5")
+        availability = adapter._availability()
+        self.assertEqual(availability["robotId"], "ainekio-p4-e6ebe5")
+        self.assertTrue(availability["connected"])
+        obs = adapter._observation()
+        self.assertEqual(obs["state"]["body"]["robotId"], "ainekio-p4-e6ebe5")
+        self.assertTrue(obs["state"]["body"]["authenticated"])
+        self.assertEqual(obs["state"]["gateway"]["joint_contract"]["version"], 2)
+
+        # Explicit operator pin overrides preference to the simulator.
+        pinned = await adapter.select_robot("ainekio-v2-sim")
+        self.assertEqual(pinned["robotId"], "ainekio-v2-sim")
+        self.assertTrue(pinned["connected"])
+        self.assertEqual(adapter._availability()["robotId"], "ainekio-v2-sim")
+
+        # Clearing pin returns to physical body.
+        unpinned = await adapter.select_robot(None)
+        self.assertEqual(unpinned["robotId"], "ainekio-p4-e6ebe5")
+        self.assertTrue(unpinned["connected"])
+
+        # Stale physical body yields to online simulator until physical recovers.
+        robots["ainekio-p4-e6ebe5"]["connection_state"] = "stale"
+        self.assertEqual(adapter._selected_robot()[0], "ainekio-v2-sim")
+        robots["ainekio-p4-e6ebe5"]["connection_state"] = "online"
+
+        # Mixed V1/V2 selection keeps observation gateway joint_contract aligned with selected robot.
+        robots["ainekio-p4-e6ebe5"]["model"] = "v1-8servo"
+        robots["ainekio-p4-e6ebe5"]["joint_contract"] = v1_joint_contract()
+        obs_v1 = adapter._observation()
+        self.assertEqual(obs_v1["state"]["body"]["robotId"], "ainekio-p4-e6ebe5")
+        self.assertEqual(obs_v1["state"]["gateway"]["joint_contract"]["version"], 1)
+        await adapter.select_robot("ainekio-v2-sim")
+        obs_v2 = adapter._observation()
+        self.assertEqual(obs_v2["state"]["body"]["robotId"], "ainekio-v2-sim")
+        self.assertEqual(obs_v2["state"]["gateway"]["joint_contract"]["version"], 2)
 
     async def test_environment_websocket_requires_auth_and_returns_ready_observation(self) -> None:
         gateway = FakeGateway()
@@ -2028,6 +2097,98 @@ class GoalLocomotionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         result = json.loads(socket.sent[-1])["vision"]["locomotionMeasurement"]["target"]
         self.assertEqual(result["rangeMetres"], 1.2)
         self.assertEqual(gateway.calls, [])
+
+    async def test_point_ranges_projects_normalized_points_and_bearing(self):
+        gateway = FakeGateway()
+        adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"))
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+        robot_id, robot = adapter._selected_robot()
+        adapter._latest_camera_frame = {
+            "robot_id": robot_id,
+            "epoch": robot["epoch"],
+            "counter": 9,
+            "received_at": 1.0,
+            "payload": b"\xff\xd8\xfe\x00\xff\xd9",
+        }
+        expected_fid = f"ainekio-camera-{gateway.instance_id}-{robot_id}-{robot['epoch']}-9"
+        calls = []
+
+        async def ground_range(frame_id, point):
+            calls.append((frame_id, point))
+            return {
+                "available": True,
+                "frameId": frame_id,
+                "groundContact": point,
+                "rangeMetres": 0.94,
+                "bearingDegrees": 11.4,
+                "uncertaintyMetres": 0.05,
+                "source": "moge2",
+            }
+
+        adapter.selected_ground_range = ground_range
+        await adapter._read_camera_visual(
+            {
+                "version": 1,
+                "requestId": "read-pts",
+                "sessionId": adapter.config.session_id,
+                "operation": "pointRanges",
+                "points": [
+                    {"label": "red mug", "point": [350, 720]},
+                    {"label": "bad", "point": [1500, 200]},
+                ],
+            },
+            websocket=socket,
+        )
+        self.assertEqual(calls, [(expected_fid, {"x": 0.35, "y": 0.72})])
+        payload = json.loads(socket.sent[-1])
+        pts = payload["vision"]["points"]
+        self.assertEqual(len(pts), 2)
+        self.assertEqual(
+            pts[0],
+            {
+                "label": "red mug",
+                "point": [350, 720],
+                "available": True,
+                "range_m": 0.94,
+                "bearing_deg": 11.4,
+                "uncertainty_m": 0.05,
+                "frame_id": expected_fid,
+            },
+        )
+        self.assertEqual(pts[1]["available"], False)
+        self.assertEqual(pts[1]["reason"], "invalid_point")
+
+    async def test_fresh_perception_include_visual_attaches_frame_without_objects(self):
+        gateway = FakeGateway()
+        adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"))
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+        robot_id, robot = adapter._selected_robot()
+        adapter._latest_camera_frame = {
+            "robot_id": robot_id,
+            "epoch": robot["epoch"],
+            "counter": 12,
+            "received_at": 1.0,
+            "payload": b"\xff\xd8\xfe\x00\xff\xd9",
+        }
+        expected_fid = f"ainekio-camera-{gateway.instance_id}-{robot_id}-{robot['epoch']}-12"
+        await adapter._read_camera_visual(
+            {
+                "version": 1,
+                "requestId": "read-inspect",
+                "sessionId": adapter.config.session_id,
+                "operation": "freshPerception",
+                "includeVisual": True,
+            },
+            websocket=socket,
+        )
+        payload = json.loads(socket.sent[-1])
+        self.assertEqual(payload["vision"]["operation"], "freshPerception")
+        self.assertEqual(payload["visual"]["id"], expected_fid)
+        self.assertTrue(payload["visual"]["dataUrl"].startswith("data:image/jpeg;base64,"))
 
     async def test_measurement_events_use_existing_telemetry_with_independent_sensor_availability(self):
         gateway = FakeGateway()

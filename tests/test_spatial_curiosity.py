@@ -281,6 +281,7 @@ class AdapterSpatialCuriosityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             {"version": 1, "sessionId": "ainekio-01", "requestId": "req-1", "operation": "markInspected", "trackIds": ["t-mug"]}
         )
         self.assertEqual(sent[-1]["vision"]["markedTrackIds"], ["t-mug"])
+        self.assertTrue(sent[-1]["vision"]["spatialCuriosity"]["trackedObjects"][0]["inspected"])
         self.assertTrue(adapter._observation()["state"]["spatialCuriosity"]["trackedObjects"][0]["inspected"])
 
         # Tipped body_event resets sector novelty map

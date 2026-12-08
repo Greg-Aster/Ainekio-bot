@@ -193,8 +193,8 @@ int main(void)
         const uint16_t stalled=ainekio_p4_feedback_stalled(&progress,mapping,targets);
         assert(stalled==(n==4?(1U<<4):0));
     }
-    /* Signals outside [500, 2800] us remain observable for stall/thermal protection
-     * while excluded from balance frames; true ADC rail faults (0/4095) clear jam state. */
+    /* Signals outside [500, 2800] us report calibration-range health faults,
+     * remain excluded from balance frames, and clear jam progress without tripping. */
     ainekio_p4_feedback_snapshot_t healthy=sample;
     for(unsigned j=0;j<12;j++) {
         unsigned c=sample.config.joint[j].channel;
@@ -207,7 +207,7 @@ int main(void)
     assert(!ainekio_p4_feedback_frame(mapping,&frame));
     assert(!arrived(mapping,targets,1000,&waiting) && waiting==0xfff);
     assert(!ainekio_p4_feedback_stalled(&progress,mapping,targets));
-    for(unsigned j=0;j<12;j++)assert(progress.joint[j].progress_at!=0);
+    for(unsigned j=0;j<12;j++)assert(!progress.joint[j].progress_at);
     for(unsigned j=0;j<12;j++) {
         unsigned c=sample.config.joint[j].channel;
         sample.raw[c]=0;
@@ -322,8 +322,53 @@ int main(void)
         assert(ainekio_p4_feedback_thermal_step(&thermal,mapping,targets,true,(uint64_t)sim_us)==0);
     }
 
-    /* 2. End-stop jam outside [500, 2800] us: jammed at 430 us while commanded
-     * to 320 us trips stall observation and thermal cutoff in ~8-10 seconds. */
+    /* 2. Out-of-calibration signals (above_calibration during lay_down fold on
+     * joint 4 and below_calibration on joint 11) report health faults, cool
+     * thermal load, and never trip stall or thermal cutoff. */
+    progress=(ainekio_p4_feedback_progress_t){0};
+    thermal=(ainekio_p4_feedback_thermal_t){0};
+    thermal.thermal_load[4]=0.60f;
+    thermal.thermal_load[11]=0.60f;
+    for(unsigned j=0;j<12;j++) {
+        mapping[j].us_per_degree=6.0f;
+        targets[mapping[j].channel]=1650;
+        const unsigned ch=sample.config.joint[j].channel;
+        sample.raw[ch]=1900;sample.filtered_raw[ch]=1900.f;sample.velocity_raw_s[ch]=0.f;
+    }
+    const unsigned fold_ch=sample.config.joint[4].channel;
+    const unsigned low_ch=sample.config.joint[11].channel;
+    targets[mapping[4].channel]=2950;
+    targets[mapping[11].channel]=1650;
+    sample.raw[fold_ch]=3900;
+    sample.raw[low_ch]=203;
+    filters[fold_ch]=(ainekio_feedback_filter_t){0};
+    filters[low_ch]=(ainekio_feedback_filter_t){0};
+    ainekio_feedback_filter_update(&filters[fold_ch],sample.raw[fold_ch],sim_us);
+    ainekio_feedback_filter_update(&filters[low_ch],sample.raw[low_ch],sim_us);
+    sample.filtered_raw[fold_ch]=(float)filters[fold_ch].position;
+    sample.filtered_raw[low_ch]=(float)filters[low_ch].position;
+    ainekio_p4_feedback_health(&sample,&health);
+    assert(health.above_calibration==(1U<<4));
+    assert(health.below_calibration==(1U<<11));
+    for(unsigned step=1;step<=750;step++) {
+        sim_us+=20000;
+        for(unsigned j=0;j<12;j++) {
+            sample.sampled_us[sample.config.joint[j].channel]=sim_us;
+        }
+        ainekio_feedback_filter_update(&filters[fold_ch],sample.raw[fold_ch],sim_us);
+        ainekio_feedback_filter_update(&filters[low_ch],sample.raw[low_ch],sim_us);
+        sample.filtered_raw[fold_ch]=(float)filters[fold_ch].position;
+        sample.velocity_raw_s[fold_ch]=(float)filters[fold_ch].velocity;
+        sample.filtered_raw[low_ch]=(float)filters[low_ch].position;
+        sample.velocity_raw_s[low_ch]=(float)filters[low_ch].velocity;
+        assert(ainekio_p4_feedback_stalled(&progress,mapping,targets)==0);
+        assert(ainekio_p4_feedback_thermal_step(&thermal,mapping,targets,true,(uint64_t)sim_us)==0);
+    }
+    assert(thermal.thermal_load[4]==0.0f && thermal.thermal_load[11]==0.0f);
+
+    /* 3. Genuine mechanical jam inside calibrated [500, 2800] us range:
+     * jammed at 610 us while commanded to 500 us trips stall observation and
+     * thermal cutoff in ~8-10 seconds. */
     progress=(ainekio_p4_feedback_progress_t){0};
     thermal=(ainekio_p4_feedback_thermal_t){0};
     for(unsigned j=0;j<12;j++) {
@@ -332,18 +377,16 @@ int main(void)
         const unsigned ch=sample.config.joint[j].channel;
         sample.raw[ch]=1900;sample.filtered_raw[ch]=1900.f;sample.velocity_raw_s[ch]=0.f;
     }
-    /* Joint 3 is calibrated on [500, 2800] us (raw 300..3500) and jammed below
-     * calibration at 430 us (raw ~203) while commanded to 320 us. */
-    targets[mapping[3].channel]=320;
+    targets[mapping[3].channel]=500;
     const unsigned jam_ch=sample.config.joint[3].channel;
-    const double jam_raw=300.0+(430.0-500.0)*(1600.0/1150.0);
+    const double jam_raw=300.0+(610.0-500.0)*(1600.0/1150.0);
     sample.raw[jam_ch]=(uint16_t)lround(jam_raw);
     filters[jam_ch]=(ainekio_feedback_filter_t){0};
     ainekio_feedback_filter_update(&filters[jam_ch],sample.raw[jam_ch],sim_us);
     sample.filtered_raw[jam_ch]=(float)filters[jam_ch].position;
     sample.velocity_raw_s[jam_ch]=0.f;
     ainekio_p4_feedback_health(&sample,&health);
-    assert(health.below_calibration==(1U<<3));
+    assert(!health.below_calibration && !health.above_calibration);
     bool stall_seen=false;
     unsigned trip_step=0;
     for(unsigned step=1;step<=600;step++) {
@@ -370,7 +413,7 @@ int main(void)
     assert(stall_seen);
     const double trip_seconds=trip_step*0.02;
     assert(trip_seconds>=8.0 && trip_seconds<=10.0);
-    printf("End-stop jam (430 us vs 320 us outside [500, 2800] us) tripped thermal cutoff in %.2f s.\n",trip_seconds);
+    printf("In-range jam (610 us vs 500 us inside [500, 2800] us) tripped thermal cutoff in %.2f s.\n",trip_seconds);
 
     puts("Feedback arrival: endpoint noise within saved tolerance, mapping, freshness, actual target errors, jam timing and signal faults passed.");
 }

@@ -68,8 +68,8 @@ from protocol.control_v1 import (
     validate_binary_frame,
     validate_control_message,
 )
-from protocol.joints_v1 import joint_contract
-from protocol.joints_v2 import JOINT_LABELS as V2_JOINT_LABELS
+from protocol.joints_v1 import joint_contract as v1_joint_contract
+from protocol.joints_v2 import JOINT_LABELS as V2_JOINT_LABELS, joint_contract as v2_joint_contract
 from gateway.body_capabilities import body_command_available, body_commands, movement_command, CRAB_DIRECTIONS
 from websockets.exceptions import ConnectionClosed
 
@@ -1555,7 +1555,7 @@ class GatewayService:
             monotonic_clock=clock or monotonic
         )
         self.clock = self.clock_source.monotonic
-        self.instance_id = uuid4().hex
+        self.instance_id = uuid4().hex[:8]
         self.body_events = BodyEvents()
         self._tokens = dict(config.tokens)
         self.token_store = token_store
@@ -2342,12 +2342,26 @@ class GatewayService:
                     except (ConnectionClosed, OSError):
                         pass
 
+    def _active_joint_contract(self, now: float) -> dict[str, object]:
+        if not self._connections:
+            return v2_joint_contract()
+        primary_id, primary = min(
+            self._connections.items(),
+            key=lambda item: (
+                1 if now - item[1].last_control_at >= CONTROL_STALE_SECONDS else 0,
+                1 if (item[1].is_virtual or item[0].endswith("-sim")) else 0,
+                0 if item[1].model in ("v2-12servo", "v3-12servo") else 1,
+                item[0],
+            ),
+        )
+        return v1_joint_contract() if primary.model == "v1-8servo" else v2_joint_contract()
+
     def status(self) -> dict[str, object]:
         now = self.clock()
         return {
             "profile": self.config.profile,
             "effective_caps": _profile_caps(self.config.profile),
-            "joint_contract": joint_contract(),
+            "joint_contract": self._active_joint_contract(now),
             "faults": {"wall_clock_offset_s": self.clock_source.wall_offset},
             "robots": {
                 robot_id: {
@@ -2365,6 +2379,11 @@ class GatewayService:
                     "local_address": connection.local_address,
                     "features": list(connection.features),
                     "model": connection.model,
+                    "joint_contract": (
+                        v1_joint_contract()
+                        if connection.model == "v1-8servo"
+                        else v2_joint_contract()
+                    ),
                     "firmware": connection.firmware,
                     "virtual": connection.is_virtual,
                     "capabilities": connection.capabilities,

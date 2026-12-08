@@ -23,7 +23,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         self.root = Path(self.temporary.name) / "checkout with spaces 100%"
         (self.root / "Master").mkdir(parents=True)
         (self.root / "Slave").mkdir()
-        for name in ("start-physical-gateway.sh", "stop-physical-gateway.sh", "gateway-env.sh", "ainekio-gateway.service"):
+        for name in ("start.sh", "stop.sh", "gateway-env.sh", "ainekio-gateway.service"):
             shutil.copy2(SOURCE / "Master" / name, self.root / "Master" / name)
         (self.root / "Master/gateway").symlink_to(SOURCE / "Master/gateway", target_is_directory=True)
         (self.root / "Slave/software").symlink_to(SOURCE / "Slave/software", target_is_directory=True)
@@ -52,7 +52,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
 
     def run_launcher(self, *args):
         result = subprocess.run(
-            ["bash", str(self.root / "Master/start-physical-gateway.sh"), *args],
+            ["bash", str(self.root / "Master/start.sh"), *args],
             env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
         )
         self.assertFalse(self.marker.exists(), result.stdout + result.stderr)
@@ -80,7 +80,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
     def interactive_start(self, answer=None):
         master, slave = pty.openpty()
         try:
-            child = subprocess.Popen(["bash", str(self.root / "Master/start-physical-gateway.sh")],
+            child = subprocess.Popen(["bash", str(self.root / "Master/start.sh")],
                                      env=self.env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if answer is not None:
                 os.write(master, answer.encode())
@@ -279,7 +279,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         (data / "physical-gateway.pid").write_text("99999999\n")
         (self.root / ".env").write_text(f"AINEKIO_GATEWAY_DATA_DIR='{data}'\n")
         (self.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
-        result = subprocess.run(["bash", str(self.root / "Master/stop-physical-gateway.sh")],
+        result = subprocess.run(["bash", str(self.root / "Master/stop.sh")],
                                 env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((data / "physical-gateway.pid").exists())
@@ -315,7 +315,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
             (sibling_data / "physical-gateway.pid").write_text(f"{dummy.pid}\n")
             env = dict(self.env, AINEKIO_GATEWAY_PORT="18790")
             result = subprocess.run(
-                ["bash", str(self.root / "Master/stop-physical-gateway.sh")],
+                ["bash", str(self.root / "Master/stop.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -352,7 +352,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
             (data_dir / "physical-gateway.pid").write_text(f"{hung.pid}\n")
             env = dict(self.env, AINEKIO_GATEWAY_PORT="18792", AINEKIO_STOP_TIMEOUT="1")
             result = subprocess.run(
-                ["bash", str(self.root / "Master/stop-physical-gateway.sh")],
+                ["bash", str(self.root / "Master/stop.sh")],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -422,7 +422,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         content = unit.read_text()
         escaped = str(self.root).replace("%", "%%")
         self.assertIn(f'WorkingDirectory={escaped}\n', content)
-        self.assertIn(f'ExecStart="{escaped}/Master/start-physical-gateway.sh"', content)
+        self.assertIn(f'ExecStart="{escaped}/Master/start.sh"', content)
         self.assertNotIn("%h/Ainekio", content)
         self.assertFalse((unit.parent / "default.target.wants").exists())
         self.assertEqual(self.run_launcher("--install-service").returncode, 0)

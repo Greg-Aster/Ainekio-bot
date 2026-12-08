@@ -962,6 +962,104 @@ class DepthIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ranged["frameId"], "ainekio-camera-test-ainekio-v2-sim-2-12")
         self.assertGreater(ranged["rangeMetres"], 0.5)
 
+    def test_depth_worker_stationary_and_walking_low_texture_floor_correspondence(self):
+        import cv2
+
+        def proving_lab_rgb(shift_x=0.0, shift_y=0.0):
+            img = np.zeros((480, 640, 3), dtype=np.uint8)
+            for col in range(6):
+                x0 = 40 + col * 95
+                cv2.rectangle(img, (x0, 35), (x0 + 55, 115), (0, 220, 240), 2)
+                cv2.line(img, (x0, 35), (x0 + 55, 115), (180, 200, 255), 2)
+                cv2.circle(img, (x0 + 28, 175), 18, (40, 60, 240), -1)
+                cv2.rectangle(img, (x0 + 10, 220), (x0 + 42, 265), (210, 210, 210), -1)
+            cv2.polylines(img, [np.array([[20, 460], [150, 280], [185, 280], [90, 460]])], True, (255, 240, 60), 3)
+            cv2.polylines(img, [np.array([[620, 460], [490, 280], [455, 280], [550, 460]])], True, (255, 240, 60), 3)
+            if shift_x != 0.0 or shift_y != 0.0:
+                img = cv2.warpAffine(img, np.array([[1.0, 0.0, shift_x], [0.0, 1.0, shift_y]]), (640, 480))
+            return img
+
+        estimator = object.__new__(Estimator)
+        estimator.states, estimator.optics, estimator.model_id = {}, {}, "test-moge"
+        k_vga = np.array([[420.0, 0.0, 320.0], [0.0, 420.0, 240.0], [0.0, 0.0, 1.0]])
+        estimator.depth = Mock(return_value=(np.full((480, 640), 0.90, dtype=np.float32), k_vga))
+        cfg = settings({"mode": "moge-open3d", "cameraToBody": OPTICAL_TO_FORWARD.tolist()})
+
+        def encode_rgb(img):
+            return base64.b64encode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()).decode("ascii")
+
+        frame1_b64 = encode_rgb(proving_lab_rgb())
+        frame2_b64 = encode_rgb(proving_lab_rgb())
+        frame3_b64 = encode_rgb(proving_lab_rgb(shift_x=7.0, shift_y=3.0))
+
+        # 1. Stationary robot: frame 141 inspected, frame 155 is current MoGe-2 frame; target [496, 742] is solid black floor.
+        with patch.object(FeatureMap, "process", side_effect=ValueError("no imu")):
+            estimator.process({
+                "robot": "ainekio-v2-sim", "instance": "test", "epoch": 3, "counter": 141,
+                "received": 10.0, "timestamp": "2026-12-07T09:21:55+00:00",
+                "jpeg": frame1_b64, "config": cfg,
+            })
+            estimator.process({
+                "robot": "ainekio-v2-sim", "instance": "test", "epoch": 3, "counter": 155,
+                "received": 10.5, "timestamp": "2026-12-07T09:21:56+00:00",
+                "jpeg": frame2_b64, "config": cfg,
+            })
+
+        source_fid = "ainekio-camera-test-ainekio-v2-sim-3-141"
+        floor_pt = {"x": 0.496, "y": 0.742}
+        ranged = estimator.range({"frameId": source_fid, "point": floor_pt, "instance": "test"})
+        self.assertTrue(ranged["available"], f"Stationary low-texture floor approach should succeed, got: {ranged}")
+        self.assertEqual(ranged["frameId"], "ainekio-camera-test-ainekio-v2-sim-3-155")
+        self.assertEqual(ranged["referenceFrameId"], source_fid)
+        self.assertGreater(ranged["rangeMetres"], 0.5)
+        np.testing.assert_allclose(
+            [ranged["groundContact"]["x"], ranged["groundContact"]["y"]],
+            [0.496, 0.742],
+            atol=0.005,
+        )
+
+        # 2. Walking starts: next frame shifts across the room while floor patch stays black.
+        with patch.object(FeatureMap, "process", side_effect=ValueError("no imu")):
+            estimator.process({
+                "robot": "ainekio-v2-sim", "instance": "test", "epoch": 3, "counter": 156,
+                "received": 10.8, "timestamp": "2026-12-07T09:21:57+00:00",
+                "jpeg": frame3_b64, "config": cfg,
+            })
+        tracked = estimator.range({"frameId": source_fid, "point": floor_pt, "instance": "test"})
+        self.assertTrue(tracked["available"], f"Low-texture floor tracking during motion should stay alive, got: {tracked}")
+        self.assertEqual(tracked["frameId"], "ainekio-camera-test-ainekio-v2-sim-3-156")
+        np.testing.assert_allclose(
+            [tracked["groundContact"]["x"] * 640, tracked["groundContact"]["y"] * 480],
+            [0.496 * 640 + 7.0, 0.742 * 480 + 3.0],
+            atol=1.5,
+        )
+
+        # 3. Genuine unrecoverable correspondence loss after large unmeasured scene change still fails honestly.
+        rng = np.random.default_rng(123)
+        unrelated_b64 = encode_rgb(rng.integers(0, 256, (480, 640, 3), dtype=np.uint8))
+        with patch.object(FeatureMap, "process", side_effect=ValueError("no imu")):
+            estimator.process({
+                "robot": "ainekio-v2-sim", "instance": "test", "epoch": 3, "counter": 200,
+                "received": 20.0, "timestamp": "2026-12-07T09:22:07+00:00",
+                "jpeg": unrelated_b64, "config": cfg,
+            })
+        lost = estimator.range({
+            "frameId": "ainekio-camera-test-ainekio-v2-sim-3-141",
+            "point": {"x": 0.45, "y": 0.75},
+            "sourceFrame": {
+                "frameId": "ainekio-camera-test-ainekio-v2-sim-3-141",
+                "robotId": "ainekio-v2-sim",
+                "epoch": 3,
+                "gatewayInstance": "test",
+                "frameTimestamp": "2026-12-07T09:21:55+00:00",
+                "jpeg": frame1_b64,
+            },
+            "instance": "test",
+        })
+        self.assertFalse(lost["available"])
+        self.assertEqual(lost["reason"], "Selected source-to-current optical correspondence lost")
+        self.assertNotIn("rangeMetres", lost)
+
 
 if __name__ == "__main__":
     unittest.main()

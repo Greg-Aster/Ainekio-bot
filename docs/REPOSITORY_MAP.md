@@ -33,7 +33,7 @@ Only the selected board's firmware image runs on the microcontroller; Body Contr
 | `Master/gateway/neural_gait/` | Neural locomotion service (`8796`), Microduck PPO/mjlab GPU training & ONNX export, and sensor/body tensor engines |
 | `Master/gateway/plugins.py`, `perception.py`, `detector_backend.py`, `depth_motion*.py` | Non-blocking camera frame worker, Apache-2.0 RT-DETRv2 / OWLv2 detection, YuNet/SFace person recognition, and depth/visual motion helpers |
 | `Master/gateway/hotspot.py` | Robot Wi-Fi hotspot management and service fallback |
-| `Master/start-physical-gateway.sh`, `stop-physical-gateway.sh` | Physical Body Control lifecycle launchers and pairing import/export utilities |
+| `Master/start.sh`, `stop.sh` | Physical Body Control lifecycle launchers and pairing import/export utilities |
 
 ## Freestyle (`experiments/freestyle/`)
 

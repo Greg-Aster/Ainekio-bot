@@ -1887,7 +1887,8 @@ class EnvironmentAdapter:
 
     def _frame_timestamp(self, frame: Mapping[str, object]) -> str:
         received_at = frame.get("received_at")
-        age = self.gateway.clock() - received_at if isinstance(received_at, (int, float)) else 0
+        now_s = self.gateway.clock() if hasattr(self.gateway, "clock") else self.clock()
+        age = now_s - received_at if isinstance(received_at, (int, float)) else 0
         return (self.utcnow() - timedelta(seconds=age)).isoformat()
 
     def _notify_analysis_waiters(self, analysis: CameraAnalysis) -> None:
@@ -1918,6 +1919,8 @@ class EnvironmentAdapter:
         timeout_s: float = 1.8,
     ) -> CameraAnalysis | None:
         if robot_id is None or epoch is None:
+            return None
+        if self.camera_analysis is None and self.camera_capture is None:
             return None
         min_ts: float | None = None
         if isinstance(min_observed_at, str) and min_observed_at.strip():
@@ -2018,18 +2021,121 @@ class EnvironmentAdapter:
                         self._ground_range_selection = selected
                         self._ground_range_measurement = {**measurement, **{key: selected[key] for key in ("trackId", "queryId") if key in selected}}
                         response["vision"] = {"locomotionMeasurement": {"target": self._observation()["state"]["locomotionMeasurement"]["target"]}}
+                elif message.get("operation") == "pointRanges":
+                    raw_points = message.get("points")
+                    if not isinstance(raw_points, list) or not raw_points or len(raw_points) > 16:
+                        raise ValueError("pointRanges requires 1..16 points")
+                    robot_id, robot = self._selected_robot()
+                    obs_state = self._observation().get("state", {})
+                    loc_pos = (obs_state.get("locomotionMeasurement") or {}).get("position") or {}
+                    frame_id = (
+                        message.get("frameId").strip()
+                        if isinstance(message.get("frameId"), str) and message.get("frameId").strip()
+                        else (loc_pos.get("frameId") if isinstance(loc_pos, Mapping) and isinstance(loc_pos.get("frameId"), str) else None)
+                    )
+                    if not frame_id and self._latest_camera_frame is not None and robot is not None:
+                        if (
+                            self._latest_camera_frame.get("robot_id") == robot_id
+                            and self._latest_camera_frame.get("epoch") == robot.get("epoch")
+                        ):
+                            frame_id = f"ainekio-camera-{self.gateway.instance_id}-{robot_id}-{robot.get('epoch')}-{self._latest_camera_frame.get('counter')}"
+                    projected: list[dict[str, object]] = []
+                    for entry in raw_points:
+                        if not isinstance(entry, Mapping):
+                            raise ValueError("pointRanges entries must be objects")
+                        label = str(entry.get("label") or "").strip()
+                        pt = entry.get("point")
+                        if (
+                            not label
+                            or not isinstance(pt, list)
+                            or len(pt) != 2
+                            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in pt)
+                        ):
+                            raise ValueError("Each point entry requires non-empty label and finite [x, y] in [0..1000]")
+                        raw_x = float(pt[0])
+                        raw_y = float(pt[1])
+                        if raw_x < 0.0 or raw_x > 1000.0 or raw_y < 0.0 or raw_y > 1000.0:
+                            projected.append({
+                                "label": label,
+                                "point": [int(round(raw_x)), int(round(raw_y))],
+                                "available": False,
+                                "reason": "invalid_point",
+                            })
+                            continue
+                        if self.selected_ground_range is None or not frame_id:
+                            projected.append({
+                                "label": label,
+                                "point": [int(round(raw_x)), int(round(raw_y))],
+                                "available": False,
+                                "reason": "ground_range_unavailable" if self.selected_ground_range is None else "no_retained_frame",
+                            })
+                            continue
+                        meas = await self.selected_ground_range(frame_id, {"x": raw_x / 1000.0, "y": raw_y / 1000.0})
+                        if isinstance(meas, Mapping) and meas.get("available") is True:
+                            bearing = meas.get("bearingDegrees")
+                            if not isinstance(bearing, (int, float)):
+                                horiz = float(meas.get("horizontalOffset", 0.5 - raw_x / 1000.0))
+                                bearing = horiz * 62.0
+                            unc = meas.get("uncertaintyMetres")
+                            entry_out: dict[str, object] = {
+                                "label": label,
+                                "point": [int(round(raw_x)), int(round(raw_y))],
+                                "available": True,
+                                "range_m": round(float(meas["rangeMetres"]), 2),
+                                "bearing_deg": round(float(bearing), 1),
+                            }
+                            if isinstance(unc, (int, float)) and not isinstance(unc, bool) and math.isfinite(float(unc)):
+                                entry_out["uncertainty_m"] = round(float(unc), 2)
+                            resolved_fid = meas.get("frameId", frame_id)
+                            if isinstance(resolved_fid, str) and resolved_fid:
+                                entry_out["frame_id"] = resolved_fid
+                            projected.append(entry_out)
+                        else:
+                            projected.append({
+                                "label": label,
+                                "point": [int(round(raw_x)), int(round(raw_y))],
+                                "available": False,
+                                "reason": str((meas or {}).get("reason") or "unavailable"),
+                            })
+                    response["vision"] = {"operation": "pointRanges", "frameId": frame_id, "points": projected}
                 elif message.get("operation") == "markInspected":
                     raw_ids = message.get("trackIds")
                     if not isinstance(raw_ids, list) or not all(isinstance(item, str) for item in raw_ids):
                         raise ValueError("markInspected requires trackIds list of strings")
+                    robot_id, robot = self._selected_robot()
                     marked = self._spatial_curiosity.mark_inspected(
-                        self._selected_robot()[0], list(raw_ids)
+                        robot_id, list(raw_ids)
                     )
-                    response["vision"] = {"operation": "markInspected", "markedTrackIds": marked}
+                    raw_locomotion = (
+                        self.locomotion_measurement(robot_id)
+                        if self.locomotion_measurement is not None and robot_id is not None
+                        else None
+                    )
+                    locomotion_for_curiosity = (
+                        {"position": raw_locomotion}
+                        if isinstance(raw_locomotion, Mapping)
+                        and robot is not None
+                        and raw_locomotion.get("robotId") == robot_id
+                        and raw_locomotion.get("epoch") == robot.get("epoch")
+                        else None
+                    )
+                    spatial_curiosity = self._spatial_curiosity.snapshot(
+                        robot_id,
+                        robot,
+                        now=self.clock(),
+                        yaw_measurement=self._yaw_measurement(robot_id, robot),
+                        locomotion_measurement=locomotion_for_curiosity,
+                    )
+                    response["vision"] = {
+                        "operation": "markInspected",
+                        "markedTrackIds": marked,
+                        **({"spatialCuriosity": spatial_curiosity} if spatial_curiosity is not None else {}),
+                    }
                 elif message.get("operation") == "freshPerception":
                     robot_id, robot = self._selected_robot()
                     epoch = robot.get("epoch") if isinstance(robot, Mapping) and type(robot.get("epoch")) is int else None
                     min_obs = message.get("minObservedAt") if isinstance(message.get("minObservedAt"), str) else None
+                    include_any_visual = message.get("includeVisual") is True
                     analysis = await self._await_fresh_camera_analysis(
                         robot_id, epoch, min_observed_at=min_obs,
                     )
@@ -2041,12 +2147,25 @@ class EnvironmentAdapter:
                         }
                         frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
                         response["vision"] = {"operation": "freshPerception", "frameId": frame_id, "perception": perception}
-                        if message.get("includeMatchedVisual") is True and perception.get("objects") and analysis.jpeg is not None:
+                        if (
+                            analysis.jpeg is not None
+                            and (include_any_visual or (message.get("includeMatchedVisual") is True and perception.get("objects")))
+                        ):
                             response["visual"] = self._camera_visual({
                                 "robot_id": analysis.robot_id, "epoch": analysis.epoch,
                                 "counter": analysis.counter, "received_at": analysis.received_at,
                                 "payload": analysis.jpeg,
                             }, {})
+                    elif (
+                        include_any_visual
+                        and self._latest_camera_frame is not None
+                        and robot is not None
+                        and self._latest_camera_frame.get("robot_id") == robot_id
+                        and self._latest_camera_frame.get("epoch") == epoch
+                    ):
+                        visual = self._camera_visual(self._latest_camera_frame, {})
+                        response["vision"] = {"operation": "freshPerception", "frameId": visual["id"], "perception": None}
+                        response["visual"] = visual
                     else:
                         response["vision"] = {"operation": "freshPerception", "frameId": None, "perception": None}
                 else:
@@ -2345,6 +2464,16 @@ class EnvironmentAdapter:
             and body_status.get("camera_ready") is True
         )
         heartbeat_age_ms = robot.get("heartbeat_age_ms") if robot is not None else None
+        selected_joint_contract = (
+            robot.get("joint_contract")
+            if isinstance(robot, Mapping) and isinstance(robot.get("joint_contract"), Mapping)
+            else None
+        )
+        gateway_payload = (
+            {**gateway_status, "joint_contract": selected_joint_contract}
+            if selected_joint_contract is not None and gateway_status.get("joint_contract") != selected_joint_contract
+            else gateway_status
+        )
         state: dict[str, object] = {
             "transport": "protocol-v1",
             "safety": "body-owned",
@@ -2361,7 +2490,7 @@ class EnvironmentAdapter:
                 "speakerReady": speaker_ready,
                 "speechPlaybackTarget": self._speech_target,
             },
-            "gateway": gateway_status,
+            "gateway": gateway_payload,
             "recognition": ({**self.recognition_status(), "reportedAt": self.utcnow().isoformat()}
                             if self.recognition_status is not None else None),
             "freestyleMovement": self._freestyle_movement_status(gateway_status),
@@ -2496,6 +2625,10 @@ class EnvironmentAdapter:
             "preferredRobotId": self._preferred_robot_id,
         }
 
+    @staticmethod
+    def _is_virtual_robot(robot_id: str, robot: Mapping[str, object]) -> bool:
+        return robot.get("virtual") is True or robot_id.endswith("-sim")
+
     def _selected_robot(
         self,
         gateway_status: Mapping[str, object] | None = None,
@@ -2520,7 +2653,15 @@ class EnvironmentAdapter:
             for robot_id, robot in connected:
                 if robot_id == self._preferred_robot_id:
                     return robot_id, robot
-        return None, None
+        return min(
+            connected,
+            key=lambda item: (
+                1 if item[1].get("connection_state") == "stale" else 0,
+                1 if self._is_virtual_robot(item[0], item[1]) else 0,
+                0 if item[1].get("model") in ("v2-12servo", "v3-12servo") else 1,
+                item[0],
+            ),
+        )
 
     def _camera_ready(self) -> bool:
         _, robot = self._selected_robot()

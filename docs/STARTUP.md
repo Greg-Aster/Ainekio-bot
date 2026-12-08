@@ -42,7 +42,7 @@ Open the web interface (`http://127.0.0.1:4321/` locally) and confirm **Environm
 From the `Ainekio-bot` repository root on the Body Control host:
 
 ```bash
-./Master/start-physical-gateway.sh
+./Master/start.sh
 ```
 
 - On interactive startup, select **This computer**, **LAN / Wi-Fi**, or **Cloudflare** within 10 seconds, or press Enter to reuse the saved choice in `build/gateway/physical/dashboard-connection.json`.
@@ -57,6 +57,6 @@ Use `./Master/simctl status` to confirm that the virtual robot is connected and 
 
 ## 6. Stop Services
 
-- Stop physical Body Control with `./Master/stop-physical-gateway.sh` or **Ctrl+C** in its foreground terminal.
+- Stop physical Body Control with `./Master/stop.sh` or **Ctrl+C** in its foreground terminal.
 - Stop Ainekio OS and its managed services with `./stop.sh` or **Ctrl+C** in its launcher terminal.
 - Keep pairing tokens, dashboard verifiers, VPN keys, and tunnel credentials in ignored local runtime storage (`build/gateway/` or `~/.config/ainekio/`), never in tracked files.

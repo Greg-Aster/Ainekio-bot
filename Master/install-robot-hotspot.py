@@ -244,7 +244,7 @@ def main() -> int:
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Hotspot installation failed: {exc}\n")
     print("Installed the gateway-owned robot hotspot services; none were started or boot-enabled.")
-    print("Set AINEKIO_HOTSPOT=1 in .env, then restart Master/start-physical-gateway.sh.")
+    print("Set AINEKIO_HOTSPOT=1 in .env, then restart Master/start.sh.")
     print("Robot LAN endpoint: ws://10.42.77.1:8790/robot (existing gateway pairing is still required).")
     return 0
 
