@@ -6,11 +6,11 @@
 	"packageManager": "pnpm@9.14.4",
 	"dependencies": {
 		"@ainekio/engine": "github:Greg-Aster/ainekio-engine#v0.4.0",
-		"@astrojs/svelte": "7.2.5",
-		"astro": "5.18.0",
+		"@astrojs/svelte": "9.1.6",
+		"astro": "7.4.14",
 		"mujoco-js": "0.0.7",
 		"peerjs": "^1.5.5",
-		"svelte": "5.26.2",
+		"svelte": "5.60.2",
 		"three": "0.178.0"
 	},
 	"scripts": {
@@ -23,11 +23,11 @@
 		"format": "biome format --write ./src ./scripts"
 	},
 	"devDependencies": {
-		"@astrojs/check": "^0.9.4",
+		"@astrojs/check": "^0.9.12",
 		"@biomejs/biome": "1.8.3",
 		"@types/node": "25.3.0",
 		"@types/three": "0.176.0",
-		"tsx": "4.21.0",
+		"tsx": "4.23.15",
 		"typescript": "^5.7.3"
 	}
 }
