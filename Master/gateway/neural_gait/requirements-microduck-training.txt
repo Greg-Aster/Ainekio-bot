@@ -3,6 +3,6 @@
 gymnasium==1.2.2
 # mjlab's viewer imports websockets.asyncio; Ainekio uses its legacy namespace.
 websockets==15.0.1
-opencv-python-headless>=4.8,<5
+opencv-python-headless>=4.8.1.78,<5
 jsonschema>=4,<5
 coacd==1.0.7
