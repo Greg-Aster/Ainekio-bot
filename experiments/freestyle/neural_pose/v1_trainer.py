@@ -7,6 +7,8 @@ matching experiments/freestyle/neural_pose/v1_contract.py:
   - Architecture: goal_norm + residual_scale * 0.5 * (MLP(x) + M_act(MLP(M_obs(x))))
   - Output: 8 normalized [-1, 1] joint position targets covering full mechanical range
     (hips [-45, +45] deg, knees [-15, +115] deg) at full MG90S capability (600 deg/s).
+  - Proprioception: 50% whole-robot 3-wire observation dropout (`usable_flags=0` across all 8
+    joints -> `q_obs = commanded`, `dq_obs = 0`), plus 5% per-joint dropout on 4-wire envs.
 
 All evaluation metrics are MuJoCo simulation evidence (CAD-estimated 0.376 kg mass,
 mass_measured=false), not physical hardware qualification.
@@ -88,6 +90,8 @@ from experiments.freestyle.neural_pose.v1_contract import (
 
 V1_POSE_RESIDUAL_SCALE = 0.35
 V1_POSE_DEFAULT_HIDDEN_DIMS = (256, 128, 64)
+V1_POSE_THREE_WIRE_DROPOUT_PROB = 0.50
+V1_POSE_SINGLE_WIRE_DROPOUT_PROB = 0.05
 
 
 def _register_v1_mirror_buffers(module: torch.nn.Module, *, persistent: bool) -> None:
@@ -182,6 +186,8 @@ class ResidualV1PoseMLPModel(MLPModel):
 class V1PoseActionCfg(ActionTermCfg):
     residual_scale: float = V1_POSE_RESIDUAL_SCALE
     sensor_noise: bool = True
+    three_wire_dropout_prob: float = V1_POSE_THREE_WIRE_DROPOUT_PROB
+    single_wire_dropout_prob: float = V1_POSE_SINGLE_WIRE_DROPOUT_PROB
 
     def build(self, env):
         return V1PoseAction(self, env)
@@ -229,6 +235,8 @@ class V1PoseAction(ActionTerm):
         self.prev_lin_vel_b = torch.zeros((n, 3), dtype=torch.float32, device=dev)
         self.last_obs_step = -1
         self.sensor_noise = bool(cfg.sensor_noise)
+        self.three_wire_dropout_prob = float(max(0.0, min(1.0, cfg.three_wire_dropout_prob)))
+        self.single_wire_dropout_prob = float(max(0.0, min(1.0, cfg.single_wire_dropout_prob)))
         self.reset(None)
 
     @property
@@ -304,9 +312,18 @@ class V1PoseAction(ActionTerm):
         self.prev_applied_norm[ids] = stand_norm
         self.targets_rad[ids] = 0.0
         self.prev_lin_vel_b[ids] = 0.0
-        # Simulate occasional 4th-wire dropout (5% of joints unavailable) so policy stays robust
-        if self.sensor_noise:
-            self.usable_mask[ids] = (torch.rand((len(ids), 8), device=dev) > 0.05).float()
+        # 50% whole-robot 3-wire observation dropout (all 8 usable_flags = 0),
+        # plus 5% per-joint fault dropout on the remaining 4-wire robots when sensor_noise is active.
+        if self.three_wire_dropout_prob > 0.0:
+            three_wire = torch.rand((len(ids), 1), device=dev) < self.three_wire_dropout_prob
+            four_wire_mask = (
+                (torch.rand((len(ids), 8), device=dev) > self.single_wire_dropout_prob).float()
+                if self.sensor_noise
+                else torch.ones((len(ids), 8), dtype=torch.float32, device=dev)
+            )
+            self.usable_mask[ids] = torch.where(three_wire, torch.zeros_like(four_wire_mask), four_wire_mask)
+        elif self.sensor_noise:
+            self.usable_mask[ids] = (torch.rand((len(ids), 8), device=dev) > self.single_wire_dropout_prob).float()
         else:
             self.usable_mask[ids] = 1.0
         # Prime history with initial frame
@@ -475,7 +492,12 @@ def _push_pose_robot(env, env_ids):
     robot.write_root_link_velocity_to_sim(vel, env_ids=ids)
 
 
-def make_v1_pose_env_cfg(num_envs: int = 2048, *, play: bool = False):
+def make_v1_pose_env_cfg(
+    num_envs: int = 2048,
+    *,
+    play: bool = False,
+    three_wire_dropout_prob: float | None = None,
+):
     geo = load_v1_geometry()
     stand_z = float(geo["standing_root_height_mm"]) * 1e-3
     xml = ET.fromstring(build_v1_xml(geo, include_floor=False))
@@ -559,8 +581,19 @@ def make_v1_pose_env_cfg(num_envs: int = 2048, *, play: bool = False):
         cfg.scene.terrain.terrain_type = "plane"
         cfg.scene.terrain.terrain_generator = None
 
+    dropout_prob = (
+        (0.0 if play else V1_POSE_THREE_WIRE_DROPOUT_PROB)
+        if three_wire_dropout_prob is None
+        else float(three_wire_dropout_prob)
+    )
     cfg.viewer.body_name = "torso"
-    cfg.actions = {"pose": V1PoseActionCfg(entity_name="robot", sensor_noise=not play)}
+    cfg.actions = {
+        "pose": V1PoseActionCfg(
+            entity_name="robot",
+            sensor_noise=not play,
+            three_wire_dropout_prob=dropout_prob,
+        )
+    }
     cfg.observations = {
         "actor": ObservationGroupCfg(
             terms={"proprio": ObservationTermCfg(func=_pose_actor_obs)},
@@ -636,13 +669,18 @@ def train_v1_pose(
     device: str = "cuda:0",
     seed: int = 7,
     hidden_dims: tuple[int, int, int] = V1_POSE_DEFAULT_HIDDEN_DIMS,
+    three_wire_dropout_prob: float = V1_POSE_THREE_WIRE_DROPOUT_PROB,
 ) -> Path:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     save_json(directory / "progress.json", {"state": "starting", "iterations": iterations, "steps": 0})
     env = None
     try:
-        cfg = make_v1_pose_env_cfg(num_envs=num_envs, play=False)
+        cfg = make_v1_pose_env_cfg(
+            num_envs=num_envs,
+            play=False,
+            three_wire_dropout_prob=three_wire_dropout_prob,
+        )
         cfg.seed = seed
         if cfg.scene.terrain.terrain_generator is not None:
             cfg.scene.terrain.terrain_generator.seed = seed
@@ -673,6 +711,7 @@ def train_v1_pose(
             "residual_scale": V1_POSE_RESIDUAL_SCALE,
             "actor_hidden_dims": list(hidden_dims),
             "reflection_equivariant": True,
+            "three_wire_dropout_prob": float(three_wire_dropout_prob),
             "num_envs": num_envs,
             "iterations": iterations,
             "seed": seed,
@@ -717,6 +756,7 @@ def train_v1_pose(
                 "ainekio_action": "normalized-v1-joint-targets-v1",
                 "ainekio_residual_scale": str(V1_POSE_RESIDUAL_SCALE),
                 "ainekio_reflection_equivariant": "true",
+                "ainekio_three_wire_dropout_prob": str(float(three_wire_dropout_prob)),
                 "checkpoint_sha256": hashlib.sha256((directory / "learner.pt").read_bytes()).hexdigest(),
             },
         )
@@ -756,67 +796,89 @@ def evaluate_v1_pose_policy(onnx_path: Path, output_json: Path | None = None) ->
     )
     equivariance_max_err = float(np.max(np.abs(y_fwd - y_mir)))
 
-    # 2. Closed-loop CPU MuJoCo rollout across all canonical postures
-    posture_results = {}
-    for pname, goal_deg in V1_CANONICAL_POSTURES_DEG.items():
-        support = V1_CANONICAL_SUPPORT[pname]
-        goal_norm = np.array(deg_to_norm(goal_deg), dtype=np.float32)
-        goal_arr = np.array(goal_deg, dtype=np.float32)
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        hist = np.zeros((V1_POSE_SAMPLES, V1_POSE_FEATURES), dtype=np.float32)
-        prev_act = np.array(deg_to_norm([0.0] * 8), dtype=np.float32)
-        prev_vb = np.zeros(3, dtype=np.float32)
-        survived = True
-        peak_spd = 0.0
-        for step in range(150):  # 3.0 s @ 50 Hz
-            q_rad = np.array([data.qpos[i] for i in qpos_ids], dtype=np.float32)
-            dq_rad = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float32)
-            peak_spd = max(peak_spd, float(np.rad2deg(np.abs(dq_rad)).max()))
-            quat = data.qpos[3:7].astype(np.float64)
-            w, x, y, z = quat
-            R = np.array([
-                [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
-                [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
-                [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
-            ])
-            vb = (R.T @ data.qvel[0:3]).astype(np.float32)
-            gyro = (R.T @ data.qvel[3:6]).astype(np.float32)
-            proj_grav = np.array([-2*(x*z - w*y), -2*(y*z + w*x), 1 - 2*(w*w + z*z)], dtype=np.float32)
-            acc_g = np.clip(((vb - prev_vb) / 0.02) / 9.81 - proj_grav, -4.0, 4.0)
-            prev_vb = vb.copy()
-            frame = np.concatenate([
-                q_rad, dq_rad, np.ones(8, dtype=np.float32),
-                gyro, acc_g, proj_grav, goal_norm,
-                np.array(support, dtype=np.float32),
-                np.array([1.0], dtype=np.float32),
-                prev_act,
-            ])
-            hist = np.roll(hist, 1, axis=0)
-            hist[0] = frame
-            out_norm = np.clip(sess.run([out_name], {in_name: hist.reshape(1, V1_POSE_OBS_SIZE)})[0][0], -1.0, 1.0)
-            prev_act = out_norm.astype(np.float32)
-            target_deg = norm_to_deg(out_norm)
-            data.ctrl[:] = np.deg2rad(target_deg)
-            for _ in range(10):
-                jv = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float64)
-                for idx in range(8):
-                    model.actuator_forcerange[idx, 0] = -0.18 * max(0.0, 1.0 + jv[idx] / 10.47)
-                    model.actuator_forcerange[idx, 1] = 0.18 * max(0.0, 1.0 - jv[idx] / 10.47)
-                mujoco.mj_step(model, data)
-            if proj_grav[2] > -0.25:
-                survived = False
-                break
-        final_deg = np.rad2deg([data.qpos[i] for i in qpos_ids])
-        mae_deg = float(np.mean(np.abs(final_deg - goal_arr)))
-        max_err_deg = float(np.max(np.abs(final_deg - goal_arr)))
-        posture_results[pname] = {
-            "survived": survived,
-            "final_mae_deg": round(mae_deg, 2),
-            "final_max_err_deg": round(max_err_deg, 2),
-            "peak_joint_speed_deg_s": round(peak_spd, 1),
-            "final_root_z_mm": round(float(data.qpos[2] * 1e3), 2),
-        }
+    # 2. Closed-loop CPU MuJoCo rollout across all canonical postures (both 4-wire and 3-wire usable_flags=0)
+    max_step_rad = math.radians(600.0) * 0.02
+    lo_rad = np.deg2rad(V1_JOINT_MIN_DEG).astype(np.float32)
+    hi_rad = np.deg2rad(V1_JOINT_MAX_DEG).astype(np.float32)
+    center_rad = np.deg2rad(V1_JOINT_CENTER_DEG).astype(np.float32)
+    span_rad = np.deg2rad(V1_JOINT_HALF_SPAN_DEG).astype(np.float32)
+
+    def _run_postures(three_wire: bool) -> dict:
+        out = {}
+        usable_vec = np.zeros(8, dtype=np.float32) if three_wire else np.ones(8, dtype=np.float32)
+        for pname, goal_deg in V1_CANONICAL_POSTURES_DEG.items():
+            support = V1_CANONICAL_SUPPORT[pname]
+            goal_norm = np.array(deg_to_norm(goal_deg), dtype=np.float32)
+            goal_arr = np.array(goal_deg, dtype=np.float32)
+            data = mujoco.MjData(model)
+            mujoco.mj_forward(model, data)
+            hist = np.zeros((V1_POSE_SAMPLES, V1_POSE_FEATURES), dtype=np.float32)
+            prev_act = np.array(deg_to_norm([0.0] * 8), dtype=np.float32)
+            cmd_q_rad = np.zeros(8, dtype=np.float32)
+            prev_vb = np.zeros(3, dtype=np.float32)
+            survived = True
+            peak_spd = 0.0
+            for step in range(150):  # 3.0 s @ 50 Hz
+                q_rad = np.array([data.qpos[i] for i in qpos_ids], dtype=np.float32)
+                dq_rad = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float32)
+                peak_spd = max(peak_spd, float(np.rad2deg(np.abs(dq_rad)).max()))
+                q_obs = cmd_q_rad if three_wire else q_rad
+                dq_obs = np.zeros(8, dtype=np.float32) if three_wire else dq_rad
+                quat = data.qpos[3:7].astype(np.float64)
+                w, x, y, z = quat
+                R = np.array([
+                    [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
+                    [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
+                    [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
+                ])
+                vb = (R.T @ data.qvel[0:3]).astype(np.float32)
+                gyro = (R.T @ data.qvel[3:6]).astype(np.float32)
+                proj_grav = np.array([-2*(x*z - w*y), -2*(y*z + w*x), 1 - 2*(w*w + z*z)], dtype=np.float32)
+                acc_g = np.clip(((vb - prev_vb) / 0.02) / 9.81 - proj_grav, -4.0, 4.0)
+                prev_vb = vb.copy()
+                frame = np.concatenate([
+                    q_obs, dq_obs, usable_vec,
+                    gyro, acc_g, proj_grav, goal_norm,
+                    np.array(support, dtype=np.float32),
+                    np.array([1.0], dtype=np.float32),
+                    prev_act,
+                ])
+                hist = np.roll(hist, 1, axis=0)
+                hist[0] = frame
+                out_norm = np.clip(sess.run([out_name], {in_name: hist.reshape(1, V1_POSE_OBS_SIZE)})[0][0], -1.0, 1.0)
+                desired_rad = np.deg2rad(norm_to_deg(out_norm)).astype(np.float32)
+                if three_wire:
+                    delta = np.clip(desired_rad - cmd_q_rad, -max_step_rad, max_step_rad)
+                    cmd_q_rad = np.clip(cmd_q_rad + delta, lo_rad, hi_rad).astype(np.float32)
+                    prev_act = np.clip((cmd_q_rad - center_rad) / span_rad, -1.0, 1.0).astype(np.float32)
+                    data.ctrl[:] = cmd_q_rad
+                else:
+                    prev_act = out_norm.astype(np.float32)
+                    cmd_q_rad = desired_rad
+                    data.ctrl[:] = desired_rad
+                for _ in range(10):
+                    jv = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float64)
+                    for idx in range(8):
+                        model.actuator_forcerange[idx, 0] = -0.18 * max(0.0, 1.0 + jv[idx] / 10.47)
+                        model.actuator_forcerange[idx, 1] = 0.18 * max(0.0, 1.0 - jv[idx] / 10.47)
+                    mujoco.mj_step(model, data)
+                if proj_grav[2] > -0.25:
+                    survived = False
+                    break
+            final_deg = np.rad2deg([data.qpos[i] for i in qpos_ids])
+            mae_deg = float(np.mean(np.abs(final_deg - goal_arr)))
+            max_err_deg = float(np.max(np.abs(final_deg - goal_arr)))
+            out[pname] = {
+                "survived": survived,
+                "final_mae_deg": round(mae_deg, 2),
+                "final_max_err_deg": round(max_err_deg, 2),
+                "peak_joint_speed_deg_s": round(peak_spd, 1),
+                "final_root_z_mm": round(float(data.qpos[2] * 1e3), 2),
+            }
+        return out
+
+    posture_results = _run_postures(False)
+    posture_results_3wire = _run_postures(True)
 
     report = {
         "model": "v1-8servo",
@@ -826,6 +888,7 @@ def evaluate_v1_pose_policy(onnx_path: Path, output_json: Path | None = None) ->
         "reflection_equivariance_max_err": equivariance_max_err,
         "basis": "MuJoCo CPU simulation with MG90S torque-velocity envelope; not physical hardware qualification",
         "postures": posture_results,
+        "postures_3wire": posture_results_3wire,
     }
     if output_json is not None:
         save_json(output_json, report)
@@ -839,6 +902,7 @@ def main() -> None:
     p.add_argument("--num-envs", type=int, default=2048)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--three-wire-dropout", type=float, default=V1_POSE_THREE_WIRE_DROPOUT_PROB)
     p.add_argument("--evaluate-only", action="store_true")
     args = p.parse_args()
     if args.evaluate_only:
@@ -851,6 +915,7 @@ def main() -> None:
         num_envs=args.num_envs,
         device=args.device,
         seed=args.seed,
+        three_wire_dropout_prob=args.three_wire_dropout,
     )
     report = evaluate_v1_pose_policy(onnx_path, args.directory / "evaluation.json")
     print(json.dumps(report, indent=2))

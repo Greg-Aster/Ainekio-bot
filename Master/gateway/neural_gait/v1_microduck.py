@@ -7,6 +7,8 @@ Slave/software/models/v1-8servo/v1_microduck.c:
   - Actor MLP: ObsNormalizer(304) -> 128 -> 64 -> 32 -> 8 (ELU hidden, Tanh output)
   - Action: 8 normalized [-1, 1] joint targets scaled by (45 deg hip, 90 deg knee)
   - Gait cadence: 1.8 Hz CPG phase oscillator (278 ms swing half-cycle for full MG90S strides)
+  - Proprioception: 50% whole-robot 3-wire observation dropout (`q, dq` replaced by firmware
+    commanded target & finite-difference step velocity matching `body_v1.c`), 50% noisy 4th-wire ADC
   - Physics: full-speed MG90S (0.18-0.216 Nm stall, 10.47 rad/s = 600 deg/s), 500 Hz substeps.
 
 All evaluation metrics are MuJoCo simulation evidence (CAD-estimated 0.376 kg mass,
@@ -83,6 +85,7 @@ V1_ACTION_SCALE_DEG = (45.0, 90.0)      # (hip_deg, knee_deg) -> full [-45,+45] 
 V1_HIP_LIMITS_RAD = (math.radians(-45.0), math.radians(45.0))
 V1_KNEE_LIMITS_RAD = (math.radians(-15.0), math.radians(115.0))
 V1_DEFAULT_HIDDEN_DIMS = (128, 64, 32)
+V1_THREE_WIRE_DROPOUT_PROB = 0.50
 
 _V1_MIRROR_CACHE: dict[torch.device, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
@@ -160,13 +163,14 @@ class V1JointActionCfg(ActionTermCfg):
     hip_scale_deg: float = V1_ACTION_SCALE_DEG[0]
     knee_scale_deg: float = V1_ACTION_SCALE_DEG[1]
     sensor_noise: bool = True
+    three_wire_dropout_prob: float = V1_THREE_WIRE_DROPOUT_PROB
 
     def build(self, env):
         return V1JointAction(self, env)
 
 
 class V1JointAction(ActionTerm):
-    """8-DOF direct joint position action + exact 36x15 proprioceptive history buffer."""
+    """8-DOF direct joint position action + exact 38x8 proprioceptive history buffer."""
 
     def __init__(self, cfg: V1JointActionCfg, env):
         super().__init__(cfg, env)
@@ -195,6 +199,10 @@ class V1JointAction(ActionTerm):
         self.prev_action = torch.zeros((env.num_envs, 8), dtype=torch.float32, device=dev)
         self.prev2_action = torch.zeros((env.num_envs, 8), dtype=torch.float32, device=dev)
         self.targets_rad = torch.zeros((env.num_envs, 8), dtype=torch.float32, device=dev)
+        self.prev_targets_rad = torch.zeros((env.num_envs, 8), dtype=torch.float32, device=dev)
+        self.cmd_vel_rad_s = torch.zeros((env.num_envs, 8), dtype=torch.float32, device=dev)
+        self.three_wire_mask = torch.zeros((env.num_envs, 1), dtype=torch.bool, device=dev)
+        self.three_wire_dropout_prob = float(max(0.0, min(1.0, cfg.three_wire_dropout_prob)))
         self.history = torch.zeros((env.num_envs, V1_SAMPLES, V1_FEATURES), dtype=torch.float32, device=dev)
         self.prev_lin_vel_b = torch.zeros((env.num_envs, 3), dtype=torch.float32, device=dev)
         self.avg_vel_b = torch.zeros((env.num_envs, 3), dtype=torch.float32, device=dev)  # [vx, vy, wz] EMA
@@ -219,7 +227,17 @@ class V1JointAction(ActionTerm):
         self._raw[ids] = 0.0
         self.prev_action[ids] = 0.0
         self.prev2_action[ids] = 0.0
-        self.targets_rad[ids] = 0.0
+        if hasattr(self._entity, "data") and hasattr(self._entity.data, "joint_pos"):
+            q_init = self._entity.data.joint_pos[ids][:, self.joint_ids].clamp(self.joint_lo, self.joint_hi)
+        else:
+            q_init = torch.zeros((len(ids), 8), dtype=torch.float32, device=dev)
+        self.targets_rad[ids] = q_init
+        self.prev_targets_rad[ids] = q_init
+        self.cmd_vel_rad_s[ids] = 0.0
+        if self.three_wire_dropout_prob > 0.0:
+            self.three_wire_mask[ids] = torch.rand((len(ids), 1), device=dev) < self.three_wire_dropout_prob
+        else:
+            self.three_wire_mask[ids] = False
         self.history[ids] = 0.0
         self.prev_lin_vel_b[ids] = 0.0
         self.avg_vel_b[ids] = 0.0
@@ -228,9 +246,12 @@ class V1JointAction(ActionTerm):
     def process_actions(self, actions: torch.Tensor) -> None:
         self.prev2_action.copy_(self.prev_action)
         self.prev_action.copy_(self._raw)
+        self.prev_targets_rad.copy_(self.targets_rad)
         clipped = torch.nan_to_num(actions, nan=0.0, posinf=1.0, neginf=-1.0).clamp(-1.0, 1.0)
         self._raw.copy_(clipped)
         self.targets_rad = torch.clamp(clipped * self.action_scale_rad, self.joint_lo, self.joint_hi)
+        dt = max(float(self._env.step_dt), 1e-4)
+        self.cmd_vel_rad_s = (self.targets_rad - self.prev_targets_rad) / dt
         self.phase_rad = (self.phase_rad + 2.0 * math.pi * V1_GAIT_HZ * float(self._env.step_dt)) % (2.0 * math.pi)
         # Update fast EMA of body-frame [vx, vy, wz] for immediate GAE credit assignment
         robot = self._entity
@@ -243,8 +264,8 @@ class V1JointAction(ActionTerm):
 
     def _build_frame(self) -> torch.Tensor:
         robot = self._entity
-        q = robot.data.joint_pos[:, self.joint_ids]
-        dq = robot.data.joint_vel[:, self.joint_ids]
+        q_meas = robot.data.joint_pos[:, self.joint_ids]
+        dq_meas = robot.data.joint_vel[:, self.joint_ids]
         gyro = robot.data.root_link_ang_vel_b
         lin_vel_b = robot.data.root_link_lin_vel_b
         proj_grav = robot.data.projected_gravity_b  # [0, 0, -1] when upright!
@@ -255,12 +276,16 @@ class V1JointAction(ActionTerm):
         accel_g = (lin_acc_b / 9.81 - proj_grav).clamp(-4.0, 4.0)
 
         if self.sensor_noise:
-            q = q + torch.randn_like(q) * 0.012        # ~0.7 deg 4th-wire ADC noise
-            dq = dq + torch.randn_like(dq) * 0.18      # ~10 deg/s velocity noise
+            q_meas = q_meas + torch.randn_like(q_meas) * 0.012        # ~0.7 deg 4th-wire ADC noise
+            dq_meas = dq_meas + torch.randn_like(dq_meas) * 0.18      # ~10 deg/s velocity noise
             gyro = gyro + torch.randn_like(gyro) * 0.04
             accel_g = accel_g + torch.randn_like(accel_g) * 0.03
             proj_grav = proj_grav + torch.randn_like(proj_grav) * 0.015
             proj_grav = proj_grav / proj_grav.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+
+        # On 3-wire robots (no 4th-wire ADC), body_v1.c feeds commanded target & finite-difference step velocity.
+        q = torch.where(self.three_wire_mask, self.targets_rad, q_meas)
+        dq = torch.where(self.three_wire_mask, self.cmd_vel_rad_s, dq_meas)
 
         cmd = self._env.command_manager.get_command("twist")[:, :3]
         moving = (torch.norm(cmd[:, :2], dim=-1) + 0.12 * torch.abs(cmd[:, 2])) > 0.02
@@ -677,7 +702,13 @@ class V1VelocityCommandCfg(microduck_mdp.VelocityCommandCommandOnlyCfg):
         return V1VelocityCommand(self, env)
 
 
-def make_v1_env_cfg(num_envs: int = 2048, *, play: bool = False, rough: bool = True):
+def make_v1_env_cfg(
+    num_envs: int = 2048,
+    *,
+    play: bool = False,
+    rough: bool = True,
+    three_wire_dropout_prob: float | None = None,
+):
     """Build the mjlab ManagerBasedRlEnvCfg for the V1 8-servo P4 robot."""
     geo = load_v1_geometry()
     stand_z = float(geo["standing_root_height_mm"]) * 1e-3
@@ -774,6 +805,11 @@ def make_v1_env_cfg(num_envs: int = 2048, *, play: bool = False, rough: bool = T
         cfg.scene.terrain.terrain_type = "plane"
         cfg.scene.terrain.terrain_generator = None
 
+    dropout_prob = (
+        (0.0 if play else V1_THREE_WIRE_DROPOUT_PROB)
+        if three_wire_dropout_prob is None
+        else float(three_wire_dropout_prob)
+    )
     cfg.viewer.body_name = "torso"
     cfg.actions = {
         "joints": V1JointActionCfg(
@@ -781,6 +817,7 @@ def make_v1_env_cfg(num_envs: int = 2048, *, play: bool = False, rough: bool = T
             hip_scale_deg=V1_ACTION_SCALE_DEG[0],
             knee_scale_deg=V1_ACTION_SCALE_DEG[1],
             sensor_noise=not play,
+            three_wire_dropout_prob=dropout_prob,
         )
     }
     cfg.observations = {
@@ -877,6 +914,7 @@ def train_v1_gait(
     seed: int = 42,
     hidden_dims: tuple[int, int, int] = V1_DEFAULT_HIDDEN_DIMS,
     rough: bool = True,
+    three_wire_dropout_prob: float = V1_THREE_WIRE_DROPOUT_PROB,
     resume: Path | None = None,
 ) -> Path:
     directory = Path(directory)
@@ -884,7 +922,12 @@ def train_v1_gait(
     save_json(directory / "progress.json", {"state": "starting", "iterations": iterations, "steps": 0})
     env = None
     try:
-        cfg = make_v1_env_cfg(num_envs=num_envs, play=False, rough=rough)
+        cfg = make_v1_env_cfg(
+            num_envs=num_envs,
+            play=False,
+            rough=rough,
+            three_wire_dropout_prob=three_wire_dropout_prob,
+        )
         cfg.seed = seed
         if cfg.scene.terrain.terrain_generator is not None:
             cfg.scene.terrain.terrain_generator.seed = seed
@@ -924,6 +967,7 @@ def train_v1_gait(
             "action": "normalized-joint-deg-v1",
             "action_scale_deg": list(V1_ACTION_SCALE_DEG),
             "actor_hidden_dims": list(hidden_dims),
+            "three_wire_dropout_prob": float(three_wire_dropout_prob),
             "num_envs": num_envs,
             "iterations": iterations,
             "seed": seed,
@@ -1050,6 +1094,7 @@ def train_v1_gait(
                 "ainekio_gait_hz": str(V1_GAIT_HZ),
                 "ainekio_action": "normalized-joint-deg-v1",
                 "ainekio_action_scale_deg": json.dumps(list(V1_ACTION_SCALE_DEG)),
+                "ainekio_three_wire_dropout_prob": str(float(three_wire_dropout_prob)),
                 "checkpoint_sha256": hashlib.sha256((directory / "learner.pt").read_bytes()).hexdigest(),
             },
         )
@@ -1093,7 +1138,7 @@ def _load_onnx_mlp_numpy(onnx_path: Path):
         for w, b, act in layers:
             h = h @ w.T + b
             if act == "elu":
-                h = np.where(h > 0.0, h, np.expm1(h))
+                h = np.where(h > 0.0, h, np.expm1(np.minimum(h, 0.0)))
             elif act == "tanh":
                 h = np.tanh(h)
         return np.clip(h, -1.0, 1.0).astype(np.float32)
@@ -1126,86 +1171,106 @@ def evaluate_v1_policy(onnx_path: Path, output_json: Path | None = None) -> dict
         "crab_left": (0.0, 0.12, 0.0),
         "crab_right": (0.0, -0.12, 0.0),
     }
-    results = {}
-    for name, (vx_cmd, vy_cmd, wz_cmd) in scenarios.items():
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        hist = np.zeros((V1_SAMPLES, V1_FEATURES), dtype=np.float32)
-        prev_act = np.zeros(8, dtype=np.float32)
-        prev_vb = np.zeros(3, dtype=np.float32)
-        vx_list, vy_list, wz_list, z_list, spd_list, clear_list = [], [], [], [], [], []
-        q_trace = []
-        survived = True
-        steps = 250  # 5.0 seconds @ 50 Hz
-        for step in range(steps):
-            q = np.array([data.qpos[i] for i in qpos_ids], dtype=np.float32)
-            dq = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float32)
-            quat = data.qpos[3:7].astype(np.float64)
-            w, x, y, z = quat
-            R = np.array([
-                [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
-                [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
-                [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
-            ])
-            vb = (R.T @ data.qvel[0:3]).astype(np.float32)
-            gyro = (R.T @ data.qvel[3:6]).astype(np.float32)
-            proj_grav = np.array([-2*(x*z - w*y), -2*(y*z + w*x), 1 - 2*(w*w + z*z)], dtype=np.float32)
-            acc_g = np.clip(((vb - prev_vb) / 0.02) / 9.81 - proj_grav, -4.0, 4.0)
-            prev_vb = vb.copy()
-            cmd_mag = math.hypot(vx_cmd, vy_cmd) + 0.12 * abs(wz_cmd)
-            if cmd_mag > 0.02:
-                ph = 2.0 * math.pi * V1_GAIT_HZ * (step * 0.02)
-                ph_vec = np.array([math.sin(ph), math.cos(ph)], dtype=np.float32)
-            else:
-                ph_vec = np.zeros(2, dtype=np.float32)
-            frame = np.concatenate([q, dq, gyro, acc_g, proj_grav, np.array([vx_cmd, vy_cmd, wz_cmd], dtype=np.float32), prev_act, ph_vec])
-            hist = np.roll(hist, 1, axis=0)
-            hist[0] = frame
-            act = infer_policy(hist.reshape(V1_OBS_SIZE))
-            prev_act = act
-            ctrl = np.clip(act * scale_rad, lo_rad, hi_rad)
-            data.ctrl[:] = ctrl
-            for _ in range(10):
-                # Enforce exact MG90S torque-velocity envelope matching training
-                jv = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float64)
-                max_tau = 0.18
-                no_load = 10.47
-                for idx in range(8):
-                    lo_f = -max_tau * max(0.0, 1.0 + jv[idx] / no_load)
-                    hi_f = max_tau * max(0.0, 1.0 - jv[idx] / no_load)
-                    model.actuator_forcerange[idx, 0] = lo_f
-                    model.actuator_forcerange[idx, 1] = hi_f
-                mujoco.mj_step(model, data)
-            if step >= 50:  # Measure steady-state after 1.0 s acceleration
-                vx_list.append(float(vb[0]))
-                vy_list.append(float(vb[1]))
-                wz_list.append(float(gyro[2]))
-                z_list.append(float(data.qpos[2] * 1e3))
-                spd_list.append(float(np.rad2deg(np.abs(dq)).max()))
-                fz = [float(data.site_xpos[s][2] * 1e3) for s in foot_sids]
-                clear_list.append(max(fz) - min(fz))
-                q_trace.append(np.rad2deg(q))
-            if proj_grav[2] > -0.42 or data.qpos[2] < 0.026:
-                survived = False
-                break
-        q_arr = np.asarray(q_trace, dtype=np.float32) if q_trace else np.zeros((1, 8), dtype=np.float32)
-        mean_vx = float(np.mean(vx_list)) if vx_list else 0.0
-        mean_vy = float(np.mean(vy_list)) if vy_list else 0.0
-        lin_spd = math.hypot(mean_vx, mean_vy)
-        results[name] = {
-            "survived": survived,
-            "cmd_vx_vy_wz": [vx_cmd, vy_cmd, wz_cmd],
-            "achieved_vx_m_s": round(mean_vx, 4),
-            "achieved_vy_m_s": round(mean_vy, 4),
-            "achieved_wz_rad_s": round(float(np.mean(wz_list)) if wz_list else 0.0, 4),
-            "stride_length_mm": round((lin_spd / V1_GAIT_HZ) * 1e3, 1),
-            "hip_p2p_deg": round(float(np.mean(np.ptp(q_arr[:, :4], axis=0))), 1),
-            "knee_p2p_deg": round(float(np.mean(np.ptp(q_arr[:, 4:], axis=0))), 1),
-            "min_knee_deg": round(float(np.min(q_arr[:, 4:])), 1),
-            "mean_root_z_mm": round(float(np.mean(z_list)) if z_list else 0.0, 2),
-            "peak_joint_speed_deg_s": round(float(np.max(spd_list)) if spd_list else 0.0, 1),
-            "mean_peak_foot_clearance_mm": round(float(np.mean(clear_list)) if clear_list else 0.0, 2),
-        }
+    def _run_scenarios(three_wire: bool) -> dict:
+        out = {}
+        for name, (vx_cmd, vy_cmd, wz_cmd) in scenarios.items():
+            data = mujoco.MjData(model)
+            mujoco.mj_forward(model, data)
+            hist = np.zeros((V1_SAMPLES, V1_FEATURES), dtype=np.float32)
+            prev_act = np.zeros(8, dtype=np.float32)
+            cmd_q_rad = np.array([data.qpos[i] for i in qpos_ids], dtype=np.float32)
+            cmd_dq_rad_s = np.zeros(8, dtype=np.float32)
+            prev_vb = np.zeros(3, dtype=np.float32)
+            vx_list, vy_list, wz_list, z_list, spd_list, clear_list = [], [], [], [], [], []
+            q_trace = []
+            survived = True
+            steps = 250  # 5.0 seconds @ 50 Hz
+            for step in range(steps):
+                q = np.array([data.qpos[i] for i in qpos_ids], dtype=np.float32)
+                dq = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float32)
+                q_obs = cmd_q_rad if three_wire else q
+                dq_obs = cmd_dq_rad_s if three_wire else dq
+                quat = data.qpos[3:7].astype(np.float64)
+                w, x, y, z = quat
+                R = np.array([
+                    [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y)],
+                    [2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x)],
+                    [2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)],
+                ])
+                vb = (R.T @ data.qvel[0:3]).astype(np.float32)
+                gyro = (R.T @ data.qvel[3:6]).astype(np.float32)
+                proj_grav = np.array([-2*(x*z - w*y), -2*(y*z + w*x), 1 - 2*(w*w + z*z)], dtype=np.float32)
+                acc_g = np.clip(((vb - prev_vb) / 0.02) / 9.81 - proj_grav, -4.0, 4.0)
+                prev_vb = vb.copy()
+                cmd_mag = math.hypot(vx_cmd, vy_cmd) + 0.12 * abs(wz_cmd)
+                if cmd_mag > 0.02:
+                    ph = 2.0 * math.pi * V1_GAIT_HZ * (step * 0.02)
+                    ph_vec = np.array([math.sin(ph), math.cos(ph)], dtype=np.float32)
+                else:
+                    ph_vec = np.zeros(2, dtype=np.float32)
+                frame = np.concatenate([
+                    q_obs,
+                    dq_obs,
+                    gyro,
+                    acc_g,
+                    proj_grav,
+                    np.array([vx_cmd, vy_cmd, wz_cmd], dtype=np.float32),
+                    prev_act,
+                    ph_vec,
+                ])
+                hist = np.roll(hist, 1, axis=0)
+                hist[0] = frame
+                act = infer_policy(hist.reshape(V1_OBS_SIZE))
+                prev_act = act
+                ctrl = np.clip(act * scale_rad, lo_rad, hi_rad)
+                cmd_dq_rad_s = ((ctrl - cmd_q_rad) / 0.02).astype(np.float32)
+                cmd_q_rad = ctrl.astype(np.float32).copy()
+                data.ctrl[:] = ctrl
+                for _ in range(10):
+                    # Enforce exact MG90S torque-velocity envelope matching training
+                    jv = np.array([data.qvel[i] for i in qvel_ids], dtype=np.float64)
+                    max_tau = 0.18
+                    no_load = 10.47
+                    for idx in range(8):
+                        lo_f = -max_tau * max(0.0, 1.0 + jv[idx] / no_load)
+                        hi_f = max_tau * max(0.0, 1.0 - jv[idx] / no_load)
+                        model.actuator_forcerange[idx, 0] = lo_f
+                        model.actuator_forcerange[idx, 1] = hi_f
+                    mujoco.mj_step(model, data)
+                if step >= 50:  # Measure steady-state after 1.0 s acceleration
+                    vx_list.append(float(vb[0]))
+                    vy_list.append(float(vb[1]))
+                    wz_list.append(float(gyro[2]))
+                    z_list.append(float(data.qpos[2] * 1e3))
+                    spd_list.append(float(np.rad2deg(np.abs(dq)).max()))
+                    fz = [float(data.site_xpos[s][2] * 1e3) for s in foot_sids]
+                    clear_list.append(max(fz) - min(fz))
+                    q_trace.append(np.rad2deg(q))
+                if proj_grav[2] > -0.42 or data.qpos[2] < 0.026:
+                    survived = False
+                    break
+            q_arr = np.asarray(q_trace, dtype=np.float32) if q_trace else np.zeros((1, 8), dtype=np.float32)
+            mean_vx = float(np.mean(vx_list)) if vx_list else 0.0
+            mean_vy = float(np.mean(vy_list)) if vy_list else 0.0
+            lin_spd = math.hypot(mean_vx, mean_vy)
+            out[name] = {
+                "survived": survived,
+                "cmd_vx_vy_wz": [vx_cmd, vy_cmd, wz_cmd],
+                "achieved_vx_m_s": round(mean_vx, 4),
+                "achieved_vy_m_s": round(mean_vy, 4),
+                "achieved_wz_rad_s": round(float(np.mean(wz_list)) if wz_list else 0.0, 4),
+                "stride_length_mm": round((lin_spd / V1_GAIT_HZ) * 1e3, 1),
+                "hip_p2p_deg": round(float(np.mean(np.ptp(q_arr[:, :4], axis=0))), 1),
+                "knee_p2p_deg": round(float(np.mean(np.ptp(q_arr[:, 4:], axis=0))), 1),
+                "min_knee_deg": round(float(np.min(q_arr[:, 4:])), 1),
+                "mean_root_z_mm": round(float(np.mean(z_list)) if z_list else 0.0, 2),
+                "peak_joint_speed_deg_s": round(float(np.max(spd_list)) if spd_list else 0.0, 1),
+                "mean_peak_foot_clearance_mm": round(float(np.mean(clear_list)) if clear_list else 0.0, 2),
+            }
+        return out
+
+    results = _run_scenarios(False)
+    results_3wire = _run_scenarios(True)
     report = {
         "model": "v1-8servo",
         "geometry_id": geo["geometry_id"],
@@ -1214,6 +1279,7 @@ def evaluate_v1_policy(onnx_path: Path, output_json: Path | None = None) -> dict
         "mass_measured": geo["mass_measured"],
         "basis": "MuJoCo CPU simulation with MG90S torque-velocity envelope; not physical hardware qualification",
         "scenarios": results,
+        "scenarios_3wire": results_3wire,
     }
     if output_json is not None:
         save_json(output_json, report)
@@ -1227,6 +1293,7 @@ def main() -> None:
     p.add_argument("--num-envs", type=int, default=2048)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--three-wire-dropout", type=float, default=V1_THREE_WIRE_DROPOUT_PROB)
     p.add_argument("--flat-only", action="store_true")
     p.add_argument("--resume", type=Path, default=None)
     p.add_argument("--evaluate-only", action="store_true")
@@ -1242,6 +1309,7 @@ def main() -> None:
         device=args.device,
         seed=args.seed,
         rough=not args.flat_only,
+        three_wire_dropout_prob=args.three_wire_dropout,
         resume=args.resume,
     )
     report = evaluate_v1_policy(onnx_path, args.directory / "evaluation.json")

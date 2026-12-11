@@ -2,8 +2,8 @@
   "schema": "ainekio-v1-neural-gait-v2-cpg",
   "action": "normalized-joint-deg-v1",
   "gait_hz": 1.8,
-  "source_onnx_sha256": "fc9a9875e6bbff27a008cbaaa2041800bd5ac6e4d1195633d3acac7251cd04ea",
-  "policy_bin_sha256": "ba19ba4b0807ec9006d067b88b3680334b35b04c34d7408c7bfd67fc19a4781b",
+  "source_onnx_sha256": "f5bcab0084f9aaef3249e506ad4a5992810ad6925b8c6cd79dab5daa1e176d9c",
+  "policy_bin_sha256": "1a313dca30981033c1c3f935ca6541072c2f1e6367dad6dd278d06d4a45a3707",
   "hidden_dims": [
     128,
     64,

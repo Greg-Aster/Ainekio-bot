@@ -168,6 +168,166 @@ class V1NeuralPoseContractTests(unittest.TestCase):
         self.assertEqual(len(obs), V1_POSE_OBS_SIZE)
         self.assertEqual(obs[:V1_POSE_FEATURES], row0)
 
+    def test_three_wire_usable_flags_zero_falls_back_to_commanded_and_zero_velocity(self):
+        import math
+
+        cmd_deg = [12.0, -8.0, 15.0, -10.0, 32.0, 28.0, 30.0, 34.0]
+        row = assemble_v1_pose_features(
+            measured_deg=[999.0, -999.0, float("nan"), 180.0, -180.0, 500.0, -500.0, 250.0],
+            commanded_deg=cmd_deg,
+            velocity_deg_s=[120.0] * 8,
+            usable_flags=[False] * 8,
+            orientation_wxyz=[1.0, 0.0, 0.0, 0.0],
+            angular_rate_rad_s=[0.0, 0.0, 0.0],
+            acceleration_m_s2=[0.0, 0.0, 9.81],
+            goal_joint_deg=V1_CANONICAL_POSTURES_DEG["stand"],
+            leg_support=V1_CANONICAL_SUPPORT["stand"],
+            speed_scale=1.0,
+            previous_action=deg_to_norm(cmd_deg),
+        )
+        for j in range(8):
+            self.assertAlmostEqual(row[j], math.radians(cmd_deg[j]), places=5)
+            self.assertEqual(row[8 + j], 0.0)
+            self.assertEqual(row[16 + j], 0.0)
+
+    def test_v1_gait_and_pose_trainers_apply_50pct_three_wire_dropout(self):
+        try:
+            import math
+            from types import SimpleNamespace
+            import torch
+            from gateway.neural_gait.v1_microduck import (
+                V1_THREE_WIRE_DROPOUT_PROB,
+                V1JointAction,
+                V1JointActionCfg,
+                make_v1_env_cfg,
+                v1_symmetry_augmentation,
+            )
+            from experiments.freestyle.neural_pose.v1_trainer import (
+                V1_POSE_THREE_WIRE_DROPOUT_PROB,
+                V1PoseAction,
+                V1PoseActionCfg,
+                make_v1_pose_env_cfg,
+            )
+        except ImportError:
+            self.skipTest("mjlab/torch training dependencies unavailable in this venv")
+
+        self.assertAlmostEqual(V1_THREE_WIRE_DROPOUT_PROB, 0.50)
+        self.assertAlmostEqual(V1_POSE_THREE_WIRE_DROPOUT_PROB, 0.50)
+
+        gait_train_cfg = make_v1_env_cfg(num_envs=16, play=False, rough=False)
+        gait_play_cfg = make_v1_env_cfg(num_envs=16, play=True, rough=False)
+        self.assertAlmostEqual(gait_train_cfg.actions["joints"].three_wire_dropout_prob, 0.50)
+        self.assertAlmostEqual(gait_play_cfg.actions["joints"].three_wire_dropout_prob, 0.0)
+
+        pose_train_cfg = make_v1_pose_env_cfg(num_envs=16, play=False)
+        pose_play_cfg = make_v1_pose_env_cfg(num_envs=16, play=True)
+        self.assertAlmostEqual(pose_train_cfg.actions["pose"].three_wire_dropout_prob, 0.50)
+        self.assertAlmostEqual(pose_play_cfg.actions["pose"].three_wire_dropout_prob, 0.0)
+
+        # Build lightweight mock entity/env to verify exact 3-wire vs 4-wire tensor observations
+        torch.manual_seed(1234)
+        n = 1024
+        q_phys = torch.full((n, 8), 0.35, dtype=torch.float32)
+        dq_phys = torch.full((n, 8), -1.75, dtype=torch.float32)
+
+        class _MockRobot:
+            def __init__(self):
+                self.data = SimpleNamespace(
+                    joint_pos=q_phys.clone(),
+                    joint_vel=dq_phys.clone(),
+                    root_link_ang_vel_b=torch.zeros((n, 3), dtype=torch.float32),
+                    root_link_lin_vel_b=torch.zeros((n, 3), dtype=torch.float32),
+                    projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * n, dtype=torch.float32),
+                )
+                self.last_target = None
+
+            def find_joints(self, names, preserve_order=True):
+                return list(range(len(names))), list(names)
+
+            def find_sites(self, names, preserve_order=True):
+                return list(range(len(names))), list(names)
+
+            def set_joint_position_target(self, targets, joint_ids=None):
+                self.last_target = targets.clone()
+
+        class _MockCommandManager:
+            def get_command(self, name):
+                return torch.tensor([[0.16, 0.0, 0.0]] * n, dtype=torch.float32)
+
+        mock_robot = _MockRobot()
+        mock_env = SimpleNamespace(
+            num_envs=n,
+            device=torch.device("cpu"),
+            step_dt=0.02,
+            common_step_counter=0,
+            scene={"robot": mock_robot},
+            command_manager=_MockCommandManager(),
+        )
+
+        # 1. Verify V1JointAction 50% 3-wire observation dropout & body_v1.c parity
+        gait_term = V1JointAction(
+            V1JointActionCfg(entity_name="robot", sensor_noise=True, three_wire_dropout_prob=0.50),
+            mock_env,
+        )
+        frac_3w = float(gait_term.three_wire_mask.float().mean().item())
+        self.assertGreater(frac_3w, 0.43)
+        self.assertLess(frac_3w, 0.57)
+
+        # Step 0 after reset: 3-wire envs seed q=q_init (0.35 rad) and dq=0.0 rad/s (no ADC noise!)
+        obs0 = gait_term.observations().reshape(n, 8, 38)[:, 0, :]
+        m3 = gait_term.three_wire_mask.squeeze(-1)
+        m4 = ~m3
+        self.assertTrue(torch.allclose(obs0[m3, 0:8], torch.full_like(obs0[m3, 0:8], 0.35), atol=1e-6))
+        self.assertTrue(torch.allclose(obs0[m3, 8:16], torch.zeros_like(obs0[m3, 8:16]), atol=1e-6))
+        # 4-wire envs observe physical dq (-1.75 rad/s + ADC noise), clearly distinct from 0.0
+        self.assertLess(float(obs0[m4, 8:16].mean().item()), -1.5)
+
+        # Step 1 after action: 3-wire envs observe exact commanded target & (target - prev_target) / dt
+        act = torch.full((n, 8), 0.5, dtype=torch.float32)
+        gait_term.process_actions(act)
+        mock_env.common_step_counter = 1
+        obs1 = gait_term.observations().reshape(n, 8, 38)[:, 0, :]
+        expected_target = torch.clamp(act * gait_term.action_scale_rad, gait_term.joint_lo, gait_term.joint_hi)
+        expected_vel = (expected_target - 0.35) / 0.02
+        self.assertTrue(torch.allclose(obs1[m3, 0:8], expected_target[m3], atol=1e-5))
+        self.assertTrue(torch.allclose(obs1[m3, 8:16], expected_vel[m3], atol=1e-4))
+
+        # Symmetry augmentation preserves valid reflection involution on mixed 3-wire/4-wire batch
+        from tensordict import TensorDict
+
+        full_obs = TensorDict({"actor": gait_term.observations()}, batch_size=[n])
+        aug_obs, aug_act = v1_symmetry_augmentation(mock_env, obs=full_obs, actions=act)
+        self.assertEqual(aug_obs["actor"].shape, (2 * n, 304))
+        self.assertEqual(aug_act.shape, (2 * n, 8))
+        # Double mirror of the mirrored half must recover the exact original mixed 3-wire/4-wire batch
+        mir_half = TensorDict({"actor": aug_obs["actor"][n:]}, batch_size=[n])
+        aug2_obs, _ = v1_symmetry_augmentation(mock_env, obs=mir_half, actions=None)
+        self.assertTrue(torch.allclose(aug2_obs["actor"][n:], full_obs["actor"], atol=1e-6))
+
+        # 2. Verify V1PoseAction 50% whole-robot usable_flags=0 dropout + 5% 4-wire single-joint dropout
+        mock_env.common_step_counter = 0
+        pose_term = V1PoseAction(
+            V1PoseActionCfg(entity_name="robot", sensor_noise=True, three_wire_dropout_prob=0.50),
+            mock_env,
+        )
+        all_zero_envs = (pose_term.usable_mask.sum(dim=-1) == 0)
+        frac_pose_3w = float(all_zero_envs.float().mean().item())
+        self.assertGreater(frac_pose_3w, 0.43)
+        self.assertLess(frac_pose_3w, 0.57)
+        # Remaining ~50% 4-wire envs retain ~95% usable joints
+        four_wire_usable_mean = float(pose_term.usable_mask[~all_zero_envs].mean().item())
+        self.assertGreater(four_wire_usable_mean, 0.92)
+        self.assertLess(four_wire_usable_mean, 0.98)
+
+        pose_act = torch.full((n, 8), 0.25, dtype=torch.float32)
+        pose_term.process_actions(pose_act)
+        mock_env.common_step_counter = 1
+        p_obs1 = pose_term.observations().reshape(n, 15, 54)[:, 0, :]
+        # In 3-wire envs (all_zero_envs): q_obs == targets_rad, dq_obs == 0.0, usable_mask == 0.0
+        self.assertTrue(torch.allclose(p_obs1[all_zero_envs, 0:8], pose_term.targets_rad[all_zero_envs], atol=1e-6))
+        self.assertTrue(torch.allclose(p_obs1[all_zero_envs, 8:16], torch.zeros_like(p_obs1[all_zero_envs, 8:16]), atol=1e-6))
+        self.assertTrue(torch.allclose(p_obs1[all_zero_envs, 16:24], torch.zeros_like(p_obs1[all_zero_envs, 16:24]), atol=1e-6))
+
     def test_exported_v1_onnx_policies_if_present(self):
         try:
             import numpy as np
