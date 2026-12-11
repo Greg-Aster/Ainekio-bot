@@ -11,12 +11,15 @@ import os
 import signal
 import sys
 import threading
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 
 import websockets
-from websockets.legacy.server import serve
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    from websockets.legacy.server import WebSocketServerProtocol, serve
 
 from gateway.dashboard.auth import AuditLog
 from gateway.dashboard.server import start_dashboard_server
@@ -111,7 +114,7 @@ class MicrophoneFrameAudit:
         self._audit_log.record("media_frame", **_audit_fields(frame))
 
 
-class BoundedHandshakeProtocol(websockets.WebSocketServerProtocol):
+class BoundedHandshakeProtocol(WebSocketServerProtocol):
     async def process_request(self, path: str, request_headers: object):
         # Speech replies have no whole-message size ceiling. The adapter
         # validates their format and streams small PCM frames to the robot.
@@ -198,16 +201,17 @@ def _peer_is_loopback(websocket: object) -> bool:
 def _print_gateway_addresses(
     *, bind_host: str, port: int, environment_enabled: bool
 ) -> None:
-    print(f"Ainekio gateway bind: {bind_host}:{port}")
+    print(f"Ainekio gateway bind: {bind_host}:{port}", flush=True)
     host = _advertised_host(bind_host)
     if host is None:
-        print("Ainekio robot setup URL unavailable; configure an advertised host.")
+        print("Ainekio robot setup URL unavailable; configure an advertised host.", flush=True)
     else:
-        print(f"Ainekio robot setup URL: ws://{host}:{port}/robot")
+        print(f"Ainekio robot setup URL: ws://{host}:{port}/robot", flush=True)
     print(
         f"Ainekio environment URL: ws://127.0.0.1:{port}/environment"
         if environment_enabled
-        else "Ainekio environment: disabled"
+        else "Ainekio environment: disabled",
+        flush=True,
     )
 
 
@@ -271,6 +275,7 @@ async def _run_production(args: argparse.Namespace) -> None:
     backend = VisionBackend(args.vision_url, args.vision_model,
         timeout_s=args.vision_timeout_s, api_key=os.environ.get("AINEKIO_VISION_API_KEY", "")) if args.vision_url else None
     if detector_weights:
+        print("  Vision backend:    loading local perception models...", flush=True)
         from gateway.detector_backend import DetectorBackend
         backend = DetectorBackend(
             detector_weights,
@@ -415,7 +420,11 @@ async def _run_production(args: argparse.Namespace) -> None:
             port=args.port,
             environment_enabled=adapter is not None,
         )
-        print(f"Ainekio dashboard:    http://{args.dashboard_host}:{args.dashboard_port}/")
+        dashboard_display_host = _advertised_host(args.dashboard_host) or (
+            "127.0.0.1" if args.dashboard_host in {"0.0.0.0", "::"} else args.dashboard_host
+        )
+        print(f"Ainekio dashboard:    http://{dashboard_display_host}:{args.dashboard_port}/", flush=True)
+        print("Body Control ready — listening for robot, dashboard, and Environment Bridge connections.", flush=True)
         await stopped
     finally:
         # Stop new HTTP accepts before releasing the owners used by requests.

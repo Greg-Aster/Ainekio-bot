@@ -640,6 +640,7 @@ class DashboardCameraIdentityTests(unittest.TestCase):
         from gateway.dashboard.server import DashboardHttpServer
 
         dashboard = object.__new__(DashboardHttpServer)
+        dashboard._closing = False
         dashboard._camera_condition = threading.Condition()
         dashboard._camera_frames = {}
         dashboard._camera_snapshots = {}
@@ -657,3 +658,413 @@ class DashboardCameraIdentityTests(unittest.TestCase):
         self.assertEqual(metadata["epoch"], 999, "Do not mutate received body evidence")
         self.assertIsNone(dashboard.wait_for_camera_frame("robot", None, timeout=0,
                                                         request_sequence=31, epoch=999))
+
+
+class DetectorBackdropFilterTests(unittest.TestCase):
+    def test_upper_horizon_sky_ceiling_backdrop_bands_are_filtered(self):
+        from gateway.detector_backend import (
+            _UPPER_HORIZON_BACKDROP_CLASSES,
+            _is_panoramic_background_false_positive,
+        )
+
+        self.assertEqual(
+            _UPPER_HORIZON_BACKDROP_CLASSES,
+            frozenset({"train", "airplane", "boat", "bus", "truck", "tvmonitor", "microwave", "oven", "refrigerator"}),
+        )
+        # Exact Cycle 5 live upper-sky horizontal "train" strip (area=0.3249, y+h=0.4283, score=0.56).
+        self.assertTrue(
+            _is_panoramic_background_false_positive("train", 0.56, 0.7698, 0.4221, box_y=0.0062)
+        )
+        # Ceiling-flush "microwave" and "tvmonitor" horizontal bands.
+        self.assertTrue(
+            _is_panoramic_background_false_positive("microwave", 0.61, 0.68, 0.38, box_y=0.0)
+        )
+        self.assertTrue(
+            _is_panoramic_background_false_positive("tvmonitor", 0.65, 0.72, 0.40, box_y=0.02)
+        )
+        # Backwards-compatible 4-argument call preserves whole-frame filtering rules.
+        self.assertTrue(_is_panoramic_background_false_positive("oven", 0.45, 0.99, 0.95))
+        self.assertTrue(_is_panoramic_background_false_positive("tvmonitor", 0.60, 0.90, 0.45))
+
+    def test_localized_indoor_objects_high_confidence_and_persons_are_preserved(self):
+        from gateway.detector_backend import _is_panoramic_background_false_positive
+
+        # Localized indoor objects must never be filtered.
+        for label in ("chair", "pottedplant", "cup", "couch", "bottle"):
+            with self.subTest(localized_label=label):
+                self.assertFalse(
+                    _is_panoramic_background_false_positive(label, 0.52, 0.35, 0.30, box_y=0.20)
+                )
+                # Even a wide upper-edge non-backdrop indoor object stays preserved unless whole-frame.
+                self.assertFalse(
+                    _is_panoramic_background_false_positive(label, 0.56, 0.75, 0.42, box_y=0.01)
+                )
+
+        # Localized "tvmonitor" away from top edge is preserved.
+        self.assertFalse(
+            _is_panoramic_background_false_positive("tvmonitor", 0.58, 0.35, 0.30, box_y=0.20)
+        )
+        # Mid-frame wide "tvmonitor" (y=0.20 > 0.04) is not a top-edge ceiling band.
+        self.assertFalse(
+            _is_panoramic_background_false_positive("tvmonitor", 0.58, 0.68, 0.38, box_y=0.20)
+        )
+
+        # High-confidence (>= 0.75) detections on the same geometry are preserved.
+        self.assertFalse(
+            _is_panoramic_background_false_positive("train", 0.75, 0.7698, 0.4221, box_y=0.0062)
+        )
+        self.assertFalse(
+            _is_panoramic_background_false_positive("tvmonitor", 0.80, 0.72, 0.40, box_y=0.01)
+        )
+
+        # All "person" boxes are preserved regardless of position, size, or score.
+        self.assertFalse(
+            _is_panoramic_background_false_positive("person", 0.42, 0.7698, 0.4221, box_y=0.0062)
+        )
+        self.assertFalse(
+            _is_panoramic_background_false_positive("person", 0.40, 0.99, 0.99, box_y=0.0)
+        )
+
+    def test_detect_hf_passes_box_y_and_filters_only_upper_horizon_backdrop_bands(self):
+        import contextlib
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from gateway.detector_backend import DetectorBackend
+
+        class FakeTensor:
+            def __init__(self, values, device="cpu"):
+                self.values = np.asarray(values, dtype=np.float32)
+                self.device = device
+
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def to(self, *args, **kwargs):
+                return self
+
+            def tolist(self):
+                return self.values.tolist()
+
+        width, height = 640, 480
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        fake_cv2 = SimpleNamespace(
+            COLOR_BGR2RGB=4,
+            cvtColor=lambda img, _code: img,
+        )
+        fake_torch = SimpleNamespace(
+            no_grad=contextlib.nullcontext,
+            tensor=lambda values, device="cpu": FakeTensor(values, device=device),
+        )
+
+        def xywh_to_px(x: float, y: float, w: float, h: float) -> list[float]:
+            return [x * width, y * height, (x + w) * width, (y + h) * height]
+
+        hf_processor = Mock(return_value={"pixel_values": FakeTensor([[[[0.0]]]])})
+        hf_processor.post_process_object_detection = Mock(
+            return_value=[
+                {
+                    "scores": FakeTensor([0.56, 0.61, 0.65, 0.58, 0.55, 0.51, 0.53, 0.54, 0.52, 0.80, 0.44]),
+                    "labels": FakeTensor([6, 68, 62, 62, 56, 58, 41, 57, 39, 6, 0]),
+                    "boxes": FakeTensor([
+                        xywh_to_px(0.2293, 0.0062, 0.7698, 0.4221),  # Cycle 5 upper-sky train -> DROP
+                        xywh_to_px(0.10, 0.00, 0.68, 0.38),          # ceiling-flush microwave -> DROP
+                        xywh_to_px(0.12, 0.02, 0.72, 0.40),          # ceiling-flush tvmonitor -> DROP
+                        xywh_to_px(0.20, 0.20, 0.35, 0.30),          # localized tvmonitor -> KEEP
+                        xywh_to_px(0.05, 0.40, 0.20, 0.35),          # chair -> KEEP
+                        xywh_to_px(0.70, 0.35, 0.18, 0.30),          # pottedplant -> KEEP
+                        xywh_to_px(0.45, 0.60, 0.08, 0.12),          # cup -> KEEP
+                        xywh_to_px(0.15, 0.50, 0.45, 0.35),          # couch -> KEEP
+                        xywh_to_px(0.80, 0.55, 0.07, 0.18),          # bottle -> KEEP
+                        xywh_to_px(0.2293, 0.0062, 0.7698, 0.4221),  # high-confidence train (0.80 >= 0.78) -> KEEP
+                        xywh_to_px(0.05, 0.00, 0.80, 0.45),          # upper-frame person -> KEEP
+                    ]),
+                }
+            ]
+        )
+        backend = DetectorBackend.__new__(DetectorBackend)
+        backend.device = "cpu"
+        backend.image_size = 640
+        backend.confidence = 0.40
+        backend.classes = {
+            0: "person",
+            6: "train",
+            39: "bottle",
+            41: "cup",
+            56: "chair",
+            57: "couch",
+            58: "pottedplant",
+            62: "tvmonitor",
+            68: "microwave",
+        }
+        backend._hf_processor = hf_processor
+        backend._hf_detector = Mock(return_value=SimpleNamespace(logits=SimpleNamespace(device="cpu")))
+
+        with patch.dict("sys.modules", {"cv2": fake_cv2, "torch": fake_torch}):
+            objects = backend._detect_hf(frame)
+
+        self.assertEqual(
+            [(obj["label"], round(obj["score"], 2)) for obj in objects],
+            [
+                ("train", 0.80),
+                ("tvmonitor", 0.58),
+                ("chair", 0.55),
+                ("couch", 0.54),
+                ("cup", 0.53),
+                ("bottle", 0.52),
+                ("pottedplant", 0.51),
+                ("person", 0.44),
+            ],
+        )
+
+    def test_outdoor_class_misfire_helper_filters_low_confidence_outdoor_only(self):
+        from gateway.detector_backend import (
+            _OUTDOOR_CLASS_MIN_CONFIDENCE,
+            _OUTDOOR_HIGH_CONFIDENCE_CLASSES,
+            _is_low_confidence_outdoor_class_misfire,
+        )
+
+        self.assertEqual(_OUTDOOR_CLASS_MIN_CONFIDENCE, 0.78)
+        self.assertEqual(
+            _OUTDOOR_HIGH_CONFIDENCE_CLASSES,
+            frozenset({
+                "fire hydrant",
+                "parking meter",
+                "traffic light",
+                "stop sign",
+                "surfboard",
+                "skateboard",
+                "snowboard",
+                "skis",
+                "kite",
+                "train",
+                "airplane",
+                "boat",
+                "bus",
+                "truck",
+                "car",
+                "motorcycle",
+                "giraffe",
+                "zebra",
+                "elephant",
+                "bear",
+                "cow",
+                "sheep",
+                "horse",
+            }),
+        )
+
+        # Physical-hardware indoor misfires (< 0.78) must be filtered.
+        for label, score in (
+            ("fire hydrant", 0.65),
+            ("skateboard", 0.65),
+            ("surfboard", 0.49),
+            ("car", 0.55),
+            ("fire hydrant", 0.779),
+        ):
+            with self.subTest(misfire=(label, score)):
+                self.assertTrue(_is_low_confidence_outdoor_class_misfire(label, score))
+
+        # High-confidence outdoor detections (>= 0.78) must pass through.
+        for label, score in (
+            ("fire hydrant", 0.78),
+            ("fire hydrant", 0.82),
+            ("skateboard", 0.80),
+            ("car", 0.85),
+        ):
+            with self.subTest(high_conf_outdoor=(label, score)):
+                self.assertFalse(_is_low_confidence_outdoor_class_misfire(label, score))
+
+        # Indoor, household, pet, and person classes at normal 0.42..0.65 scores must never be filtered.
+        for label, score in (
+            ("person", 0.42),
+            ("cat", 0.52),
+            ("dog", 0.50),
+            ("bird", 0.46),
+            ("chair", 0.48),
+            ("couch", 0.55),
+            ("bed", 0.50),
+            ("diningtable", 0.52),
+            ("pottedplant", 0.51),
+            ("tvmonitor", 0.58),
+            ("laptop", 0.49),
+            ("book", 0.46),
+            ("cup", 0.45),
+            ("bottle", 0.50),
+            ("vase", 0.47),
+            ("backpack", 0.53),
+        ):
+            with self.subTest(indoor_or_pet=(label, score)):
+                self.assertFalse(_is_low_confidence_outdoor_class_misfire(label, score))
+
+    def test_outdoor_class_filter_applies_to_fixed_class_onnx_and_hf_but_not_open_vocab(self):
+        import contextlib
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from gateway.detector_backend import DetectorBackend
+
+        class FakeTensor:
+            def __init__(self, values, device="cpu"):
+                self.values = np.asarray(values, dtype=np.float32)
+                self.device = device
+
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def float(self):
+                return self
+
+            def to(self, *args, **kwargs):
+                return self
+
+            def tolist(self):
+                return self.values.tolist()
+
+        width, height = 640, 480
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        fake_cv2 = SimpleNamespace(
+            COLOR_BGR2RGB=4,
+            INTER_LINEAR=1,
+            cvtColor=lambda img, _code: img,
+            resize=lambda _img, size, interpolation=None: np.zeros((size[1], size[0], 3), dtype=np.uint8),
+        )
+        fake_torch = SimpleNamespace(
+            no_grad=contextlib.nullcontext,
+            tensor=lambda values, device="cpu": FakeTensor(values, device=device),
+        )
+
+        classes = {
+            0: "person",
+            2: "car",
+            10: "fire hydrant",
+            15: "cat",
+            16: "dog",
+            36: "skateboard",
+            37: "surfboard",
+            41: "cup",
+            56: "chair",
+        }
+        # Non-overlapping localized boxes for every detection so NMS does not confound filter results.
+        cases = [
+            # Physical-hardware misfires -> DROP in fixed-class modes
+            (10, 0.65, (0.02, 0.25, 0.10, 0.45)),  # fire hydrant (0.65)
+            (36, 0.65, (0.12, 0.25, 0.22, 0.45)),  # skateboard (0.65)
+            (37, 0.49, (0.24, 0.25, 0.34, 0.45)),  # surfboard (0.49)
+            (2, 0.55, (0.36, 0.25, 0.48, 0.45)),   # car (0.55)
+            # High-confidence outdoor detections -> KEEP
+            (10, 0.82, (0.50, 0.25, 0.60, 0.45)),  # fire hydrant (0.82)
+            (36, 0.80, (0.62, 0.25, 0.72, 0.45)),  # skateboard (0.80)
+            (2, 0.85, (0.74, 0.25, 0.86, 0.45)),   # car (0.85)
+            # Indoor / pet / person classes at normal scores -> KEEP
+            (0, 0.42, (0.02, 0.55, 0.14, 0.85)),   # person (0.42)
+            (15, 0.52, (0.18, 0.55, 0.30, 0.80)),  # cat (0.52)
+            (16, 0.50, (0.34, 0.55, 0.46, 0.80)),  # dog (0.50)
+            (56, 0.48, (0.50, 0.55, 0.64, 0.85)),  # chair (0.48)
+            (41, 0.45, (0.68, 0.60, 0.76, 0.75)),  # cup (0.45)
+        ]
+        expected_fixed = [
+            ("car", 0.85),
+            ("fire hydrant", 0.82),
+            ("skateboard", 0.80),
+            ("cat", 0.52),
+            ("dog", 0.50),
+            ("chair", 0.48),
+            ("cup", 0.45),
+            ("person", 0.42),
+        ]
+
+        # 1) Fixed-class ONNX path
+        onnx_backend = DetectorBackend.__new__(DetectorBackend)
+        onnx_backend.image_size = 640
+        onnx_backend.confidence = 0.40
+        onnx_backend.classes = dict(classes)
+        onnx_backend._onnx_meta = {"input_name": "pixel_values", "rescale_factor": 1.0 / 255.0, "do_normalize": False}
+        onnx_backend._onnx_session = SimpleNamespace(
+            get_inputs=lambda: [SimpleNamespace(name="pixel_values")],
+            run=Mock(
+                return_value=[
+                    np.asarray([[list(box) for _, _, box in cases]], dtype=np.float32),
+                    np.asarray([[score for _, score, _ in cases]], dtype=np.float32),
+                    np.asarray([[cls_id for cls_id, _, _ in cases]], dtype=np.int64),
+                ]
+            ),
+        )
+        with patch.dict("sys.modules", {"cv2": fake_cv2}):
+            onnx_objects = onnx_backend._detect_onnx(frame)
+        self.assertEqual([(obj["label"], round(obj["score"], 2)) for obj in onnx_objects], expected_fixed)
+
+        # 2) Fixed-class HF path
+        hf_processor = Mock(return_value={"pixel_values": FakeTensor([[[[0.0]]]])})
+        hf_processor.post_process_object_detection = Mock(
+            return_value=[
+                {
+                    "scores": FakeTensor([score for _, score, _ in cases]),
+                    "labels": FakeTensor([cls_id for cls_id, _, _ in cases]),
+                    "boxes": FakeTensor([
+                        [x1 * width, y1 * height, x2 * width, y2 * height]
+                        for _, _, (x1, y1, x2, y2) in cases
+                    ]),
+                }
+            ]
+        )
+        hf_backend = DetectorBackend.__new__(DetectorBackend)
+        hf_backend.device = "cpu"
+        hf_backend.image_size = 640
+        hf_backend.confidence = 0.40
+        hf_backend.classes = dict(classes)
+        hf_backend._hf_processor = hf_processor
+        hf_backend._hf_detector = Mock(return_value=SimpleNamespace(logits=SimpleNamespace(device="cpu")))
+        with patch.dict("sys.modules", {"cv2": fake_cv2, "torch": fake_torch}):
+            hf_objects = hf_backend._detect_hf(frame)
+        self.assertEqual([(obj["label"], round(obj["score"], 2)) for obj in hf_objects], expected_fixed)
+
+        # 3) Open-vocabulary OWLv2 path must NOT suppress explicitly searched outdoor classes at 0.49..0.65.
+        class FakeOutputs(dict):
+            pass
+
+        ov_labels = ["fire hydrant", "skateboard", "surfboard", "car"]
+        ov_scores = [0.65, 0.65, 0.49, 0.55]
+        ov_boxes = [
+            [x1 * width, y1 * height, x2 * width, y2 * height]
+            for _, _, (x1, y1, x2, y2) in cases[:4]
+        ]
+        ov_processor = Mock(return_value={"pixel_values": FakeTensor([[[[0.0]]]])})
+        ov_processor.post_process_grounded_object_detection = Mock(
+            return_value=[
+                {
+                    "scores": FakeTensor(ov_scores),
+                    "labels": FakeTensor([0, 1, 2, 3]),
+                    "boxes": FakeTensor(ov_boxes),
+                }
+            ]
+        )
+        ov_backend = DetectorBackend.__new__(DetectorBackend)
+        ov_backend.device = "cpu"
+        ov_backend.open_vocab_device = "cpu"
+        ov_backend._open_vocab_resident_device = "cpu"
+        ov_backend.search_confidence = 0.12
+        ov_backend._mode = "search"
+        ov_backend._search_labels = ov_labels
+        ov_backend.classes = {idx: name for idx, name in enumerate(ov_labels)}
+        ov_backend._open_vocab_processor = ov_processor
+        ov_detector = Mock(return_value=FakeOutputs(logits=FakeTensor([ov_scores])))
+        ov_detector.parameters = lambda: iter(())
+        ov_backend._open_vocab_detector = ov_detector
+        with patch.dict("sys.modules", {"cv2": fake_cv2, "torch": fake_torch}):
+            ov_objects = ov_backend._detect_open_vocab(frame)
+        self.assertEqual(
+            [(obj["label"], round(obj["score"], 2)) for obj in ov_objects],
+            [
+                ("fire hydrant", 0.65),
+                ("skateboard", 0.65),
+                ("car", 0.55),
+                ("surfboard", 0.49),
+            ],
+        )

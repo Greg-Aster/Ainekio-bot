@@ -2190,6 +2190,157 @@ class GoalLocomotionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["visual"]["id"], expected_fid)
         self.assertTrue(payload["visual"]["dataUrl"].startswith("data:image/jpeg;base64,"))
 
+    async def test_mark_obstructed_blocks_sector_and_validates_inputs(self):
+        import math
+
+        now_utc = datetime(2026, 12, 9, 21, 0, 0, tzinfo=timezone.utc)
+        yaw_deg = 90.0  # sector 2
+
+        class ImuGateway(FakeGateway):
+            def status(self) -> dict[str, object]:
+                half = math.radians(yaw_deg) * 0.5
+                return {
+                    "profile": "home",
+                    "robots": {
+                        "test-body": {
+                            "connected": True,
+                            "connection_state": "online",
+                            "epoch": 1,
+                            "model": "v2-12servo",
+                            "features": ["locomotion_v1", "command_deadline_v1"],
+                            "status": {
+                                "camera_ready": True,
+                                "imu": {
+                                    "available": True,
+                                    "fresh": True,
+                                    "frame": "body_nominal",
+                                    "orientation_wxyz": [math.cos(half), 0.0, 0.0, math.sin(half)],
+                                    "received_at": now_utc.isoformat(),
+                                    "timestamp_us": 1000,
+                                    "boot_id": "boot-1",
+                                },
+                            },
+                        }
+                    },
+                }
+
+        gateway = ImuGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: 100.0,
+            utcnow=lambda: now_utc,
+        )
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+
+        # Stale open depth frame #10 currently reports 1.80m open floor in sector 2.
+        adapter.locomotion_measurement = lambda _robot_id: {
+            "available": False,
+            "robotId": "test-body",
+            "epoch": 1,
+            "frameCounter": 10,
+            "frameTimestamp": now_utc.isoformat(),
+            "depthSpatial": {
+                "schema": "ainekio-depth-grid-v1",
+                "available": True,
+                "rows": 8,
+                "columns": 8,
+                "values": [1.80] * 64,
+                "valid": [True] * 64,
+            },
+        }
+
+        # 1. Explicit headingDeg (180 deg -> sector 4) with custom maxFreeFloorMeters
+        await adapter._read_camera_visual(
+            {
+                "type": "environment.visual.read",
+                "version": 1,
+                "requestId": "obs-heading",
+                "sessionId": adapter.config.session_id,
+                "operation": "markObstructed",
+                "headingDeg": 180.0,
+                "maxFreeFloorMeters": 0.2,
+            },
+            websocket=socket,
+        )
+        reply1 = json.loads(socket.sent[-1])
+        self.assertEqual(reply1["type"], "environment.visual.result")
+        self.assertNotIn("error", reply1)
+        self.assertEqual(reply1["vision"]["operation"], "markObstructed")
+        self.assertEqual(reply1["vision"]["sector"], 4)
+        self.assertEqual(
+            reply1["vision"]["spatialCuriosity"]["blockedSectors"],
+            [{"sector": 4, "centerDeg": 180, "freeFloorMeters": 0.2}],
+        )
+
+        # 2. Explicit sector (sector 6 -> 270 deg) without headingDeg
+        await adapter._read_camera_visual(
+            {
+                "type": "environment.visual.read",
+                "version": 1,
+                "requestId": "obs-sector",
+                "sessionId": adapter.config.session_id,
+                "operation": "markObstructed",
+                "sector": 6,
+            },
+            websocket=socket,
+        )
+        reply2 = json.loads(socket.sent[-1])
+        self.assertNotIn("error", reply2)
+        self.assertEqual(reply2["vision"]["sector"], 6)
+        self.assertEqual([b["sector"] for b in reply2["vision"]["spatialCuriosity"]["blockedSectors"]], [4, 6])
+
+        # 3. Fallback to current IMU yaw (90 deg -> sector 2) when neither headingDeg nor sector is supplied;
+        #    stays blocked in subsequent _observation() despite stale pre-stall open depth frame #10.
+        await adapter._read_camera_visual(
+            {
+                "type": "environment.visual.read",
+                "version": 1,
+                "requestId": "obs-imu-fallback",
+                "sessionId": adapter.config.session_id,
+                "operation": "markObstructed",
+            },
+            websocket=socket,
+        )
+        reply3 = json.loads(socket.sent[-1])
+        self.assertNotIn("error", reply3)
+        self.assertEqual(reply3["vision"]["sector"], 2)
+        self.assertEqual([b["sector"] for b in reply3["vision"]["spatialCuriosity"]["blockedSectors"]], [2, 4, 6])
+        obs_sc = adapter._observation()["state"]["spatialCuriosity"]
+        self.assertEqual([b["sector"] for b in obs_sc["blockedSectors"]], [2, 4, 6])
+        self.assertNotIn(2, [s["sector"] for s in obs_sc["openSectors"]])
+
+        # 4. Invalid sector, headingDeg, and maxFreeFloorMeters fail cleanly without crashing or mutating state
+        for bad_payload in (
+            {"sector": -1},
+            {"sector": 8},
+            {"sector": "north"},
+            {"sector": True},
+            {"sector": 2.5},
+            {"headingDeg": "ninety"},
+            {"headingDeg": False},
+            {"maxFreeFloorMeters": -0.1},
+            {"maxFreeFloorMeters": "near"},
+        ):
+            await adapter._read_camera_visual(
+                {
+                    "type": "environment.visual.read",
+                    "version": 1,
+                    "requestId": "obs-invalid",
+                    "sessionId": adapter.config.session_id,
+                    "operation": "markObstructed",
+                    **bad_payload,
+                },
+                websocket=socket,
+            )
+            bad_reply = json.loads(socket.sent[-1])
+            self.assertIn("error", bad_reply, bad_payload)
+            self.assertNotIn("vision", bad_reply, bad_payload)
+        self.assertEqual([b["sector"] for b in adapter._observation()["state"]["spatialCuriosity"]["blockedSectors"]], [2, 4, 6])
+        self.assertEqual(gateway.calls, [])
+
     async def test_measurement_events_use_existing_telemetry_with_independent_sensor_availability(self):
         gateway = FakeGateway()
         adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"))

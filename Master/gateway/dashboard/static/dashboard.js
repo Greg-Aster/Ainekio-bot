@@ -555,9 +555,18 @@
       byId("cockpit-talk-button").classList?.toggle?.("is-listening", tapToTalkActive);
       byId("cockpit-talk-button").setAttribute?.("aria-pressed", String(tapToTalkActive));
       text("cockpit-talk-label", tapToTalkActive ? "Done Talking · Tap to Send" : "Tap to Talk");
+      const wakeConfigured = Boolean(audio?.wake_enabled || status?.wake_enabled);
+      const micOff = Boolean(supported && fresh && !audio?.on);
+      const wakeStatusLabel = !wakeConfigured
+        ? "Wake word off"
+        : micOff
+          ? "Wake word armed (microphone off — turn Microphone on or Apply Wake Word)"
+          : supported && fresh && audio?.gate && audio.gate !== "wake"
+            ? `Microphone open (${audio.gate.toUpperCase()} gate)`
+            : "Wake word active";
       text("cockpit-talk-status", !online ? "Robot offline — connect to use voice." :
         tapToTalkActive ? `Recording directly to MetaHuman (wake word bypassed)${db > -60 ? ` · ${db.toFixed(1)} dBFS` : ""} — tap again to send.` :
-        `${audio?.wake_enabled || status?.wake_enabled ? "Wake word active" : "Wake word off"} — tap to talk directly if wake word doesn't respond.`);
+        `${wakeStatusLabel} — tap to talk directly if wake word doesn't respond.`);
     }
     text("microphone-level-status", !online ? "Robot offline" : supported && !fresh ? "Waiting for input level" :
       entry.external_speech_active ? (audio?.external_speech ? "Listening suppressed during external speech" : "External speech: host audio suppressed; robot notification unconfirmed") :

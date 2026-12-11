@@ -33,6 +33,7 @@ class FakeGateway:
         self.calls: list[tuple[str, object]] = []
         self.frame_callbacks: list[Callable[[dict[str, object]], object]] = []
         self.published_events: list[dict[str, object]] = []
+        self.audio_input: dict[str, object] | None = None
 
     async def _publish_event(self, event: dict[str, object]) -> None:
         self.published_events.append(event)
@@ -53,6 +54,7 @@ class FakeGateway:
                     "epoch": 3,
                     "next_sequence": self.next_sequence,
                     "pending": 0,
+                    **({"audio_input": dict(self.audio_input)} if self.audio_input is not None else {}),
                     "status": {
                         "t": "status",
                         "vbat": 4.1,
@@ -1306,15 +1308,30 @@ class GatewayDashboardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_audio_adjustment_api_forwards_optional_settings(self) -> None:
         cookie, csrf = await self._login()
-        for path, kind, values in (
-            ("/api/microphone", "microphone", {"on": True, "gate": "wake", "gain_db": 36,
-                "vad_mode": 1, "silence_ms": 2000, "max_recording_ms": 15000}),
-            ("/api/wake", "wake", {"enabled": True, "model": "ainekio", "threshold": 0.4}),
-        ):
-            status, _, _ = await self._request("POST", path,
-                {"robot_id": "ainekio-test-01", **values}, cookie=cookie, csrf=csrf)
-            self.assertEqual(status, 200)
-            self.assertEqual(self.gateway.calls[-1], (kind, {"robot_id": "ainekio-test-01", **values}))
+        status, _, _ = await self._request("POST", "/api/microphone",
+            {"robot_id": "ainekio-test-01", "on": True, "gate": "wake", "gain_db": 36,
+                "vad_mode": 1, "silence_ms": 2000, "max_recording_ms": 15000}, cookie=cookie, csrf=csrf)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gateway.calls[-1], ("microphone", {"robot_id": "ainekio-test-01",
+            "on": True, "gate": "wake", "gain_db": 36, "vad_mode": 1, "silence_ms": 2000, "max_recording_ms": 15000}))
+
+        # When microphone is already on, /api/wake sends only wake configuration.
+        self.gateway.audio_input = {"on": True, "gate": "wake", "wake_enabled": False}
+        status, _, _ = await self._request("POST", "/api/wake",
+            {"robot_id": "ainekio-test-01", "enabled": True, "model": "ainekio", "threshold": 0.4}, cookie=cookie, csrf=csrf)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gateway.calls[-1], ("wake", {"robot_id": "ainekio-test-01",
+            "enabled": True, "model": "ainekio", "threshold": 0.4}))
+
+        # When microphone is off, enabling /api/wake also arms the microphone in wake-gated mode.
+        self.gateway.audio_input = {"on": False, "gate": "wake", "wake_enabled": True}
+        status, _, _ = await self._request("POST", "/api/wake",
+            {"robot_id": "ainekio-test-01", "enabled": True, "model": "ainekio", "threshold": 0.4}, cookie=cookie, csrf=csrf)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gateway.calls[-2:], [
+            ("wake", {"robot_id": "ainekio-test-01", "enabled": True, "model": "ainekio", "threshold": 0.4}),
+            ("microphone", {"robot_id": "ainekio-test-01", "on": True, "gate": "wake"}),
+        ])
         for path, values in (
             ("/api/microphone", {"on": True, "gate": "wake", "gain_db": True}),
             ("/api/microphone", {"on": True, "gate": "wake", "silence_ms": True}),

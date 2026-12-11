@@ -8,10 +8,60 @@ import json
 import math
 import os
 from pathlib import Path
+import sys
+import tempfile
 from uuid import uuid4
 
 from protocol.binary_helpers import MAX_JPEG_BYTES
 from .perception import MAX_OBJECTS, RecognitionResult, parse_recognition
+
+
+def _import_onnxruntime():
+    """Import onnxruntime without printing spurious virtual-DRM (evdi) sysfs probe warnings."""
+    existing = sys.modules.get("onnxruntime")
+    if existing is not None:
+        return existing
+    saved_fd = None
+    capture_file = None
+    try:
+        sys.stderr.flush()
+        saved_fd = os.dup(2)
+        capture_file = tempfile.TemporaryFile(mode="w+b")
+        os.dup2(capture_file.fileno(), 2)
+    except OSError:
+        if saved_fd is not None:
+            try:
+                os.close(saved_fd)
+            except OSError:
+                pass
+            saved_fd = None
+        if capture_file is not None:
+            capture_file.close()
+            capture_file = None
+
+    try:
+        import onnxruntime as ort
+    finally:
+        if saved_fd is not None:
+            try:
+                sys.stderr.flush()
+                os.dup2(saved_fd, 2)
+            finally:
+                os.close(saved_fd)
+            if capture_file is not None:
+                capture_file.seek(0)
+                captured = capture_file.read()
+                capture_file.close()
+                for line in captured.splitlines(keepends=True):
+                    if b"device_discovery.cc" in line and b"/sys/class/drm/" in line and b"device/vendor" in line:
+                        continue
+                    os.write(2, line)
+
+    try:
+        ort.set_default_logger_severity(3)
+    except Exception:
+        pass
+    return ort
 
 
 def _iou_matrix(boxes_a, boxes_b):
@@ -30,6 +80,82 @@ def _iou_matrix(boxes_a, boxes_b):
     area_b = np.maximum(0.0, bx2 - bx1) * np.maximum(0.0, by2 - by1)
     union = area_a + area_b - inter
     return np.where(union > 1e-8, inter / union, 0.0).astype(np.float32)
+
+
+_UPPER_HORIZON_BACKDROP_CLASSES = frozenset(
+    {
+        "train",
+        "airplane",
+        "boat",
+        "bus",
+        "truck",
+        "tvmonitor",
+        "microwave",
+        "oven",
+        "refrigerator",
+    }
+)
+
+_OUTDOOR_HIGH_CONFIDENCE_CLASSES = frozenset(
+    {
+        "fire hydrant",
+        "parking meter",
+        "traffic light",
+        "stop sign",
+        "surfboard",
+        "skateboard",
+        "snowboard",
+        "skis",
+        "kite",
+        "train",
+        "airplane",
+        "boat",
+        "bus",
+        "truck",
+        "car",
+        "motorcycle",
+        "giraffe",
+        "zebra",
+        "elephant",
+        "bear",
+        "cow",
+        "sheep",
+        "horse",
+    }
+)
+_OUTDOOR_CLASS_MIN_CONFIDENCE = 0.78
+
+
+def _is_panoramic_background_false_positive(
+    label: str,
+    score: float,
+    box_width: float,
+    box_height: float,
+    box_y: float = 0.0,
+) -> bool:
+    """Filter whole-frame and upper-horizon low-confidence non-person backdrop false positives in fixed-class RT-DETRv2.
+
+    People standing close to a floor-level quadruped camera legitimately fill the frame
+    and feed YuNet + SFace identity, so `label == "person"` is never filtered.
+    """
+    if label == "person":
+        return False
+    area = box_width * box_height
+    if (box_width >= 0.88 and area >= 0.35 and score < 0.75) or (area >= 0.75 and score < 0.85):
+        return True
+    return (
+        label in _UPPER_HORIZON_BACKDROP_CLASSES
+        and box_y <= 0.04
+        and (box_y + box_height) <= 0.60
+        and box_width >= 0.60
+        and area >= 0.22
+        and score < 0.72
+    )
+
+
+def _is_low_confidence_outdoor_class_misfire(label: str, score: float) -> bool:
+    """Filter low-confidence outdoor street/safari/sport COCO misfires in fixed-class RT-DETRv2."""
+    return label in _OUTDOOR_HIGH_CONFIDENCE_CLASSES and score < _OUTDOOR_CLASS_MIN_CONFIDENCE
 
 
 def _nms_class_aware(objects: list[dict[str, object]], iou_threshold: float) -> list[dict[str, object]]:
@@ -290,7 +416,7 @@ class DetectorBackend:
             raw_classes = meta.get("classes")
             if not isinstance(raw_classes, dict) or not raw_classes:
                 raise ValueError("ONNX detector metadata must define non-empty classes")
-            import onnxruntime as ort
+            ort = _import_onnxruntime()
             options = ort.SessionOptions()
             options.intra_op_num_threads = int(os.environ.get("AINEKIO_VISION_THREADS", "4"))
             options.inter_op_num_threads = 1
@@ -602,11 +728,19 @@ class DetectorBackend:
             label = self.classes.get(cls_id)
             if not label:
                 continue
+            clamped_score = min(1.0, max(0.0, score))
+            box_width = x2 - x1
+            box_height = y2 - y1
+            if (
+                _is_panoramic_background_false_positive(label, clamped_score, box_width, box_height, box_y=y1)
+                or _is_low_confidence_outdoor_class_misfire(label, clamped_score)
+            ):
+                continue
             objects.append(
                 {
                     "label": label,
-                    "score": min(1.0, max(0.0, score)),
-                    "box": {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1},
+                    "score": clamped_score,
+                    "box": {"x": x1, "y": y1, "width": box_width, "height": box_height},
                 }
             )
         return _nms_class_aware(objects, iou_threshold=0.50)[:MAX_OBJECTS]
@@ -647,11 +781,19 @@ class DetectorBackend:
             label = self.classes.get(int(cls_id))
             if not label:
                 continue
+            clamped_score = min(1.0, max(0.0, float(score)))
+            box_width = x2 - x1
+            box_height = y2 - y1
+            if (
+                _is_panoramic_background_false_positive(label, clamped_score, box_width, box_height, box_y=y1)
+                or _is_low_confidence_outdoor_class_misfire(label, clamped_score)
+            ):
+                continue
             objects.append(
                 {
                     "label": label,
-                    "score": min(1.0, max(0.0, float(score))),
-                    "box": {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1},
+                    "score": clamped_score,
+                    "box": {"x": x1, "y": y1, "width": box_width, "height": box_height},
                 }
             )
         return _nms_class_aware(objects, iou_threshold=0.50)[:MAX_OBJECTS]

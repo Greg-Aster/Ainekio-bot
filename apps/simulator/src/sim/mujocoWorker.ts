@@ -819,6 +819,21 @@ async function loadMujocoModel(
 		const hfBytes = await fetchHfieldBytes(hfield.url);
 		mujoco.FS.writeFile("/working/level.hfield", hfBytes);
 	}
+	if (emitProtocolTx && fw && activeConnectionId > 0n) {
+		const preHbLen = fw._virtual_body_heartbeat(
+			nowDeviceUs(),
+			0,
+			textBufPtr,
+			TEXT_BUF_CAP,
+		);
+		if (preHbLen > 0) {
+			lastHeartbeatMs = performance.now();
+			post({
+				type: "protocol-tx",
+				messages: [fw.UTF8ToString(textBufPtr, preHbLen)],
+			});
+		}
+	}
 	if (mjData) {
 		simTimeOffsetS += mjData.time;
 		mjData.delete();
@@ -840,6 +855,21 @@ async function loadMujocoModel(
 	mjModel = mujoco.MjModel.loadFromXML(xmlPath);
 	mjData = new mujoco.MjData(mjModel);
 	resetRobotPose(spawnMj);
+	if (emitProtocolTx && fw && activeConnectionId > 0n) {
+		const postHbLen = fw._virtual_body_heartbeat(
+			nowDeviceUs(),
+			0,
+			textBufPtr,
+			TEXT_BUF_CAP,
+		);
+		if (postHbLen > 0) {
+			lastHeartbeatMs = performance.now();
+			post({
+				type: "protocol-tx",
+				messages: [fw.UTF8ToString(textBufPtr, postHbLen)],
+			});
+		}
+	}
 }
 
 async function ensureV2PosePolicyLoaded(): Promise<
@@ -2057,16 +2087,35 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		const ai = accelPtr >> 3;
 		const gi = gyroPtr >> 3;
 		const startS = mjData.time + simTimeOffsetS;
-		for (let k = 1; k <= 832; k += 1) {
-			const tS = startS + k / 208;
-			const tUs = (tS + config.imuPrehistoryS) * 1_000_000;
-			fw.HEAPF64[ai] = 0;
-			fw.HEAPF64[ai + 1] = 0;
-			fw.HEAPF64[ai + 2] = activeGravityMps2;
-			fw.HEAPF64[gi] = 0;
-			fw.HEAPF64[gi + 1] = 0;
-			fw.HEAPF64[gi + 2] = 0;
-			fw._simulation_imu(simStatePtr, tUs, accelPtr, gyroPtr, imuOutPtr);
+		const keepAlivePtr =
+			activeConnectionId > 0n ? writeCString('{"t":"pong"}') : 0;
+		try {
+			for (let k = 1; k <= 832; k += 1) {
+				const tS = startS + k / 208;
+				const tUs = (tS + config.imuPrehistoryS) * 1_000_000;
+				fw.HEAPF64[ai] = 0;
+				fw.HEAPF64[ai + 1] = 0;
+				fw.HEAPF64[ai + 2] = activeGravityMps2;
+				fw.HEAPF64[gi] = 0;
+				fw.HEAPF64[gi + 1] = 0;
+				fw.HEAPF64[gi + 2] = 0;
+				fw._simulation_imu(simStatePtr, tUs, accelPtr, gyroPtr, imuOutPtr);
+				// Refresh virtual_body admission across the synthetic 4.0s IMU clock
+				// advance so the active Body Control session is not dropped as stale.
+				if (keepAlivePtr && k % 104 === 0) {
+					fw._virtual_body_receive(
+						keepAlivePtr,
+						activeConnectionId,
+						BigInt(Math.round(tUs)),
+						textBufPtr,
+						TEXT_BUF_CAP,
+					);
+				}
+			}
+		} finally {
+			if (keepAlivePtr) {
+				fw._free(keepAlivePtr);
+			}
 		}
 		simTimeOffsetS += 832 / 208;
 		const oi = imuOutPtr >> 3;

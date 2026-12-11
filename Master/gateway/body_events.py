@@ -14,6 +14,8 @@ DEFAULTS = {
     "motion_cooldown_s": 10.0,
 }
 
+RELEASE_SETTLE_US = 1_200_000
+
 
 def validate_settings(value):
     # Preserve the owner's existing interval when upgrading rapid-only settings.
@@ -83,7 +85,7 @@ class BodyEvents:
             "reason": "no_position_progress",
         }, message["event_id"])
 
-    def observe_feedback(self, robot_id, epoch, health):
+    def observe_feedback(self, robot_id, epoch, health, *, output_armed=True):
         state = self.feedback_states.setdefault(robot_id, {})
         if state.get("epoch") != epoch:
             state.clear()
@@ -93,8 +95,22 @@ class BodyEvents:
             return []
         # Acquisition can fail without advancing its scan. Episode state below
         # suppresses repeats without hiding a newly unavailable reader.
+        # Unpowered servos rest under gravity outside powered stand-range bounds;
+        # only hardware reader faults apply while outputs are unarmed.
         reasons = ("unavailable", "clipped", "below_calibration", "above_calibration")
-        signature=tuple(health[reason + "_mask"] for reason in reasons)
+        active_reasons = reasons if output_armed else ("unavailable", "clipped")
+        signature = tuple(
+            health[reason + "_mask"] if reason in active_reasons else 0
+            for reason in reasons
+        )
+        if (
+            not output_armed
+            and signature == (0, 0, 0, 0)
+            and state["reported"] is not None
+            and state["reported"][:2] == (0, 0)
+        ):
+            state["reported"] = None
+            return []
         mask = 0
         for value in signature:
             mask |= value
@@ -112,7 +128,7 @@ class BodyEvents:
                 "joint_mask": mask,
                 "joints": [{"id": j, "name": f"{legs[j // 3]}_{roles[j % 3]}",
                             "signal_millivolts": health["signal_millivolts"][j],
-                            "reasons": [reason for reason in reasons if health[reason + "_mask"] & (1 << j)]}
+                            "reasons": [reason for reason in active_reasons if health[reason + "_mask"] & (1 << j)]}
                            for j in range(12) if mask & (1 << j)],
                 "feedback": health,
                 "outputs_released": False,
@@ -149,6 +165,16 @@ class BodyEvents:
         else:
             # A just-written target cannot explain an older sensor sample.
             motion = state.get("motion")
+        phase = motion.get("phase") if isinstance(motion, dict) else None
+        prev_phase = state.get("last_phase")
+        sampled_us = motion.get("sampled_us") if isinstance(motion, dict) else None
+        has_valid_sampled_us = isinstance(sampled_us, int) and not isinstance(sampled_us, bool) and sampled_us > 0
+        if phase == "off":
+            if prev_phase not in (None, "off"):
+                state["release_settle_until_us"] = max(at, sampled_us if has_valid_sampled_us else at) + RELEASE_SETTLE_US
+        elif phase is not None:
+            state.pop("release_settle_until_us", None)
+        state["last_phase"] = phase
         w, x, y, z = imu["orientation_wxyz"]
         actual_up = [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, actual_up[2]))))
@@ -160,6 +186,15 @@ class BodyEvents:
         # sampled execution phase for poses, clips, manual and generated motion
         # as well as locomotion. Tilt is still checked against expected_up.
         commanded_movement = bool(motion and motion["phase"] in {"entry", "motion", "replanning"})
+        release_settle_until_us = state.get("release_settle_until_us")
+        release_settling = (
+            (release_settle_until_us is not None and at <= release_settle_until_us)
+            or bool(
+                phase == "off"
+                and has_valid_sampled_us
+                and 0 <= at - sampled_us <= RELEASE_SETTLE_US
+            )
+        )
         reacting = imu.get("face_token", "").startswith("be_")
         accel = abs(math.hypot(*imu["acceleration_m_s2"])/9.80665 - 1)
         rotation = math.degrees(math.hypot(*imu["angular_rate_rad_s"]))
@@ -182,7 +217,7 @@ class BodyEvents:
         if (config["rapid_enabled"] and not state["rapid"] and
                 (accel > config["rapid_accel_g"] or rotation > config["rapid_rotation_dps"])):
             state["rapid"] = True
-            if not commanded_movement:
+            if not commanded_movement and not release_settling:
                 candidates.append("rapid_movement")
         # A confirmed tip is recovery evidence, not a cosmetic reaction.
         # Its own clear/trigger transition prevents repeats while still tipped;

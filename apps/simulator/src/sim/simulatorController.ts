@@ -239,6 +239,7 @@ export class AinekioSimulatorController {
 	#bcEpoch: number | null = null;
 	#bcError: string | undefined;
 	#bcGeneration = 1;
+	#levelLoadInFlight = 0;
 
 	#state: RobotTelemetryState | undefined;
 	#cameraPreviewDataUrl: string | undefined;
@@ -566,49 +567,54 @@ export class AinekioSimulatorController {
 	}
 
 	async setLevel(levelId: SimulatorLevelId): Promise<void> {
-		const summary = getSimulatorLevel(levelId);
-		this.#levelId = summary.id;
-		if (this.#hazardResetTimer !== undefined) {
-			window.clearTimeout(this.#hazardResetTimer);
-			this.#hazardResetTimer = undefined;
-		}
-		this.#interactions.setContext(this.#levelId, this.#robotModel);
-		this.#clearActiveWalk();
-		this.#worldAudio.playSfx("sweep");
-		this.#worldAudio.setLevelAudio(summary.audio);
-		this.#lastCommandLog = `Loading ${summary.name} on demand...`;
-		this.#emitSnapshot();
+		this.#levelLoadInFlight += 1;
+		try {
+			const summary = getSimulatorLevel(levelId);
+			this.#levelId = summary.id;
+			if (this.#hazardResetTimer !== undefined) {
+				window.clearTimeout(this.#hazardResetTimer);
+				this.#hazardResetTimer = undefined;
+			}
+			this.#interactions.setContext(this.#levelId, this.#robotModel);
+			this.#clearActiveWalk();
+			this.#worldAudio.playSfx("sweep");
+			this.#worldAudio.setLevelAudio(summary.audio);
+			this.#lastCommandLog = `Loading ${summary.name} on demand...`;
+			this.#emitSnapshot();
 
-		const level = await loadSimulatorLevel(levelId);
-		// Abort if user switched to another level while fetching
-		if (this.#levelId !== level.id) {
-			return;
-		}
+			const level = await loadSimulatorLevel(levelId);
+			// Abort if user switched to another level while fetching
+			if (this.#levelId !== level.id) {
+				return;
+			}
 
-		// Load MuJoCo physics colliders/heightfield/props immediately while Three.js streams visuals
-		this.#postWorker({
-			type: "set-level",
-			obstaclesMj: level.obstaclesMj,
-			collidersMj: level.collidersMj,
-			dynamicProps: level.dynamicProps,
-			hfield: level.hfield,
-			useDefaultFloorPlane: level.useDefaultFloorPlane,
-			gravityMps2: level.gravityMps2,
-			airDensityKgM3: level.airDensityKgM3,
-			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
-		});
-		await this.#viewport.loadLevel(level);
-		if (this.#levelId !== level.id) {
-			return;
+			// Load MuJoCo physics colliders/heightfield/props immediately while Three.js streams visuals
+			this.#postWorker({
+				type: "set-level",
+				obstaclesMj: level.obstaclesMj,
+				collidersMj: level.collidersMj,
+				dynamicProps: level.dynamicProps,
+				hfield: level.hfield,
+				useDefaultFloorPlane: level.useDefaultFloorPlane,
+				gravityMps2: level.gravityMps2,
+				airDensityKgM3: level.airDensityKgM3,
+				spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
+			});
+			await this.#viewport.loadLevel(level);
+			if (this.#levelId !== level.id) {
+				return;
+			}
+			this.#worldAudio.setLevelAudio(level.audio);
+			this.#worldAudio.playSfx("open");
+			this.#viewport.syncRemotePeers(
+				this.#multiplayerSnapshot.remotePlayers,
+				this.#levelId,
+			);
+			this.#lastCommandLog = `Active world: ${level.name}`;
+			this.#emitSnapshot();
+		} finally {
+			this.#levelLoadInFlight = Math.max(0, this.#levelLoadInFlight - 1);
 		}
-		this.#worldAudio.setLevelAudio(level.audio);
-		this.#worldAudio.playSfx("open");
-		this.#viewport.syncRemotePeers(
-			this.#multiplayerSnapshot.remotePlayers,
-			this.#levelId,
-		);
-		this.#lastCommandLog = `Active world: ${level.name}`;
-		this.#emitSnapshot();
 	}
 
 	// ---- PeerJS Multiplayer Room controls (lazy-loaded on demand) ----
@@ -1558,6 +1564,15 @@ export class AinekioSimulatorController {
 			) {
 				this.#stopMicrophoneCapture();
 			}
+		}
+		if (
+			msgType === "ping" &&
+			this.#bcConnected &&
+			this.#levelLoadInFlight > 0
+		) {
+			// Answer keepalive immediately while the physics worker reloads a level
+			// so Body Control's 4s heartbeat watchdog does not drop the socket.
+			this.#sendBodyControlRaw('{"t":"pong"}');
 		}
 		this.#postWorker({
 			type: "protocol-rx",

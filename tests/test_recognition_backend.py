@@ -523,6 +523,136 @@ class RecognitionContractTests(unittest.TestCase):
             with self.subTest(value_kind=str(value)[:60]), self.assertRaises(ValueError):
                 parse_recognition(value, backend="fixture", model="fixture")
 
+    def test_rtdetrv2_filters_panoramic_background_false_positives_only_in_fixed_class_modes(self):
+        import contextlib
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import numpy as np
+        from gateway.detector_backend import DetectorBackend
+
+        class FakeTensor:
+            def __init__(self, values, device="cpu"):
+                self.values = np.asarray(values, dtype=np.float32)
+                self.device = device
+
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def float(self):
+                return self
+
+            def to(self, *args, **kwargs):
+                return self
+
+            def tolist(self):
+                return self.values.tolist()
+
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        fake_cv2 = SimpleNamespace(
+            cvtColor=Mock(side_effect=lambda arr, _code: arr),
+            resize=Mock(side_effect=lambda _arr, size, interpolation=None: np.zeros((size[1], size[0], 3), dtype=np.uint8)),
+            COLOR_BGR2RGB=4,
+            INTER_LINEAR=1,
+        )
+
+        # 1) Fixed-class RT-DETRv2 ONNX path drops panoramic non-person sky/room false positives
+        #    while preserving localized non-person objects and full-frame "person".
+        onnx_backend = DetectorBackend.__new__(DetectorBackend)
+        onnx_backend.image_size = 640
+        onnx_backend.confidence = 0.40
+        onnx_backend.classes = {0: "person", 6: "train", 62: "tvmonitor", 69: "oven", 56: "chair", 74: "clock"}
+        onnx_backend._onnx_meta = {"input_name": "pixel_values", "rescale_factor": 1.0 / 255.0, "do_normalize": False}
+        onnx_backend._onnx_session = SimpleNamespace(
+            get_inputs=lambda: [SimpleNamespace(name="pixel_values")],
+            run=Mock(
+                return_value=[
+                    np.asarray(
+                        [[
+                            [0.0, 0.001, 0.999, 0.525],     # panoramic tvmonitor (0.999 x 0.524, score=0.46) -> DROP
+                            [0.0, 0.0, 0.999, 0.998],       # panoramic oven (0.999 x 0.998, score=0.41) -> DROP
+                            [0.02, 0.0, 0.97, 0.43],        # panoramic train (0.95 x 0.43, score=0.67) -> DROP
+                            [0.0, 0.0, 0.99, 0.99],         # full-frame person (score=0.45) -> KEEP
+                            [0.20, 0.30, 0.42, 0.72],       # localized chair (0.22 x 0.42, score=0.55) -> KEEP
+                            [0.70, 0.10, 0.86, 0.28],       # localized clock (0.16 x 0.18, score=0.48) -> KEEP
+                        ]],
+                        dtype=np.float32,
+                    ),
+                    np.asarray([[0.46, 0.41, 0.67, 0.45, 0.55, 0.48]], dtype=np.float32),
+                    np.asarray([[62, 69, 6, 0, 56, 74]], dtype=np.int64),
+                ]
+            ),
+        )
+        with patch.dict("sys.modules", {"cv2": fake_cv2}):
+            onnx_objects = onnx_backend._detect_onnx(frame)
+        self.assertEqual([obj["label"] for obj in onnx_objects], ["chair", "clock", "person"])
+
+        # 2) Fixed-class RT-DETRv2 HF path applies the same panoramic filter.
+        fake_torch = SimpleNamespace(
+            no_grad=contextlib.nullcontext,
+            tensor=lambda values, device="cpu": FakeTensor(values, device=device),
+        )
+        hf_processor = Mock(return_value={"pixel_values": FakeTensor([[[[0.0]]]])})
+        hf_processor.post_process_object_detection = Mock(
+            return_value=[
+                {
+                    "scores": FakeTensor([0.46, 0.41, 0.45, 0.52]),
+                    "labels": FakeTensor([62, 69, 0, 56]),
+                    "boxes": FakeTensor([
+                        [0.0, 0.48, 639.36, 252.0],         # panoramic tvmonitor -> DROP
+                        [0.0, 0.0, 639.36, 479.04],         # panoramic oven -> DROP
+                        [0.0, 0.0, 633.6, 475.2],           # full-frame person -> KEEP
+                        [128.0, 144.0, 268.8, 345.6],       # localized chair -> KEEP
+                    ]),
+                }
+            ]
+        )
+        hf_backend = DetectorBackend.__new__(DetectorBackend)
+        hf_backend.device = "cpu"
+        hf_backend.image_size = 640
+        hf_backend.confidence = 0.40
+        hf_backend.classes = {0: "person", 56: "chair", 62: "tvmonitor", 69: "oven"}
+        hf_backend._hf_processor = hf_processor
+        hf_backend._hf_detector = Mock(return_value=SimpleNamespace(logits=SimpleNamespace(device="cpu")))
+        with patch.dict("sys.modules", {"cv2": fake_cv2, "torch": fake_torch}):
+            hf_objects = hf_backend._detect_hf(frame)
+        self.assertEqual([obj["label"] for obj in hf_objects], ["chair", "person"])
+
+        # 3) Open-vocabulary OWLv2 path must NOT filter panoramic non-person detections.
+        class FakeOutputs(dict):
+            pass
+
+        ov_processor = Mock(return_value={"pixel_values": FakeTensor([[[[0.0]]]])})
+        ov_processor.post_process_grounded_object_detection = Mock(
+            return_value=[
+                {
+                    "scores": FakeTensor([0.46, 0.41]),
+                    "labels": FakeTensor([0, 1]),
+                    "boxes": FakeTensor([
+                        [0.0, 0.48, 639.36, 252.0],         # panoramic tvmonitor -> KEEP in open-vocab
+                        [0.0, 0.0, 639.36, 479.04],         # panoramic oven -> KEEP in open-vocab
+                    ]),
+                }
+            ]
+        )
+        ov_backend = DetectorBackend.__new__(DetectorBackend)
+        ov_backend.device = "cpu"
+        ov_backend.open_vocab_device = "cpu"
+        ov_backend._open_vocab_resident_device = "cpu"
+        ov_backend.search_confidence = 0.12
+        ov_backend._mode = "search"
+        ov_backend._search_labels = ["tvmonitor", "oven"]
+        ov_backend.classes = {0: "tvmonitor", 1: "oven"}
+        ov_backend._open_vocab_processor = ov_processor
+        ov_detector = Mock(return_value=FakeOutputs(logits=FakeTensor([[0.46, 0.41]])))
+        ov_detector.parameters = lambda: iter(())
+        ov_backend._open_vocab_detector = ov_detector
+        with patch.dict("sys.modules", {"cv2": fake_cv2, "torch": fake_torch}):
+            ov_objects = ov_backend._detect_open_vocab(frame)
+        self.assertEqual([obj["label"] for obj in ov_objects], ["tvmonitor", "oven"])
+
 
 if __name__ == "__main__":
     unittest.main()

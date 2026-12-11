@@ -26,7 +26,7 @@ from gateway.security import _atomic_secure_json, _read_json
 from gateway.perception import RecognitionResult
 from gateway.server.service import CONTROL_STALE_SECONDS, ActionExpiredError, GatewayError, GatewayService
 from gateway.body_capabilities import body_commands, expression_library
-from gateway.spatial_curiosity import SpatialCuriosityTracker
+from gateway.spatial_curiosity import SECTOR_COUNT, SpatialCuriosityTracker
 from protocol.binary_helpers import CAMERA_JPEG_FRAME_TYPE, MIC_PCM_FRAME_TYPE
 from protocol.control_v1 import COMMAND_DEADLINE_FEATURE, LOCOMOTION_FEATURE, WALK_STEERING_FEATURE, WALK_LATERAL_FEATURE, MAX_SEQUENCE, ProtocolValidationError, validate_walk_controls
 from websockets.exceptions import ConnectionClosed
@@ -1449,11 +1449,36 @@ class EnvironmentAdapter:
                     "robot_id": robot_id, "epoch": event["epoch"], "servo_feedback": event["data"],
                 })
             return
-        if event.get("name") == "body_event" and event.get("robot_id") != self._selected_robot()[0]:
-            return
         if event.get("name") == "body_event":
-            data=event.get("data") or {}
-            if data.get("kind")=="servo_stall":
+            selected_robot_id, selected_robot = self._selected_robot()
+            if event.get("robot_id") != selected_robot_id:
+                return
+            data = event.get("data") or {}
+            if data.get("kind") == "servo_stall":
+                if (
+                    isinstance(data, Mapping)
+                    and isinstance(selected_robot_id, str)
+                    and self._is_locomotion_stall(
+                        selected_robot if isinstance(selected_robot, Mapping) else None,
+                        data,
+                    )
+                ):
+                    now_clock = self.clock()
+                    event_epoch = event.get("epoch")
+                    if isinstance(selected_robot, Mapping):
+                        yaw = self._yaw_measurement(selected_robot_id, selected_robot)
+                        if yaw.get("available") is True:
+                            self._spatial_curiosity.snapshot(
+                                selected_robot_id,
+                                selected_robot,
+                                now=now_clock,
+                                yaw_measurement=yaw,
+                            )
+                    self._spatial_curiosity.record_obstruction(
+                        selected_robot_id,
+                        event_epoch if type(event_epoch) is int else None,
+                        now_clock,
+                    )
                 if data.get("outputs_released") is not True:
                     return
                 self._abort_released_stall_waiters(event)
@@ -2106,19 +2131,7 @@ class EnvironmentAdapter:
                     marked = self._spatial_curiosity.mark_inspected(
                         robot_id, list(raw_ids)
                     )
-                    raw_locomotion = (
-                        self.locomotion_measurement(robot_id)
-                        if self.locomotion_measurement is not None and robot_id is not None
-                        else None
-                    )
-                    locomotion_for_curiosity = (
-                        {"position": raw_locomotion}
-                        if isinstance(raw_locomotion, Mapping)
-                        and robot is not None
-                        and raw_locomotion.get("robotId") == robot_id
-                        and raw_locomotion.get("epoch") == robot.get("epoch")
-                        else None
-                    )
+                    locomotion_for_curiosity = self._locomotion_for_curiosity(robot_id, robot)
                     spatial_curiosity = self._spatial_curiosity.snapshot(
                         robot_id,
                         robot,
@@ -2129,6 +2142,78 @@ class EnvironmentAdapter:
                     response["vision"] = {
                         "operation": "markInspected",
                         "markedTrackIds": marked,
+                        **({"spatialCuriosity": spatial_curiosity} if spatial_curiosity is not None else {}),
+                    }
+                elif message.get("operation") == "markObstructed":
+                    raw_heading = message.get("headingDeg")
+                    raw_sector = message.get("sector")
+                    raw_max_floor = message.get("maxFreeFloorMeters")
+                    if raw_heading is not None and (
+                        not isinstance(raw_heading, (int, float))
+                        or isinstance(raw_heading, bool)
+                        or not math.isfinite(float(raw_heading))
+                    ):
+                        raise ValueError("markObstructed headingDeg must be a finite number")
+                    if raw_sector is not None and (
+                        type(raw_sector) is not int or not 0 <= raw_sector < SECTOR_COUNT
+                    ):
+                        raise ValueError(f"markObstructed sector must be an integer between 0 and {SECTOR_COUNT - 1}")
+                    if raw_max_floor is None:
+                        max_free_floor = 0.25
+                    elif (
+                        isinstance(raw_max_floor, (int, float))
+                        and not isinstance(raw_max_floor, bool)
+                        and math.isfinite(float(raw_max_floor))
+                        and float(raw_max_floor) >= 0.0
+                    ):
+                        max_free_floor = float(raw_max_floor)
+                    else:
+                        raise ValueError("markObstructed maxFreeFloorMeters must be a non-negative finite number")
+                    robot_id, robot = self._selected_robot()
+                    now_clock = self.clock()
+                    yaw = self._yaw_measurement(robot_id, robot)
+                    locomotion_for_curiosity = self._locomotion_for_curiosity(robot_id, robot)
+                    if robot_id is not None and robot is not None:
+                        self._spatial_curiosity.snapshot(
+                            robot_id,
+                            robot,
+                            now=now_clock,
+                            yaw_measurement=yaw,
+                            locomotion_measurement=locomotion_for_curiosity,
+                        )
+                    heading_deg: float | None = None
+                    if raw_heading is not None:
+                        heading_deg = float(raw_heading)
+                    elif raw_sector is not None:
+                        heading_deg = float(raw_sector) * 45.0
+                    elif (
+                        yaw.get("available") is True
+                        and isinstance(yaw.get("degrees"), (int, float))
+                        and not isinstance(yaw.get("degrees"), bool)
+                        and math.isfinite(float(yaw["degrees"]))
+                    ):
+                        heading_deg = float(yaw["degrees"])
+                    robot_epoch = (
+                        robot.get("epoch")
+                        if isinstance(robot, Mapping) and type(robot.get("epoch")) is int
+                        else None
+                    )
+                    obstructed_sector = self._spatial_curiosity.record_obstruction(
+                        robot_id,
+                        robot_epoch,
+                        now_clock,
+                        heading_deg=heading_deg,
+                        max_free_floor_meters=max_free_floor,
+                    )
+                    spatial_curiosity = self._spatial_curiosity.snapshot(
+                        robot_id,
+                        robot,
+                        now=now_clock,
+                        yaw_measurement=yaw,
+                    )
+                    response["vision"] = {
+                        "operation": "markObstructed",
+                        "sector": obstructed_sector,
                         **({"spatialCuriosity": spatial_curiosity} if spatial_curiosity is not None else {}),
                     }
                 elif message.get("operation") == "freshPerception":
@@ -2387,6 +2472,39 @@ class EnvironmentAdapter:
             envelope = await asyncio.to_thread(self.receipts.queue, str(observation["id"]), action_id, envelope)
         await self._send(envelope, websocket=websocket)
 
+    def _locomotion_for_curiosity(
+        self,
+        robot_id: str | None,
+        robot: Mapping[str, object] | None,
+    ) -> dict[str, object] | None:
+        if robot_id is None or robot is None:
+            return None
+        result: dict[str, object] = {}
+        raw_locomotion = (
+            self.locomotion_measurement(robot_id)
+            if self.locomotion_measurement is not None
+            else None
+        )
+        if (
+            isinstance(raw_locomotion, Mapping)
+            and raw_locomotion.get("robotId") == robot_id
+            and raw_locomotion.get("epoch") == robot.get("epoch")
+        ):
+            position = {
+                **raw_locomotion,
+                **(raw_locomotion.get("position") if isinstance(raw_locomotion.get("position"), Mapping) else {}),
+                "observedAt": raw_locomotion.get("frameTimestamp", raw_locomotion.get("observedAt")),
+            }
+            position.pop("position", None)
+            result["position"] = position
+        if (
+            isinstance(self._ground_range_measurement, Mapping)
+            and self._ground_range_measurement.get("robotId") == robot_id
+            and self._ground_range_measurement.get("epoch") == robot.get("epoch")
+        ):
+            result["target"] = dict(self._ground_range_measurement)
+        return result or None
+
     def _yaw_measurement(self, robot_id: str | None, robot: Mapping[str, object] | None) -> dict[str, object]:
         status = robot.get("status") if robot else None
         imu = status.get("imu") if isinstance(status, Mapping) else None
@@ -2624,6 +2742,31 @@ class EnvironmentAdapter:
             "connected": active_robot is not None,
             "preferredRobotId": self._preferred_robot_id,
         }
+
+    @staticmethod
+    def _is_locomotion_stall(
+        robot: Mapping[str, object] | None,
+        event_data: Mapping[str, object],
+    ) -> bool:
+        if isinstance(robot, Mapping):
+            if robot.get("active_walk"):
+                return True
+            status = robot.get("status")
+            imu = status.get("imu") if isinstance(status, Mapping) else None
+            motion = imu.get("motion") if isinstance(imu, Mapping) else None
+            if (
+                isinstance(motion, Mapping)
+                and motion.get("activity") == "locomotion"
+                and motion.get("phase") in {"entry", "motion", "replanning"}
+            ):
+                return True
+        stopped = event_data.get("stopped_commands")
+        if isinstance(stopped, list) and any(
+            item in {"walk", "walk_target", "run", "crawl", "crab"}
+            for item in stopped
+        ):
+            return True
+        return False
 
     @staticmethod
     def _is_virtual_robot(robot_id: str, robot: Mapping[str, object]) -> bool:

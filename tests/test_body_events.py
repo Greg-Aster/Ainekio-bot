@@ -3,7 +3,7 @@ from collections import deque
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from gateway.body_events import BodyEvents, DEFAULTS, validate_settings
+from gateway.body_events import BodyEvents, DEFAULTS, RELEASE_SETTLE_US, validate_settings
 from gateway.server.service import GatewayConnection
 from gateway.environment_adapter import EnvironmentAdapter, EnvironmentAdapterConfig
 from protocol.control_v1 import validate_control_message
@@ -142,6 +142,84 @@ class BodyEventTests(unittest.TestCase):
         self.assertEqual(body.observe("p4", 1, sample(2, rate=4, motion=hold)), [])
         body.observe("p4", 1, sample(3, motion=hold))
         self.assertEqual(body.observe("p4", 1, sample(4, rate=4, motion=hold))[0]["data"]["kind"], "rapid_movement")
+
+    def test_servo_release_off_gravity_settle_suppresses_rapid_only_within_window(self):
+        body = BodyEvents()
+        body.configure("p4", {**DEFAULTS, "motion_cooldown_s": 0})
+        # Exact physical P4 telemetry replay (2026-12-09T20:31-20:33Z):
+        # 401 ms (1.01G), 457 ms (1.40G), and 492 ms (1.42G) after phase="off" sampled_us.
+        sampled_us = 105_716_828
+        released = {
+            "command": "",
+            "activity": "idle",
+            "phase": "off",
+            "sequence": 0,
+            "started_us": 0,
+            "sampled_us": sampled_us,
+        }
+        self.assertEqual(
+            body.observe("p4", 1, sample(sampled_us + 401_000, acceleration=9.80665 * 2.01, motion=released)),
+            [],
+        )
+        body.observe("p4", 1, sample(sampled_us + 430_000, motion=released))
+        self.assertEqual(
+            body.observe("p4", 1, sample(sampled_us + 457_000, acceleration=9.80665 * 2.40, motion=released)),
+            [],
+        )
+        body.observe("p4", 1, sample(sampled_us + 470_000, motion=released))
+        self.assertEqual(
+            body.observe("p4", 1, sample(106_209_390, acceleration=9.80665 * 2.42, motion=released)),
+            [],
+        )
+        self.assertNotIn("p4", body.last_motion_report)
+
+        # Tipping over during phase="off" settle window MUST still report after tip_hold_ms.
+        self.assertEqual(body.observe("p4", 1, sample(106_210_000, tilt=80, motion=released)), [])
+        tip_events = body.observe("p4", 1, sample(106_510_000, tilt=80, motion=released))
+        self.assertEqual([e["data"]["kind"] for e in tip_events], ["tipped"])
+
+        # After > 1.2 s (RELEASE_SETTLE_US) from sampled_us and clearing, external pickup MUST fire.
+        body.observe("p4", 1, sample(sampled_us + RELEASE_SETTLE_US, tilt=0, motion=released))
+        pickup_events = body.observe(
+            "p4",
+            1,
+            sample(sampled_us + RELEASE_SETTLE_US + 1, acceleration=9.80665 * 2.42, motion=released),
+        )
+        self.assertEqual([e["data"]["kind"] for e in pickup_events], ["rapid_movement"])
+
+    def test_powered_to_off_transition_suppresses_settle_and_rearming_powered_hold_clears_window(self):
+        body = BodyEvents()
+        body.configure("p4", {**DEFAULTS, "motion_cooldown_s": 0})
+        hold = executing("stand", "pose", "hold", started=1_000_000)
+        off_no_sampled = {
+            "command": "",
+            "activity": "idle",
+            "phase": "off",
+            "sequence": 0,
+            "started_us": 0,
+            "sampled_us": 0,
+        }
+        # Powered hold -> off transition sets release_settle_until_us even when sampled_us == 0.
+        self.assertEqual(body.observe("p4", 1, sample(1_000_000, motion=hold)), [])
+        self.assertEqual(
+            body.observe("p4", 1, sample(1_100_000, acceleration=9.80665 * 2.4, motion=off_no_sampled)),
+            [],
+        )
+        body.observe("p4", 1, sample(1_200_000, motion=off_no_sampled))
+        self.assertEqual(
+            body.observe("p4", 1, sample(1_100_000 + RELEASE_SETTLE_US, rate=4, motion=off_no_sampled)),
+            [],
+        )
+        body.observe("p4", 1, sample(1_100_000 + RELEASE_SETTLE_US + 1, motion=off_no_sampled))
+        events = body.observe("p4", 1, sample(1_100_000 + RELEASE_SETTLE_US + 2, rate=4, motion=off_no_sampled))
+        self.assertEqual([e["data"]["kind"] for e in events], ["rapid_movement"])
+
+        # Re-entering powered hold immediately clears any active release settle window.
+        body.observe("p4", 1, sample(3_000_000, motion=hold))
+        body.observe("p4", 1, sample(3_100_000, motion=off_no_sampled))
+        body.observe("p4", 1, sample(3_200_000, motion=hold))
+        events_hold = body.observe("p4", 1, sample(3_200_001, rate=4, motion=hold))
+        self.assertEqual([e["data"]["kind"] for e in events_hold], ["rapid_movement"])
 
     def test_future_command_cannot_explain_an_older_measurement(self):
         body = BodyEvents()
@@ -449,3 +527,64 @@ class MotionEventRoutingTests(unittest.IsolatedAsyncioTestCase):
         adapter = EnvironmentAdapter(FakeGateway(), EnvironmentAdapterConfig(token="test", receipt_path=":memory:"))
         observation = adapter._observation(body_event=event)
         self.assertEqual(observation["state"]["bodyEvent"]["data"]["motion"], movement)
+
+    async def test_unarmed_servo_feedback_suppresses_gravity_range_flicker_while_reporting_reader_faults(self):
+        body = BodyEvents()
+        connection = object.__new__(GatewayConnection)
+        connection.robot_id, connection.epoch = "p4", 17
+        connection.last_status = {"output_armed": False}
+        connection.service = SimpleNamespace(body_events=body, _publish_event=AsyncMock())
+        base = {
+            "enabled": True,
+            "usable": False,
+            "scan": 1,
+            "clock_us": 1000,
+            "calibrated_mask": 4095,
+            "unavailable_mask": 0,
+            "clipped_mask": 0,
+            "below_calibration_mask": 517,
+            "above_calibration_mask": 2152,
+            "adc_error": "ESP_OK",
+            "supply_voltage_available": False,
+            "signal_millivolts": [410] * 12,
+        }
+        # Flickering range masks while output_armed=False must not emit servo_feedback_fault spam.
+        for scan, below, above in ((1, 517, 2152), (2, 516, 2152), (3, 517, 2153)):
+            await connection._handle_control({
+                "t": "event",
+                "name": "servo_feedback",
+                "data": {**base, "scan": scan, "below_calibration_mask": below, "above_calibration_mask": above},
+            })
+        published = [call.args[0] for call in connection.service._publish_event.call_args_list]
+        self.assertEqual([e for e in published if e.get("name") == "body_event"], [])
+
+        # Hardware reader faults (unavailable/clipped) still report while unarmed.
+        await connection._handle_control({
+            "t": "event",
+            "name": "servo_feedback",
+            "data": {**base, "scan": 4, "unavailable_mask": 1, "signal_millivolts": [None] + [410] * 11},
+        })
+        fault = connection.service._publish_event.call_args.args[0]
+        self.assertEqual(fault["data"]["kind"], "servo_feedback_fault")
+        self.assertEqual(fault["data"]["joint_mask"], 1)
+        self.assertEqual(fault["data"]["joints"][0]["reasons"], ["unavailable"])
+
+        # Reader recovery emits servo_feedback_restored even while unarmed.
+        await connection._handle_control({
+            "t": "event",
+            "name": "servo_feedback",
+            "data": {**base, "scan": 5, "unavailable_mask": 0},
+        })
+        restored = connection.service._publish_event.call_args.args[0]
+        self.assertEqual(restored["data"]["kind"], "servo_feedback_restored")
+
+        # Once output_armed=True, calibration range faults report immediately.
+        connection.last_status = {"output_armed": True}
+        await connection._handle_control({
+            "t": "event",
+            "name": "servo_feedback",
+            "data": {**base, "scan": 6},
+        })
+        armed_fault = connection.service._publish_event.call_args.args[0]
+        self.assertEqual(armed_fault["data"]["kind"], "servo_feedback_fault")
+        self.assertEqual(armed_fault["data"]["joint_mask"], 517 | 2152)

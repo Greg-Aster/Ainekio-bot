@@ -12,9 +12,50 @@ from typing import Mapping
 
 SECTOR_COUNT = 8
 SECTOR_WIDTH_DEG = 45.0
-CAMERA_HFOV_DEG = 65.0
+CAMERA_HFOV_DEG = 62.0
 MAX_SECTOR_OBJECTS = 8
 MAX_TRACKED_OBJECTS = 24
+MIN_NON_PERSON_SCORE = 0.58
+MAX_TRACKED_RANGE_METERS = 8.0
+MAX_AFFORDANCE_RANGE_METERS = 6.0
+HIGH_CONFIDENCE_SINGLE_FRAME_SCORE = 0.85
+SIGHTING_PERSISTENCE_WINDOW_S = 5.0
+
+# Out-of-context street, vehicle, wildlife, and bathroom-fixture COCO labels
+# from passive RT-DETRv2 that frequently hallucinate on indoor geometry or
+# dark skyboxes and must never become autonomous indoor companion affordances.
+IMPLAUSIBLE_COMPANION_AFFORDANCE_LABELS: frozenset[str] = frozenset({
+    "aeroplane",
+    "airplane",
+    "train",
+    "boat",
+    "bus",
+    "truck",
+    "car",
+    "motorcycle",
+    "motorbike",
+    "traffic light",
+    "fire hydrant",
+    "stop sign",
+    "parking meter",
+    "surfboard",
+    "snowboard",
+    "skis",
+    "skateboard",
+    "baseball bat",
+    "baseball glove",
+    "tennis racket",
+    "frisbee",
+    "kite",
+    "giraffe",
+    "elephant",
+    "zebra",
+    "bear",
+    "cow",
+    "horse",
+    "sheep",
+    "toilet",
+})
 
 
 def normalize_heading_deg(degrees: float) -> float:
@@ -29,12 +70,25 @@ def sector_for_heading(degrees: float) -> int:
     return int(((wrapped + (SECTOR_WIDTH_DEG / 2.0)) % 360.0) // SECTOR_WIDTH_DEG) % SECTOR_COUNT
 
 
+def sectors_within_camera_hfov(heading_deg: float, hfov_deg: float = CAMERA_HFOV_DEG) -> list[int]:
+    half_fov = max(0.0, float(hfov_deg)) * 0.5
+    current = sector_for_heading(heading_deg)
+    covered: list[int] = []
+    for sec_idx in range(SECTOR_COUNT):
+        center_deg = sec_idx * SECTOR_WIDTH_DEG
+        delta = ((center_deg - float(heading_deg) + 180.0) % 360.0) - 180.0
+        if abs(delta) <= half_fov or sec_idx == current:
+            covered.append(sec_idx)
+    return covered
+
+
 @dataclass
 class _SectorRecord:
     sector: int
     center_deg: int
     last_seen_at: float | None = None
     free_floor_meters: float | None = None
+    obstructed_depth_signature: tuple[object, ...] | None = None
     objects: list[str] = field(default_factory=list)
 
 
@@ -48,6 +102,9 @@ class _TrackedObjectRecord:
     bearing_deg: float | None = None
     relative_bearing_deg: float | None = None
     range_meters: float | None = None
+    sightings: int = 1
+    max_score: float | None = None
+    close_capture_seen: bool = False
 
 
 @dataclass
@@ -59,6 +116,7 @@ class _RobotSpatialRecord:
     last_human_activity_at: float | None = None
     person_present: bool = False
     person_ids: frozenset[str] = field(default_factory=frozenset)
+    last_depth_signature: tuple[object, ...] | None = None
     sectors: list[_SectorRecord] = field(
         default_factory=lambda: [
             _SectorRecord(sector=i, center_deg=i * 45) for i in range(SECTOR_COUNT)
@@ -71,6 +129,7 @@ class _RobotSpatialRecord:
         self.heading_deg = None
         self.current_sector = None
         self.last_motion_at = now
+        self.last_depth_signature = None
         self.sectors = [_SectorRecord(sector=i, center_deg=i * 45) for i in range(SECTOR_COUNT)]
         self.tracked_objects.clear()
 
@@ -113,6 +172,40 @@ class SpatialCuriosityTracker:
         record = self._record(robot_id, epoch, now)
         record.last_motion_at = now
 
+    def record_obstruction(
+        self,
+        robot_id: str | None,
+        epoch: int | None,
+        now: float,
+        *,
+        heading_deg: float | None = None,
+        max_free_floor_meters: float = 0.25,
+    ) -> int | None:
+        if not robot_id:
+            return None
+        record = self._record(robot_id, epoch, now)
+        if (
+            heading_deg is not None
+            and isinstance(heading_deg, (int, float))
+            and not isinstance(heading_deg, bool)
+            and math.isfinite(float(heading_deg))
+        ):
+            target_sector: int | None = sector_for_heading(float(heading_deg))
+        else:
+            target_sector = record.current_sector
+        if target_sector is None:
+            return None
+        clamped = round(max(0.0, float(max_free_floor_meters)), 2)
+        sec = record.sectors[target_sector]
+        sec.last_seen_at = now
+        sec.free_floor_meters = (
+            round(min(sec.free_floor_meters, clamped), 2)
+            if sec.free_floor_meters is not None
+            else clamped
+        )
+        sec.obstructed_depth_signature = record.last_depth_signature
+        return target_sector
+
     def mark_inspected(self, robot_id: str | None, track_ids: list[str]) -> list[str]:
         if not robot_id:
             return []
@@ -154,7 +247,10 @@ class SpatialCuriosityTracker:
         record = self._record(robot_id, epoch, now)
         base_heading = record.heading_deg
         current_sector = record.current_sector
-        if current_sector is not None:
+        if base_heading is not None:
+            for sec_idx in sectors_within_camera_hfov(base_heading):
+                record.sectors[sec_idx].last_seen_at = now
+        elif current_sector is not None:
             record.sectors[current_sector].last_seen_at = now
 
         objects = recognition.get("objects") if isinstance(recognition, Mapping) else None
@@ -178,8 +274,15 @@ class SpatialCuriosityTracker:
                 ("unknown_", "unknown-", "unknown ")
             ):
                 continue
+            if lowered_label != "person" and lowered_label in IMPLAUSIBLE_COMPANION_AFFORDANCE_LABELS:
+                continue
             score = item.get("score")
-            if label != "person" and isinstance(score, (int, float)) and math.isfinite(score) and float(score) < 0.50:
+            score_val = (
+                float(score)
+                if isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(float(score))
+                else None
+            )
+            if lowered_label != "person" and score_val is not None and score_val < MIN_NON_PERSON_SCORE:
                 continue
             box = item.get("box") if isinstance(item.get("box"), Mapping) else None
             cx = 0.5
@@ -204,8 +307,10 @@ class SpatialCuriosityTracker:
                 obj_sector = 0
 
             box_range = _extract_box_range_meters(box, locomotion_measurement)
+            if lowered_label != "person" and box_range is not None and box_range > MAX_TRACKED_RANGE_METERS:
+                continue
 
-            if label == "person":
+            if lowered_label == "person":
                 person_now = True
                 identity = item.get("identity")
                 if isinstance(identity, Mapping) and isinstance(identity.get("personId"), str):
@@ -221,12 +326,33 @@ class SpatialCuriosityTracker:
                 if isinstance(raw_track, str) and raw_track.strip()
                 else f"{label}@s{obj_sector}"
             )
-            if label != "person":
+            if lowered_label != "person":
                 seen_track_ids.add(track_id)
                 auto_inspected = bool(
                     close_capture and area >= 0.08 and 0.2 <= cx <= 0.8
                 )
                 existing = record.tracked_objects.get(track_id)
+                prior_match = existing
+                if prior_match is None:
+                    for candidate in record.tracked_objects.values():
+                        if (
+                            candidate.label.lower() == lowered_label
+                            and candidate.sector == obj_sector
+                            and 0.0 <= (now - candidate.last_seen_at) <= SIGHTING_PERSISTENCE_WINDOW_S
+                        ):
+                            prior_match = candidate
+                            break
+                if existing is not None:
+                    next_sightings = existing.sightings + 1
+                elif prior_match is not None:
+                    next_sightings = prior_match.sightings + 1
+                else:
+                    next_sightings = 1
+                prev_max_score = prior_match.max_score if prior_match is not None else None
+                if score_val is not None and prev_max_score is not None:
+                    next_max_score: float | None = max(prev_max_score, score_val)
+                else:
+                    next_max_score = score_val if score_val is not None else prev_max_score
                 record.tracked_objects[track_id] = _TrackedObjectRecord(
                     track_id=track_id,
                     label=label,
@@ -236,6 +362,9 @@ class SpatialCuriosityTracker:
                     bearing_deg=abs_bearing_deg if abs_bearing_deg is not None else (existing.bearing_deg if existing else None),
                     relative_bearing_deg=rel_bearing_deg,
                     range_meters=box_range if box_range is not None else (existing.range_meters if existing else None),
+                    sightings=next_sightings,
+                    max_score=next_max_score,
+                    close_capture_seen=bool((prior_match and prior_match.close_capture_seen) or close_capture),
                 )
 
         if current_sector is not None:
@@ -314,7 +443,16 @@ class SpatialCuriosityTracker:
         if record.current_sector is not None and isinstance(locomotion_measurement, Mapping):
             floor_dist = _extract_free_floor_meters(locomotion_measurement)
             if floor_dist is not None:
-                record.sectors[record.current_sector].free_floor_meters = floor_dist
+                depth_sig = _depth_measurement_signature(locomotion_measurement)
+                if depth_sig is not None:
+                    record.last_depth_signature = depth_sig
+                sec = record.sectors[record.current_sector]
+                if not (
+                    sec.obstructed_depth_signature is not None
+                    and depth_sig == sec.obstructed_depth_signature
+                ):
+                    sec.free_floor_meters = floor_dist
+                    sec.obstructed_depth_signature = None
 
         seconds_stationary = round(max(0.0, now - record.last_motion_at), 1)
         seconds_since_human = (
@@ -350,6 +488,13 @@ class SpatialCuriosityTracker:
             record.tracked_objects.values(),
             key=lambda entry: (entry.inspected, entry.range_meters if entry.range_meters is not None else 99.0, entry.track_id),
         ):
+            if item.range_meters is not None and item.range_meters > MAX_AFFORDANCE_RANGE_METERS:
+                continue
+            confident_single_frame = (
+                item.max_score is not None and item.max_score >= HIGH_CONFIDENCE_SINGLE_FRAME_SCORE
+            )
+            if item.sightings < 2 and not item.close_capture_seen and not confident_single_frame:
+                continue
             sec_floor = record.sectors[item.sector].free_floor_meters
             age_s = max(0.0, now - item.last_seen_at)
             novelty = round((0.85 if not item.inspected else 0.15) + min(0.15, age_s / 600.0), 2)
@@ -504,20 +649,47 @@ def _extract_free_floor_meters(locomotion_measurement: Mapping[str, object]) -> 
                 valid = depth_spatial.get("valid")
                 if isinstance(values, list) and isinstance(valid, list) and len(values) >= 64 and len(valid) >= 64:
                     samples: list[float] = []
-                    for row in (3, 4, 5, 6):
+                    for row in (2, 3, 4, 5):
                         for col in (2, 3, 4, 5):
                             idx = row * 8 + col
                             val = values[idx]
-                            if valid[idx] is True and isinstance(val, (int, float)) and math.isfinite(float(val)) and float(val) > 0:
+                            if (
+                                valid[idx] is True
+                                and isinstance(val, (int, float))
+                                and not isinstance(val, bool)
+                                and math.isfinite(float(val))
+                                and float(val) > 0
+                            ):
                                 samples.append(float(val))
                     if samples:
                         samples.sort()
-                        mid = len(samples) // 2
-                        median = samples[mid] if len(samples) % 2 == 1 else (samples[mid - 1] + samples[mid]) * 0.5
-                        return round(median, 2)
+                        if len(samples) >= 4:
+                            clearance = samples[int((len(samples) - 1) * 0.25)]
+                        else:
+                            mid = len(samples) // 2
+                            clearance = samples[mid] if len(samples) % 2 == 1 else (samples[mid - 1] + samples[mid]) * 0.5
+                        return round(clearance, 2)
     target = locomotion_measurement.get("target")
     if isinstance(target, Mapping) and target.get("available") is True:
         val = target.get("distanceMeters", target.get("rangeMeters"))
         if isinstance(val, (int, float)) and math.isfinite(float(val)) and float(val) >= 0:
             return round(float(val), 2)
     return None
+
+
+def _depth_measurement_signature(
+    locomotion_measurement: Mapping[str, object],
+) -> tuple[object, ...] | None:
+    position = locomotion_measurement.get("position")
+    pos = position if isinstance(position, Mapping) else {}
+    target = locomotion_measurement.get("target")
+    tgt = target if isinstance(target, Mapping) else {}
+    pos_ts = pos.get("frameTimestamp") if pos.get("frameTimestamp") is not None else pos.get("observedAt")
+    signature = (
+        pos.get("frameId"),
+        pos.get("frameCounter"),
+        pos_ts,
+        tgt.get("frameId"),
+        tgt.get("observedAt"),
+    )
+    return signature if any(item is not None for item in signature) else None

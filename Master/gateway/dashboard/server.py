@@ -1188,14 +1188,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return {"ok": True, "seq": sequence}
         if path == "/api/wake":
             options = {"threshold": _required_number(payload, "threshold")} if "threshold" in payload else {}
-            sequence = self.server.call_gateway(
-                self.server.gateway.set_wake_configuration(
-                    enabled=_required_bool(payload, "enabled"),
-                    model=_required_string(payload, "model"),
+            enabled = _required_bool(payload, "enabled")
+            model = _required_string(payload, "model")
+
+            async def apply_wake() -> int:
+                seq = await self.server.gateway.set_wake_configuration(
+                    enabled=enabled,
+                    model=model,
                     robot_id=robot_id,
                     **options,
                 )
-            )
+                if enabled:
+                    snapshot_fn = getattr(self.server.gateway, "status_snapshot", None)
+                    status_fn = getattr(self.server.gateway, "status", None)
+                    snapshot = (
+                        await snapshot_fn()
+                        if callable(snapshot_fn)
+                        else (status_fn() if callable(status_fn) else {})
+                    )
+                    robots = (snapshot.get("robots") or {}) if isinstance(snapshot, dict) else {}
+                    entry = (
+                        robots.get(robot_id)
+                        if robot_id
+                        else (next(iter(robots.values()), None) if len(robots) == 1 else None)
+                    )
+                    audio = entry.get("audio_input") if isinstance(entry, dict) else None
+                    if isinstance(audio, dict) and audio.get("on") is False:
+                        wait_terminal = getattr(self.server.gateway, "wait_terminal", None)
+                        if callable(wait_terminal):
+                            try:
+                                await wait_terminal(seq, robot_id=entry.get("robot_id") or robot_id, timeout=2.0)
+                            except Exception:
+                                pass
+                        return await self.server.gateway.set_microphone(
+                            on=True,
+                            gate="wake",
+                            robot_id=robot_id,
+                        )
+                return seq
+
+            sequence = self.server.call_gateway(apply_wake())
             return {"ok": True, "seq": sequence}
         if path == "/api/speaker-test":
             volume_percent = payload.get(

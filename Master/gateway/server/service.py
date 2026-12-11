@@ -1357,7 +1357,10 @@ class GatewayConnection:
                 {"t": "servo_feedback", "robot_id": self.robot_id, "epoch": self.epoch, "data": health},
                 coalesce_key="servo_feedback",
             )
-            for event in self.service.body_events.observe_feedback(self.robot_id, self.epoch, health):
+            output_armed = self.last_status.get("output_armed") is not False
+            for event in self.service.body_events.observe_feedback(
+                self.robot_id, self.epoch, health, output_armed=output_armed
+            ):
                 await self._publish_event(event)
             return
         if message_type == "event" and message.get("name") == "servo_stall":

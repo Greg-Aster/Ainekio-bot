@@ -14,6 +14,7 @@ from experiments.freestyle.test_program import FakeGateway, FakeTransport
 
 class MotionGateway(FakeGateway):
     instance_id = 'fixture-gateway'
+    ensure_normal_mode = GatewayService.ensure_normal_mode
     request_motion = GatewayService.request_motion
 
     def __init__(self):
@@ -31,7 +32,7 @@ class MotionGateway(FakeGateway):
         pass
 
     def _connection(self, robot):
-        return SimpleNamespace(robot_id=robot or 'robot')
+        return SimpleNamespace(robot_id=robot or 'robot', mode='normal')
 
     def status(self):
         return {'robots': {'robot': {'connected': True, 'epoch': 1, 'model': 'v2-12servo',
