@@ -7,14 +7,17 @@
 /audio/*
   Cache-Control: public, max-age=2592000, stale-while-revalidate=86400
 
-/sim/mujoco_wasm.js
+/sim/*.js
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
-/sim/ainekio-v2-firmware.wasm
-  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/sim/*.mjs
+  Cache-Control: public, max-age=86400, stale-while-revalidate=86400
 
-/sim/policies/*.bin
-  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/sim/*.wasm
+  Cache-Control: public, max-age=86400, stale-while-revalidate=86400
+
+/sim/*.bin
+  Cache-Control: public, max-age=86400, stale-while-revalidate=86400
 
 /sim/*.json
   Cache-Control: public, max-age=3600, stale-while-revalidate=86400
@@ -22,5 +25,11 @@
 /sim/*.xml
   Cache-Control: public, max-age=3600, stale-while-revalidate=86400
 
-/sim/levels/*
-  Cache-Control: public, max-age=3600, stale-while-revalidate=86400
+/og-simulator.jpg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/favicon.svg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/favicon.ico
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
