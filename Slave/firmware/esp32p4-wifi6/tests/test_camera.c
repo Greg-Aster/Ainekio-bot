@@ -30,7 +30,7 @@ static uint16_t *capture_pixels;
 static int64_t clock_us;
 static int64_t capture_time_us, encode_time_us[16], callback_time_us[16];
 static int64_t dequeue_delay_us;
-static bool legacy_timestamp;
+static bool legacy_timestamp, vga_box_pattern, vga_box_verified;
 static unsigned jpeg_width, jpeg_height, stream_fps;
 static unsigned sensor_width = 1280, sensor_height = 960, sensor_regs[65536];
 static unsigned sensor_gain = 16, sample_count;
@@ -196,7 +196,7 @@ int ioctl(int fd, unsigned long operation, ...)
         if (controls->ctrl_class == V4L2_CTRL_CLASS_CAMERA) {
             assert(operation == VIDIOC_S_EXT_CTRLS && controls->count == 1);
             assert(controls->controls->id == V4L2_CID_EXPOSURE);
-            assert(controls->controls->value == 46);
+            assert(controls->controls->value == 58);
             sensor_ae_target = controls->controls->value;
             return 0;
         }
@@ -225,7 +225,7 @@ int ioctl(int fd, unsigned long operation, ...)
         buffer->m.offset = buffer->index * buffer->length;
     } else if (operation == VIDIOC_DQBUF) {
         assert(camera_priority == 2);
-        assert(sensor_ae_target == 46);
+        assert(sensor_ae_target == 58);
         if (finished) longjmp(scheduler, 1);
         clock_us += 50000;
         capture_time_us = clock_us;
@@ -241,6 +241,21 @@ int ioctl(int fd, unsigned long operation, ...)
          * including native stills, downsampled preview and format switches. */
         for (unsigned i = 0; i < sensor_width * sensor_height; ++i)
             capture_pixels[i] = i % 65521U;
+        if (vga_box_pattern) {
+            assert(sensor_width == 1280 && sensor_height == 960);
+            /* Source (1278..1279, 958..959) maps to rotated VGA (0, 0):
+             * R=(31+0+0+3+2)>>2=9, G=(0+63+0+5+2)>>2=17, B=(0+0+31+7+2)>>2=10. */
+            capture_pixels[958U * 1280U + 1278U] = (uint16_t)((31U << 11) | (0U << 5) | 0U);
+            capture_pixels[958U * 1280U + 1279U] = (uint16_t)((0U << 11) | (63U << 5) | 0U);
+            capture_pixels[959U * 1280U + 1278U] = (uint16_t)((0U << 11) | (0U << 5) | 31U);
+            capture_pixels[959U * 1280U + 1279U] = (uint16_t)((3U << 11) | (5U << 5) | 7U);
+            /* Source (0..1, 0..1) maps to rotated VGA (639, 479):
+             * R=(10+11+10+10+2)>>2=10, G=(20+21+21+21+2)>>2=21, B=(30+30+31+30+2)>>2=30. */
+            capture_pixels[0U * 1280U + 0U] = (uint16_t)((10U << 11) | (20U << 5) | 30U);
+            capture_pixels[0U * 1280U + 1U] = (uint16_t)((11U << 11) | (21U << 5) | 30U);
+            capture_pixels[1U * 1280U + 0U] = (uint16_t)((10U << 11) | (21U << 5) | 31U);
+            capture_pixels[1U * 1280U + 1U] = (uint16_t)((10U << 11) | (21U << 5) | 30U);
+        }
         /* Initial exposure is rising; afterwards the camera converges unless
          * this test simulates continuously changing illumination. */
         if (!stable_long_exposure) {
@@ -265,6 +280,37 @@ esp_err_t jpeg_new_encoder_engine(const jpeg_encode_engine_cfg_t *config, jpeg_e
 { (void)config; *encoder = (void *)3; return ESP_OK; }
 void *jpeg_alloc_encoder_mem(size_t size, const jpeg_encode_memory_alloc_cfg_t *config, size_t *allocated)
 { (void)config; *allocated = size; return allocate(size); }
+static uint16_t expected_rotated_pixel(unsigned x, unsigned y, unsigned width, unsigned height)
+{
+    if (width == sensor_width && height == sensor_height) {
+        const unsigned sx = width - 1U - x;
+        const unsigned sy = height - 1U - y;
+        return (uint16_t)((sy * sensor_width + sx) % 65521U);
+    }
+    const unsigned inv_x = width - 1U - x;
+    const unsigned inv_y = height - 1U - y;
+    const unsigned sx0 = (inv_x * sensor_width) / width;
+    unsigned sx1 = ((inv_x + 1U) * sensor_width) / width;
+    if (sx1 <= sx0) sx1 = sx0 + 1U;
+    const unsigned sy0 = (inv_y * sensor_height) / height;
+    unsigned sy1 = ((inv_y + 1U) * sensor_height) / height;
+    if (sy1 <= sy0) sy1 = sy0 + 1U;
+    unsigned r_sum = 0, g_sum = 0, b_sum = 0;
+    for (unsigned sy = sy0; sy < sy1; ++sy) {
+        for (unsigned sx = sx0; sx < sx1; ++sx) {
+            const uint16_t px = capture_pixels[sy * sensor_width + sx];
+            r_sum += (px >> 11) & 0x1fU;
+            g_sum += (px >> 5) & 0x3fU;
+            b_sum += px & 0x1fU;
+        }
+    }
+    const unsigned count = (sx1 - sx0) * (sy1 - sy0);
+    const unsigned half = count / 2U;
+    const unsigned r_avg = (r_sum + half) / count;
+    const unsigned g_avg = (g_sum + half) / count;
+    const unsigned b_avg = (b_sum + half) / count;
+    return (uint16_t)((r_avg << 11) | (g_avg << 5) | b_avg);
+}
 esp_err_t jpeg_encoder_process(jpeg_encoder_handle_t encoder, const jpeg_encode_cfg_t *config,
                               uint8_t *input, size_t input_size, uint8_t *output,
                               size_t capacity, uint32_t *encoded)
@@ -277,9 +323,19 @@ esp_err_t jpeg_encoder_process(jpeg_encoder_handle_t encoder, const jpeg_encode_
         {config->width / 3, config->height / 3}};
     for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
         const unsigned x = probes[i][0], y = probes[i][1];
-        const unsigned sx = (config->width - 1 - x) * sensor_width / config->width;
-        const unsigned sy = (config->height - 1 - y) * sensor_height / config->height;
-        assert(pixels[y * config->width + x] == (sy * sensor_width + sx) % 65521U);
+        assert(pixels[y * config->width + x] ==
+               expected_rotated_pixel(x, y, config->width, config->height));
+    }
+    if (vga_box_pattern) {
+        assert(config->width == 640 && config->height == 480);
+        assert(pixels[0] == (uint16_t)((9U << 11) | (17U << 5) | 10U));
+        assert(pixels[479U * 640U + 639U] == (uint16_t)((10U << 11) | (21U << 5) | 30U));
+        for (unsigned y = 0; y < config->height; ++y) {
+            for (unsigned x = 0; x < config->width; ++x)
+                assert(pixels[y * config->width + x] ==
+                       expected_rotated_pixel(x, y, config->width, config->height));
+        }
+        vga_box_verified = true;
     }
     assert(config->image_quality == 75 && input_size == config->width * config->height * 2U && capacity >= 4);
     jpeg_width = config->width;
@@ -560,5 +616,18 @@ int main(void)
         assert(frames[i].time - frames[i].captured_at == 195000);
     legacy_timestamp = true;
     capture(1);
+    legacy_timestamp = false;
+
+    /* Verify 1280x960 -> 640x480 2x2 rotated RGB565 box-averaging across every
+     * pixel, including explicit rounding cases on all three channels. */
+    dequeue_delay_us = 0;
+    memset(encode_time_us, 0, sizeof(encode_time_us));
+    vga_box_pattern = true;
+    vga_box_verified = false;
+    assert(ainekio_p4_media_camera_configure(true, 5, AINEKIO_CAMERA_VGA, NULL, NULL) == ESP_OK);
+    stream_fps = 5;
+    capture(1);
+    assert(vga_box_verified && frames[0].resolution == AINEKIO_CAMERA_VGA);
+    vga_box_pattern = false;
     return 0;
 }

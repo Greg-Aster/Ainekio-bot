@@ -2231,7 +2231,7 @@ class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["t"] for m in sent], ["mode"])
         conn.cancel_pending()
 
-    async def test_neural_walk_reverse_unsnags_after_1800ms_lag_and_respects_2500ms_cooldown(self):
+    async def test_neural_walk_preserves_requested_twist_under_sustained_lag_without_reverse_override(self):
         from protocol.control_v1 import (
             BODY_CAPABILITIES_FEATURE,
             BODY_COMMANDS_FEATURE,
@@ -2337,33 +2337,15 @@ class SensorTelemetryTests(unittest.IsolatedAsyncioTestCase):
         walk_seq = await service.queue_intent("walk", {"dir": "fwd", "speed": 50, "steps": 0}, robot_id="p4")
         await asyncio.sleep(0)
 
-        # Feed jammed samples from t=10.0 to t=11.6 (< 1.8 s): still forward [0.2, 0.0, 0.0]
+        # Sustained joint lag across 0.0..5.7 s never hijacks twist into a blind [-0.45, 0.0, 0.0] reverse loop
         scan_id = 1
-        for dt in (0.0, 0.6, 1.2, 1.6):
+        for dt in (0.0, 0.6, 1.2, 1.6, 1.8, 2.5, 3.5, 3.7, 4.7, 5.7):
             t_now[0] = 10.0 + dt
             await conn._handle_control(make_imu_packet(scan_id, jammed=True, sample=conn.neural_walk.sample))
             scan_id += 1
             await asyncio.sleep(0.005)
+        self.assertEqual(len(inferred_commands), 10)
         self.assertTrue(all(cmd == [0.2, 0.0, 0.0] for _, cmd in inferred_commands))
-
-        # At t=11.8 (1.8 s sustained lag): switches to reverse unsnag [-0.45, 0.0, 0.0] for 1.8 s (until t=13.6)
-        inferred_commands.clear()
-        for dt in (1.8, 2.5, 3.5):
-            t_now[0] = 10.0 + dt
-            await conn._handle_control(make_imu_packet(scan_id, jammed=True, sample=conn.neural_walk.sample))
-            scan_id += 1
-            await asyncio.sleep(0.005)
-        self.assertEqual([cmd for _, cmd in inferred_commands], [[-0.45, 0.0, 0.0]] * 3)
-
-        # At t=13.7 (past 1.8 s backup, inside 2.5 s cooldown until t=16.1): resumes forward twist [0.2, 0.0, 0.0]
-        # and does NOT re-trigger even after 2.0 s inside cooldown (t=15.7)
-        inferred_commands.clear()
-        for dt in (3.7, 4.7, 5.7):
-            t_now[0] = 10.0 + dt
-            await conn._handle_control(make_imu_packet(scan_id, jammed=True, sample=conn.neural_walk.sample))
-            scan_id += 1
-            await asyncio.sleep(0.005)
-        self.assertEqual([cmd for _, cmd in inferred_commands], [[0.2, 0.0, 0.0]] * 3)
 
         conn.cancel_pending()
 

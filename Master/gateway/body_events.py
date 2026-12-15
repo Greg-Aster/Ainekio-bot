@@ -15,6 +15,7 @@ DEFAULTS = {
 }
 
 RELEASE_SETTLE_US = 1_200_000
+HOLD_SETTLE_US = 600_000
 
 
 def validate_settings(value):
@@ -174,6 +175,11 @@ class BodyEvents:
                 state["release_settle_until_us"] = max(at, sampled_us if has_valid_sampled_us else at) + RELEASE_SETTLE_US
         elif phase is not None:
             state.pop("release_settle_until_us", None)
+        if phase == "hold":
+            if prev_phase in {"entry", "motion", "replanning"}:
+                state["hold_settle_until_us"] = max(at, sampled_us if has_valid_sampled_us else at) + HOLD_SETTLE_US
+        else:
+            state.pop("hold_settle_until_us", None)
         state["last_phase"] = phase
         w, x, y, z = imu["orientation_wxyz"]
         actual_up = [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]
@@ -195,6 +201,8 @@ class BodyEvents:
                 and 0 <= at - sampled_us <= RELEASE_SETTLE_US
             )
         )
+        hold_settle_until_us = state.get("hold_settle_until_us")
+        hold_settling = hold_settle_until_us is not None and at <= hold_settle_until_us
         reacting = imu.get("face_token", "").startswith("be_")
         accel = abs(math.hypot(*imu["acceleration_m_s2"])/9.80665 - 1)
         rotation = math.degrees(math.hypot(*imu["angular_rate_rad_s"]))
@@ -217,7 +225,7 @@ class BodyEvents:
         if (config["rapid_enabled"] and not state["rapid"] and
                 (accel > config["rapid_accel_g"] or rotation > config["rapid_rotation_dps"])):
             state["rapid"] = True
-            if not commanded_movement and not release_settling:
+            if not commanded_movement and not release_settling and not hold_settling:
                 candidates.append("rapid_movement")
         # A confirmed tip is recovery evidence, not a cosmetic reaction.
         # Its own clear/trigger transition prevents repeats while still tipped;

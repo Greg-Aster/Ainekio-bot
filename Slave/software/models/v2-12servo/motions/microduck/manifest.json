@@ -1,8 +1,8 @@
 {
   "schema": "ainekio-neural-gait-v7-proprio",
   "action": "normalized-foot-offsets-v1",
-  "source_onnx_sha256": "488013f248d9b940a7c8fc5eca4d1a4271be296859a044063bef55ed0cdefdf9",
-  "policy_bin_sha256": "5c0f05cf2159d72124609cd913595ae7f8f46231c2268200670c68aa488c207c",
+  "source_onnx_sha256": "dc14b059fc78e4cf542526ad6ecd644b5405056897345efaee4f0fc5657310f8",
+  "policy_bin_sha256": "d49b0bb0efb3fff78e60eda96d7cb470df4bbee49e9b2305448e0e840812fdd3",
   "hidden_dims": [
     128,
     64,

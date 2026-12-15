@@ -52,7 +52,46 @@ def tracking_twist(env):
     headroom=(1-baseline).clamp_min(1e-6)
     component_moving=baseline<.98
     negative=torch.where(component_moving,delta/(1-baseline).clamp_min(.5),.85*delta)
-    lin_cmd_sq=command[:,:2].square().sum(-1).clamp_min(1e-6)
+    raw_lin_cmd_sq=command[:,:2].square().sum(-1)
+    lin_cmd_sq=raw_lin_cmd_sq.clamp_min(1e-6)
+    pure_turn=(raw_lin_cmd_sq<1e-4)&(command[:,2].abs()>0.10)
+    drift_xy=actual[:,:2]
+    anchor_disp_m=torch.zeros_like(raw_lin_cmd_sq)
+    anchor_disp_sq=torch.zeros_like(raw_lin_cmd_sq)
+    anchor_gate=torch.ones_like(raw_lin_cmd_sq)
+    restore_bonus=torch.zeros_like(raw_lin_cmd_sq)
+    if hasattr(env,"action_manager"):
+        feet=env.action_manager.get_term("feet")
+        if hasattr(feet,"mean_lin_vel_xy"):
+            feet.mean_lin_vel_xy.mul_(pure_turn.unsqueeze(-1).to(feet.mean_lin_vel_xy.dtype))
+            feet.mean_lin_vel_xy.lerp_(actual[:,:2].to(feet.mean_lin_vel_xy.dtype),0.12)
+            drift_xy=feet.mean_lin_vel_xy.to(actual.dtype)
+        if hasattr(feet,"turn_anchor_xy_w") and hasattr(feet,"in_pure_turn") and hasattr(robot,"root_link_pos_w"):
+            pos_xy_w=robot.root_link_pos_w[:,:2].to(feet.turn_anchor_xy_w.dtype)
+            snap=(~pure_turn)|(~feet.in_pure_turn)
+            feet.turn_anchor_xy_w.copy_(torch.where(snap.unsqueeze(-1),pos_xy_w,feet.turn_anchor_xy_w))
+            feet.in_pure_turn.copy_(pure_turn)
+            anchor_vec_w=robot.root_link_pos_w[:,:2]-feet.turn_anchor_xy_w.to(actual.dtype)
+            anchor_disp_m=torch.norm(anchor_vec_w,dim=-1)
+            anchor_disp_sq=(anchor_vec_w/0.035).square().sum(-1)
+            anchor_gate=torch.where(
+                pure_turn,
+                0.85*torch.exp(-0.5*anchor_disp_sq)+0.15/(1.0+(anchor_disp_m/0.055).square()),
+                torch.ones_like(anchor_disp_sq),
+            )
+            if hasattr(robot,"root_link_lin_vel_w"):
+                to_anchor=-anchor_vec_w/anchor_disp_m.clamp_min(1e-4).unsqueeze(-1)
+                restore_vel=(robot.root_link_lin_vel_w[:,:2]*to_anchor).sum(-1)
+                restore_active=(pure_turn&(anchor_disp_m>0.015)).to(actual.dtype)
+                restore_bonus=0.45*restore_active*(restore_vel/0.06).clamp(-1.5,1.0)
+    turn_drift_sq=(drift_xy[:,0]/0.018).square()+(drift_xy[:,1]/0.020).square()
+    turn_drift_norm=torch.sqrt(turn_drift_sq+1e-6)
+    vel_place_gate=torch.where(
+        pure_turn,
+        0.75*torch.exp(-0.5*turn_drift_sq)+0.25/(1.0+0.25*turn_drift_sq),
+        torch.ones_like(turn_drift_sq),
+    )
+    turn_place_gate=vel_place_gate*anchor_gate
     lin_dot=(actual[:,:2]*command[:,:2]).sum(-1)
     lin_ratio=lin_dot/lin_cmd_sq
     proj_vel=lin_ratio.unsqueeze(-1)*command[:,:2]
@@ -67,12 +106,27 @@ def tracking_twist(env):
     comp=torch.where((wrong_way|(~component_moving))&(delta<0),negative,positive)
     rev_turn_bonus=(
         0.55*torch.where(wrong_way[:,0],0.,lin_prog)*(command[:,0]<-0.02).to(lin_prog.dtype)
-        +0.45*torch.where(wrong_way[:,1],0.,ang_prog)*(command[:,2].abs()>0.15).to(ang_prog.dtype)
+        +0.45*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)*(command[:,2].abs()>0.15).to(ang_prog.dtype)
     )
+    in_place_bonus=1.60*pure_turn.to(ang_prog.dtype)*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)
     ang_gate=.35+.65*quality[:,1].clamp(0.,1.)
-    lin_coupled=torch.where(comp[:,0]>0,comp[:,0]*ang_gate,comp[:,0])
+    widths=state(env).widths
+    ema_lin_err=(drift_xy/widths[:2]).square().sum(-1)
+    comp0_pure_turn=0.85*(1./(1.+ema_lin_err)-1.)
+    lin_comp=torch.where(pure_turn,comp0_pure_turn,comp[:,0])
+    lin_coupled=torch.where(lin_comp>0,lin_comp*ang_gate,lin_comp)
+    ang_comp=torch.where(comp[:,1]>0,comp[:,1]*turn_place_gate,comp[:,1])
     ang_authority=torch.where((command[:,2].abs()>0.15)&(comp[:,1]>0),1.25,1.0)
-    improvement=lin_coupled+ang_authority*comp[:,1]+rev_turn_bonus
+    vel_drift_pen=0.35*(turn_drift_sq.clamp(0.,1.5)+0.55*(turn_drift_norm-1.225).clamp(0.,5.0))
+    anchor_disp_pen=0.80*(anchor_disp_sq.clamp(0.,2.2)+0.55*((anchor_disp_m-0.052)/0.035).clamp(0.,5.0))
+    improvement=(
+        lin_coupled
+        +ang_authority*ang_comp
+        +rev_turn_bonus
+        +in_place_bonus
+        +restore_bonus
+        -pure_turn.to(comp.dtype)*(vel_drift_pen+anchor_disp_pen)
+    )
     grav=robot.projected_gravity_b
     pitch_roll_gate=torch.exp(-3.5*grav[:,0].square()-4.5*grav[:,1].square())
     upright=(-grav[:,2]).clamp(0,1)*pitch_roll_gate
@@ -92,6 +146,8 @@ def tracking_twist(env):
     curriculum.score_count+=moving
     env.extras["log"]["Tracking/linear_error_m_s"]=torch.norm(robot.root_link_lin_vel_b[:,:2]-command[:,:2],dim=-1).mean()
     env.extras["log"]["Tracking/yaw_error_rad_s"]=(robot.root_link_ang_vel_b[:,2]-command[:,2]).abs().mean()
+    env.extras["log"]["Tracking/pure_turn_drift_m_s"]=(torch.norm(drift_xy,dim=-1)*pure_turn.to(actual.dtype)).sum()/pure_turn.sum().clamp_min(1)
+    env.extras["log"]["Tracking/pure_turn_anchor_m"]=(anchor_disp_m*pure_turn.to(actual.dtype)).sum()/pure_turn.sum().clamp_min(1)
     return result
 
 
@@ -217,7 +273,7 @@ def alternating_stride(env):
                           +(rot_q[:,1]*rot_q[:,2]+0.35*rot_vq[:,1]*rot_vq[:,2])).clamp(-0.2,1.6)
         stride_q=(lin_frac*(rear_anti_lin+front_anti_lin+diag_sync_lin)
                  +turn_frac*(rear_anti_rot+front_anti_rot+diag_sync_rot))
-        anchor_xy_gate=torch.where((command[:,0]<-0.02)|(command[:,2].abs()>0.15),0.25,1.0)
+        anchor_xy_gate=torch.where((command[:,0]<-0.02)|((lin_cmd_sq>1e-4)&(command[:,2].abs()>0.15)),0.25,1.0)
         thigh_over=(q[:,1::3]-0.90).clamp_min(0.).square().sum(-1)
         rew=rew+0.40*stride_q*dir_gate-0.15*anchor_xy_gate*feet.mean_dq.square().sum(-1)-1.80*thigh_over
         foot_pos_mm,_=feet.body.forward(q.to(feet.body.O.dtype).reshape(-1,4,3))
@@ -272,6 +328,8 @@ def alternating_stride(env):
             rew=rew+dir_gate*sym_lift+rev_rear_lift-0.18*(straight_cmd+pure_turn_cmd)*dir_gate*roll_lean-0.25*stance_sym_gate*stance_sym_err.clamp(0.,2.0)
             rew=rew+sym_gate*(-0.30*q_sym_err-0.30*z_sym_err.clamp(0.,2.5))
             rew=rew+turn_z_gate*(-0.25*z_sym_err.clamp(0.,2.5))
+            turn_centroid_xy_err=(mean_offset_m[...,:2].mean(dim=1)/0.010).square().sum(-1).clamp(0.,2.5)
+            rew=rew-0.35*flat_terrain*pure_turn_cmd*dir_gate*turn_centroid_xy_err
     return rew*moving*upright
 
 
@@ -456,7 +514,7 @@ def update_swing_snag_50hz(env, feet):
     # avoiding rear-stance liftoff singularity at x < -15 mm where rear_right max dz is only 19 mm).
     q_cur=feet.sensors.joint.to(feet.body.O.dtype).reshape(-1,4,3)
     foot_rel_mm=(feet.body.forward(q_cur)[0]-feet.body.origin).to(foot_h.dtype)
-    protract_zone=(foot_rel_mm[...,0]*cmd[:,0:1].sign().where(cmd[:,0:1].abs()>0.03,torch.ones_like(cmd[:,0:1])))>-6.0
+    protract_zone=(foot_rel_mm[...,0]*des_vx_b.sign().where(des_vx_b.abs()>0.02,torch.ones_like(des_vx_b)))>-6.0
 
     v_protract=(foot_vel_w[...,:2]*des_dir_w).sum(dim=-1)
     horiz_speed=torch.sqrt(foot_vel_w[...,:2].square().sum(dim=-1)+1e-8)

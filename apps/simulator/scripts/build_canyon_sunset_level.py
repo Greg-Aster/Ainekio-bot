@@ -40,6 +40,7 @@ import numpy as np
 
 from build_robotics_lab_level import _add_apriltag_stand
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 
 CENTER_X = 0.0
@@ -50,9 +51,11 @@ ABYSS_FLOOR_Y = -9.5
 
 # Each node is (x, z, half_width_m, target_height_m)
 BADLANDS_SPLINES: list[list[tuple[float, float, float, float]]] = [
-    # Central organic hub & South-North Staging Saddle around (0, 0)
+    # Central organic hub & South Natural Sandstone Arch / Mine Amphitheater around (0, 0) -> (0, -15.4)
     [
-        (-1.2, -3.4, 3.6, -0.08),
+        (0.0, -15.4, 7.6, 0.0),
+        (0.0, -9.2, 7.8, 0.0),
+        (0.0, -3.4, 4.8, 0.0),
         (0.0, 0.0, 4.4, 0.0),
         (0.3, 3.8, 3.5, 0.04),
     ],
@@ -187,9 +190,15 @@ def canyon_terrain_height(x: float, z: float) -> float:
 
     surface_h = weighted_h / max(1e-6, weight_sum)
 
-    # Keep spawn circle (0, 0) and boulder rest pad (-1.85, 2.35) crisp & level
+    # Keep spawn circle (0, 0), south sandstone waypoint amphitheater (0, -9.15), and boulder rest pad (-1.85, 2.35) crisp & level
     d_spawn = math.hypot(x, z)
     spawn_keep = min(1.0, max(0.0, (d_spawn - 1.15) / 1.15))
+    d_wp_amp = math.hypot(x - 0.0, z - (-9.15))
+    wp_amp_flat = math.exp(-((max(0.0, d_wp_amp - 5.65) / 0.85) ** 2)) if z < -3.3 else 0.0
+    surface_h *= 1.0 - wp_amp_flat
+    wp_dx = max(0.0, abs(x) - 7.0)
+    wp_dz = max(0.0, -15.4 - z, z - (-3.2))
+    wp_keep = min(1.0, math.hypot(wp_dx, wp_dz) / 1.1)
     d_boulder_pad = math.hypot(x - (-1.85), z - 2.35)
     boulder_keep = min(1.0, max(0.0, (d_boulder_pad - 0.52) / 0.35))
 
@@ -197,7 +206,7 @@ def canyon_terrain_height(x: float, z: float) -> float:
     rock_ripple = (
         0.075 * math.sin(x * 0.72 + 0.4) * math.cos(z * 0.64 - 0.3)
         + 0.038 * math.cos(x * 1.55 - z * 1.32)
-    ) * spawn_keep * boulder_keep
+    ) * spawn_keep * boulder_keep * wp_keep
 
     surface_h += rock_ripple
 
@@ -920,6 +929,9 @@ def build_canyon_sunset_level() -> tuple[dict[str, Any], bytes]:
         }
     ]
 
+    # South Canyon Natural Red-Rock Arches & Old West Mine-Shaft Adits (directly on sandstone behind spawn!)
+    portals = build_level_waypoint_system(b, "canyon_sunset")
+
     payload: dict[str, Any] = {
         "schemaVersion": 2,
         "id": "canyon_sunset",
@@ -940,6 +952,7 @@ def build_canyon_sunset_level() -> tuple[dict[str, Any], bytes]:
         "colliders": b.colliders,
         "hfield": hfield_spec,
         "lights": b.lights,
+        "portals": portals,
         "water": {
             "y": -9.15,
             "size": 1600,

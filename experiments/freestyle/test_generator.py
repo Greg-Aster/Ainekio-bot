@@ -439,3 +439,31 @@ class AsyncGeneratorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(started_urls, [('127.0.0.1', 8794)])
             self.assertEqual(len(attempts), 2)
             self.assertEqual(result['program'], [{'name': 'stand', 'arguments': {}}])
+
+    async def test_blank_adapter_file_runs_merged_model_mode_without_lora_queries(self):
+        import experiments.freestyle.generator as gen_mod
+        self.assertIsNone(gen_mod._optional_path(''))
+        self.assertIsNone(gen_mod._optional_path('   '))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'system.txt').write_text('test system')
+            (root / 'tools.json').write_text('[]')
+            model = root / 'merged.Q4_K_M.gguf'
+            model.write_bytes(b'merged freestyle gguf')
+            generator = Generator('http://host/v1', 'environment-0.8b-base', root, model_file=str(model), adapter_file='')
+            self.assertIsNone(generator.adapter_file)
+            self.assertNotIn('configured_adapter_sha256', generator.identity)
+            self.assertIn('configured_model_sha256', generator.identity)
+            calls = []
+
+            async def fake_async_json(endpoint, request=None, method='POST', extra_headers=None):
+                calls.append((method, endpoint, request))
+                return {'choices': [{'finish_reason': 'stop', 'message': {'content': '[]'}}]}
+
+            with patch.object(gen_mod, '_async_json', side_effect=fake_async_json):
+                result = await generator.async_generate('stand')
+            self.assertEqual(result['program'], [])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], 'POST')
+            self.assertEqual(calls[0][1], 'http://host/v1/chat/completions')
+            self.assertEqual(calls[0][2]['lora'], [])

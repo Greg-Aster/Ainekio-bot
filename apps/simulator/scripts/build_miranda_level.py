@@ -35,6 +35,7 @@ import math
 from typing import Any
 
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 
 def build_miranda_level() -> dict[str, Any]:
@@ -724,11 +725,13 @@ def build_miranda_level() -> dict[str, Any]:
 
     # =========================================================================
     # 5. AFT SECTION (-Z): CRACKED SINGULARITY REACTOR & CARGO CATWALK RAMP
+    #    (Reactor shifted starboard to x = +2.65 so central Aft Spine leads straight
+    #    into the Aft Bulkhead Airlock Portal Bay!)
     # =========================================================================
-    # Towering Cracked Singularity Reactor Core at (0, 0, -3.55 m)
+    rx_core, rz_core = 2.65, -2.85
     b.add_cylinder(
         "reactor_base_plinth",
-        [0.0, 0.18, -3.55],
+        [rx_core, 0.18, rz_core],
         0.92,
         1.05,
         0.36,
@@ -738,7 +741,7 @@ def build_miranda_level() -> dict[str, Any]:
     )
     b.add_cylinder(
         "reactor_core_column",
-        [0.0, 1.35, -3.55],
+        [rx_core, 1.35, rz_core],
         0.46,
         0.54,
         2.10,
@@ -754,7 +757,7 @@ def build_miranda_level() -> dict[str, Any]:
         b.add_poly(
             f"reactor_coil_{ring_i}",
             "torus",
-            [0.0, ry, -3.55],
+            [rx_core, ry, rz_core],
             [0.74, 0.065, 8, 24],
             rot=[math.pi / 2.0 + (ring_i - 1) * 0.14, 0.0, 0.08 * ring_i],
             color="#64748b",
@@ -775,8 +778,8 @@ def build_miranda_level() -> dict[str, Any]:
         roughness=0.62,
         solid=True,
     )
-    # Cargo crates on East Aft bay
-    for idx, (cx, cz, ch) in enumerate([(2.45, -2.45, 0.42), (3.15, -3.15, 0.56), (2.25, -3.45, 0.36)]):
+    # Cargo crates tucked along East Aft bulkhead
+    for idx, (cx, cz, ch) in enumerate([(4.45, -1.85, 0.42), (4.75, -2.75, 0.56), (4.35, -3.65, 0.36)]):
         b.add_box(
             f"aft_cargo_crate_{idx + 1}",
             [cx, ch / 2.0, cz],
@@ -789,6 +792,9 @@ def build_miranda_level() -> dict[str, Any]:
             roughness=0.72,
             solid=True,
         )
+
+    # Aft Escape-Pod Carousel Bay (12-sided circular bulkhead ring behind spawn!)
+    portals = build_level_waypoint_system(b, "miranda")
 
     # =========================================================================
     # 6. DEEP SPACE COSMIC HORROR EXTERIOR:
@@ -927,7 +933,7 @@ def build_miranda_level() -> dict[str, Any]:
     b.add_light("light_anomaly", [0.8, 0.9, 3.65], "#a855f7", 2.2, 7.5)
     b.add_light("light_crew_cryo", [4.4, 1.35, 1.8], "#2dd4bf", 2.9, 9.5)
     b.add_light("light_mess_hall", [-3.8, 1.85, 2.8], "#f59e0b", 2.8, 9.5)
-    b.add_light("light_reactor", [0.0, 1.6, -3.1], "#f43f5e", 3.0, 10.0)
+    b.add_light("light_reactor", [2.65, 1.6, -2.85], "#f43f5e", 3.0, 10.0)
     b.add_light("light_spawn_airlock", [0.0, 1.85, -0.4], "#93c5fd", 1.8, 7.5)
 
     return {
@@ -946,4 +952,5 @@ def build_miranda_level() -> dict[str, Any]:
         "glbInstances": [],
         "colliders": b.colliders,
         "lights": b.lights,
+        "portals": portals,
     }

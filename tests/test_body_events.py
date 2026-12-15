@@ -3,7 +3,7 @@ from collections import deque
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from gateway.body_events import BodyEvents, DEFAULTS, RELEASE_SETTLE_US, validate_settings
+from gateway.body_events import BodyEvents, DEFAULTS, HOLD_SETTLE_US, RELEASE_SETTLE_US, validate_settings
 from gateway.server.service import GatewayConnection
 from gateway.environment_adapter import EnvironmentAdapter, EnvironmentAdapterConfig
 from protocol.control_v1 import validate_control_message
@@ -116,11 +116,11 @@ class BodyEventTests(unittest.TestCase):
                    angular_rate_rad_s=[0.117057055, 0.0125752315, -0.247724935])
         self.assertEqual(body.observe("p4", 2, imu), [])
         # Do not defer that crossing until completion. A later distinct
-        # disturbance while holding still must continue to be reported.
+        # disturbance while holding still after braking settle must continue to be reported.
         motion = {**motion, "phase":"hold"}
         self.assertEqual(body.observe("p4", 2, {**imu, "timestamp_us":1558571304, "motion":motion}), [])
-        body.observe("p4", 2, sample(1558571305, motion=motion))
-        events = body.observe("p4", 2, sample(1558571306, rate=4, motion=motion))
+        body.observe("p4", 2, sample(1558571304 + HOLD_SETTLE_US, motion=motion))
+        events = body.observe("p4", 2, sample(1558571304 + HOLD_SETTLE_US + 1, rate=4, motion=motion))
         self.assertEqual([e["data"]["kind"] for e in events], ["rapid_movement"])
 
     def test_intentional_tilt_and_held_posture_use_the_authored_reference(self):
@@ -140,8 +140,61 @@ class BodyEventTests(unittest.TestCase):
         self.assertEqual(body.observe("p4", 1, sample(1, rate=4, motion=executing())), [])
         hold = executing("stand", "pose", "hold")
         self.assertEqual(body.observe("p4", 1, sample(2, rate=4, motion=hold)), [])
-        body.observe("p4", 1, sample(3, motion=hold))
-        self.assertEqual(body.observe("p4", 1, sample(4, rate=4, motion=hold))[0]["data"]["kind"], "rapid_movement")
+        self.assertEqual(body.observe("p4", 1, sample(2 + HOLD_SETTLE_US + 1, rate=4, motion=hold)), [])
+        body.observe("p4", 1, sample(2 + HOLD_SETTLE_US + 2, motion=hold))
+        self.assertEqual(body.observe("p4", 1, sample(2 + HOLD_SETTLE_US + 3, rate=4, motion=hold))[0]["data"]["kind"], "rapid_movement")
+
+    def test_motion_to_hold_braking_settle_suppresses_rapid_only_within_window(self):
+        for prev_phase in ("entry", "motion", "replanning"):
+            with self.subTest(prev_phase=prev_phase):
+                body = BodyEvents()
+                body.configure("p4", {**DEFAULTS, "motion_cooldown_s": 0})
+                active = executing("walk", "locomotion", prev_phase, started=10_000_000)
+                active["sampled_us"] = 10_200_000
+                self.assertEqual(
+                    body.observe("p4", 1, sample(10_200_000, rate=3.5, motion=active)),
+                    [],
+                )
+                # Transition to powered standing hold after high-rate Microduck turn/walk.
+                hold_at = 10_250_000
+                hold = executing("stand", "pose", "hold", started=hold_at)
+                self.assertEqual(body.observe("p4", 1, sample(hold_at, motion=hold)), [])
+                # Braking ringdown at 300 ms, 500 ms, and exact 600 ms boundary MUST be suppressed.
+                self.assertEqual(
+                    body.observe("p4", 1, sample(hold_at + 300_000, rate=3.5, motion=hold)),
+                    [],
+                )
+                body.observe("p4", 1, sample(hold_at + 400_000, motion=hold))
+                self.assertEqual(
+                    body.observe("p4", 1, sample(hold_at + 500_000, acceleration=9.80665 * 2.1, motion=hold)),
+                    [],
+                )
+                body.observe("p4", 1, sample(hold_at + 550_000, motion=hold))
+                self.assertEqual(
+                    body.observe("p4", 1, sample(hold_at + HOLD_SETTLE_US, rate=3.5, motion=hold)),
+                    [],
+                )
+                self.assertNotIn("p4", body.last_motion_report)
+
+                # External pickup/nudge > 0.6 s into hold MUST fire rapid_movement immediately.
+                body.observe("p4", 1, sample(hold_at + HOLD_SETTLE_US + 1, motion=hold))
+                pickup_events = body.observe(
+                    "p4",
+                    1,
+                    sample(hold_at + HOLD_SETTLE_US + 2, rate=3.5, motion=hold),
+                )
+                self.assertEqual([e["data"]["kind"] for e in pickup_events], ["rapid_movement"])
+
+        # Tipping during the 0.6 s motion -> hold braking settle window MUST still report immediately.
+        body = BodyEvents()
+        body.configure("p4", {**DEFAULTS, "motion_cooldown_s": 0})
+        active = executing("walk", "locomotion", "motion", started=20_000_000)
+        body.observe("p4", 1, sample(20_000_000, rate=3.5, motion=active))
+        hold_at = 20_050_000
+        hold = executing("stand", "pose", "hold", started=hold_at)
+        self.assertEqual(body.observe("p4", 1, sample(hold_at + 100_000, tilt=80, rate=3.5, motion=hold)), [])
+        tip_events = body.observe("p4", 1, sample(hold_at + 400_000, tilt=80, rate=3.5, motion=hold))
+        self.assertEqual([e["data"]["kind"] for e in tip_events], ["tipped"])
 
     def test_servo_release_off_gravity_settle_suppresses_rapid_only_within_window(self):
         body = BodyEvents()

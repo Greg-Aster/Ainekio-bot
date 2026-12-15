@@ -415,6 +415,8 @@ async def _run_production(args: argparse.Namespace) -> None:
             create_protocol=BoundedHandshakeProtocol,
             logger=_websocket_logger(),
         )
+        if dashboard is not None and hasattr(dashboard, "simulation"):
+            dashboard.simulation.start_standby_supervisor()
         _print_gateway_addresses(
             bind_host=args.host,
             port=args.port,

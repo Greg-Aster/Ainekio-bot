@@ -12,6 +12,7 @@ import {
 	type DynamicPropPose,
 	type LevelAchievementView,
 	type LevelInteractiveState,
+	type LevelPortalSpec,
 	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
 	type RobotTelemetryState,
@@ -703,9 +704,45 @@ function findProp(
 export type InteractionStepCallbacks = {
 	readonly onShortCircuitHazard: (reason: string) => void;
 	readonly onPlaySfx: (
-		sfx: "portal-reveal" | "portal-impact" | "portal-awaken" | "select",
+		sfx:
+			| "portal-activate"
+			| "portal-reveal"
+			| "portal-impact"
+			| "portal-awaken"
+			| "select",
 	) => void;
+	readonly onEnterPortal?: (portal: LevelPortalSpec) => void;
 };
+
+export function findTriggeredLevelPortal(
+	tx: number,
+	ty: number,
+	tz: number,
+	portals: readonly LevelPortalSpec[] | undefined,
+): LevelPortalSpec | undefined {
+	if (!portals || portals.length === 0) {
+		return undefined;
+	}
+	for (const portal of portals) {
+		const dx = tx - portal.posThree[0];
+		const dy = ty - portal.posThree[1];
+		const dz = tz - portal.posThree[2];
+		const cy = Math.cos(portal.yawRad);
+		const sy = Math.sin(portal.yawRad);
+		const localX = dx * cy - dz * sy;
+		const localZ = dx * sy + dz * cy;
+		if (
+			Math.abs(localX) <= portal.triggerHalfSizeThree[0] &&
+			Math.abs(dy) <= portal.triggerHalfSizeThree[1] &&
+			Math.abs(localZ) <= portal.triggerHalfSizeThree[2]
+		) {
+			return portal;
+		}
+	}
+	return undefined;
+}
+
+const PORTAL_TRANSIT_COOLDOWN_MS = 2400;
 
 export class LevelInteractionTracker {
 	readonly #storage: InteractionStorageLike | null;
@@ -714,6 +751,9 @@ export class LevelInteractionTracker {
 
 	#levelId: SimulatorLevelId = "v2_lab";
 	#robotModel: RobotModelId = "v2";
+	#portals: readonly LevelPortalSpec[] = [];
+	#insidePortalId: string | null = null;
+	#portalCooldownUntilMs = 0;
 
 	// Per-run resettable state
 	readonly #thresholdsCrossed = new Set<number>();
@@ -797,13 +837,28 @@ export class LevelInteractionTracker {
 		}
 	}
 
-	setContext(levelId: SimulatorLevelId, robotModel: RobotModelId): void {
+	setContext(
+		levelId: SimulatorLevelId,
+		robotModel: RobotModelId,
+		portals?: readonly LevelPortalSpec[],
+	): void {
 		const levelChanged = levelId !== this.#levelId;
 		this.#levelId = levelId;
 		this.#robotModel = robotModel;
+		if (portals !== undefined) {
+			this.#portals = portals;
+		} else if (levelChanged) {
+			this.#portals = [];
+		}
 		if (levelChanged) {
+			this.#insidePortalId = null;
 			this.resetRunState();
 		}
+	}
+
+	setPortals(portals: readonly LevelPortalSpec[] | undefined): void {
+		this.#portals = portals ?? [];
+		this.#insidePortalId = null;
 	}
 
 	resetRunState(): void {
@@ -828,6 +883,7 @@ export class LevelInteractionTracker {
 		this.#waterSpillActive = false;
 		this.#waterSpillPosThree = undefined;
 		this.#shortCircuitActive = false;
+		this.#insidePortalId = null;
 	}
 
 	clearSavedAchievements(): void {
@@ -916,6 +972,30 @@ export class LevelInteractionTracker {
 		const baseRootH = getRobotModelDescriptor(this.#robotModel).spawnZ;
 		const elevAboveFloor = ty - baseRootH;
 		const props = telemetry.dynamicProps;
+
+		// In-world level doorway / waypoint transit portals (accessible directly to autonomous robots)
+		if (this.#portals.length > 0 && !this.#shortCircuitActive) {
+			const hitPortal = findTriggeredLevelPortal(tx, ty, tz, this.#portals);
+			if (!hitPortal) {
+				this.#insidePortalId = null;
+			} else if (
+				hitPortal.id !== this.#insidePortalId &&
+				nowMs >= this.#portalCooldownUntilMs
+			) {
+				this.#insidePortalId = hitPortal.id;
+				this.#portalCooldownUntilMs = nowMs + PORTAL_TRANSIT_COOLDOWN_MS;
+				callbacks.onPlaySfx("portal-activate");
+				this.#pushBanner(
+					"info",
+					"🌀",
+					`Waypoint Transit · ${hitPortal.label}`,
+					`Transporting robot to ${hitPortal.label} (${hitPortal.subtitle})...`,
+					nowMs,
+				);
+				callbacks.onEnterPortal?.(hitPortal);
+				return true;
+			}
+		}
 
 		if (this.#levelId === "v2_lab") {
 			dirty =

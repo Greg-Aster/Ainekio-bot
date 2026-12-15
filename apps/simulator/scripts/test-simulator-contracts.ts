@@ -8,8 +8,19 @@ import {
 	normalizeRoomName,
 } from "../src/multiplayer/index";
 import {
+	BODY_CONTROL_MENUS,
+	DEFAULT_LOCAL_BODY_CONTROL_API_URL,
+	DEFAULT_REMOTE_BODY_CONTROL_API_URL,
+	isBodyControlOperatorEntrypoint,
+	isVirtualBodyEntry,
+	normalizeBodyControlApiUrl,
+	resolveDefaultBodyControlApiUrl,
+	selectPreferredBodyRobotId,
+} from "../src/sim/bodyControlClient";
+import {
 	FOLLOW_CAMERA_SPECS,
 	FOLLOW_PITCH_MIN_RAD,
+	type LevelPortalSpec,
 	ORBIT_GROUND_CLEARANCE_M,
 	ORBIT_PITCH_MAX_RAD,
 	ORBIT_PITCH_MIN_RAD,
@@ -18,6 +29,7 @@ import {
 	PROTOCOL_BIN_SPEAKER_PCM,
 	ROBOT_MODEL_CATALOG,
 	type RobotTelemetryState,
+	type SimulatorLevelId,
 	V2_FACE_EXPRESSIONS,
 	cameraResolutionDimensions,
 	computeFollowCameraPose,
@@ -49,7 +61,10 @@ import {
 	faceIconForExpression,
 	poseIconForMotion,
 } from "../src/sim/hudLayout";
-import { LevelInteractionTracker } from "../src/sim/levelInteractions";
+import {
+	LevelInteractionTracker,
+	findTriggeredLevelPortal,
+} from "../src/sim/levelInteractions";
 import { SIMULATOR_LEVELS, getSimulatorLevel } from "../src/sim/levels";
 import {
 	type NeuralGaitManifest,
@@ -2102,7 +2117,304 @@ function testFollowCameraLooksUpAndPitchLimits(): void {
 	assert.deepEqual(beyond, up, "pitch below the limit must clamp");
 }
 
+function testStaticBodyControlClientAndPriorityContracts(): void {
+	assert.equal(BODY_CONTROL_MENUS.length, 6);
+	// Public simulator.ainek.io root stays pure 1-click single-player; body.ainek.io and /control/ activate operator login gate
+	assert.equal(
+		isBodyControlOperatorEntrypoint({
+			hostname: "simulator.ainek.io",
+			pathname: "/",
+			search: "",
+		}),
+		false,
+	);
+	assert.equal(
+		isBodyControlOperatorEntrypoint({
+			hostname: "127.0.0.1",
+			pathname: "/",
+			search: "",
+		}),
+		false,
+	);
+	assert.equal(
+		isBodyControlOperatorEntrypoint({
+			hostname: "body.ainek.io",
+			pathname: "/",
+			search: "",
+		}),
+		true,
+	);
+	assert.equal(
+		isBodyControlOperatorEntrypoint({
+			hostname: "127.0.0.1",
+			pathname: "/control/",
+			search: "",
+		}),
+		true,
+	);
+	assert.equal(
+		isBodyControlOperatorEntrypoint({
+			hostname: "127.0.0.1",
+			pathname: "/",
+			search: "?mode=operator",
+		}),
+		true,
+	);
+	assert.equal(
+		resolveDefaultBodyControlApiUrl("simulator.ainek.io"),
+		DEFAULT_REMOTE_BODY_CONTROL_API_URL,
+	);
+	assert.equal(
+		resolveDefaultBodyControlApiUrl("127.0.0.1"),
+		DEFAULT_LOCAL_BODY_CONTROL_API_URL,
+	);
+	assert.equal(
+		normalizeBodyControlApiUrl("body.ainek.io/"),
+		"https://body.ainek.io",
+	);
+	assert.equal(
+		normalizeBodyControlApiUrl("127.0.0.1:8791/"),
+		"http://127.0.0.1:8791",
+	);
+	assert.equal(isVirtualBodyEntry("ainekio-v2-sim", { virtual: false }), true);
+	assert.equal(
+		isVirtualBodyEntry("ainekio-01", { virtual: false, firmware: "p4-0.9.0" }),
+		false,
+	);
+	// Physical robot automatically takes priority over virtual 24/7 standby even if virtual was previously selected
+	const bothConnected = {
+		robots: {
+			"ainekio-v2-sim": { connected: true, virtual: true },
+			"ainekio-01": { connected: true, virtual: false, firmware: "p4-0.9.0" },
+		},
+		metahuman: { connected: true, robotId: "ainekio-v2-sim" },
+	};
+	assert.equal(
+		selectPreferredBodyRobotId(bothConnected, "ainekio-v2-sim"),
+		"ainekio-01",
+	);
+	// When only virtual 24/7 standby is connected, selects virtual body
+	const standbyOnly = {
+		robots: {
+			"ainekio-v2-sim": { connected: true, virtual: true },
+		},
+		metahuman: { connected: true, robotId: "ainekio-v2-sim" },
+	};
+	assert.equal(selectPreferredBodyRobotId(standbyOnly, null), "ainekio-v2-sim");
+}
+
+function testWorldTransitPortalsAndWaypoints(): void {
+	const allIds = SIMULATOR_LEVELS.map((l) => l.id);
+	assert.equal(allIds.length, 10);
+
+	const portalsByLevel = new Map<
+		SimulatorLevelId,
+		readonly LevelPortalSpec[]
+	>();
+	for (const id of allIds) {
+		const lvl = getSimulatorLevel(id);
+		assert.ok(lvl.lazyBundleUrl);
+		const bundlePath = path.join(APP_ROOT, "public", lvl.lazyBundleUrl);
+		const parsed = JSON.parse(fs.readFileSync(bundlePath, "utf8")) as {
+			readonly primitives: Array<{
+				readonly id: string;
+				readonly pos: readonly [number, number, number];
+			}>;
+			readonly colliders: Array<{
+				readonly id: string;
+				readonly posMj: readonly [number, number, number];
+			}>;
+			readonly portals?: readonly LevelPortalSpec[];
+		};
+		assert.ok(parsed.portals, `${id} must export in-world portals`);
+		assert.equal(
+			parsed.portals.length,
+			9,
+			`${id} must export 9 labeled portals to all other levels`,
+		);
+		portalsByLevel.set(id, parsed.portals);
+
+		// Every other level must be reachable via an in-world doorway
+		const expectedTargets = allIds.filter((other) => other !== id).sort();
+		const actualTargets = parsed.portals
+			.map((p) => p.targetLevelId)
+			.slice()
+			.sort();
+		assert.deepEqual(
+			actualTargets,
+			expectedTargets,
+			`${id} portals must cover all 9 other levels`,
+		);
+
+		// In every non-lab level, the central back-wall doorway (index 4) returns home to Robotics Lab!
+		if (id !== "v2_lab") {
+			assert.equal(
+				parsed.portals[4]?.targetLevelId,
+				"v2_lab",
+				`${id} central waypoint doorway must return to v2_lab`,
+			);
+		}
+
+		// Verify labeled entrance header sign behind spawn (z < -3.0)
+		const primIds = new Set(parsed.primitives.map((p) => p.id));
+		const colIds = new Set(parsed.colliders.map((c) => c.id));
+		const hubSign = parsed.primitives.find(
+			(p) => p.id === `portal_hub_sign_${id}`,
+		);
+		assert.ok(hubSign, `${id} missing entrance label portal_hub_sign_${id}`);
+		assert.ok(
+			hubSign.pos[2] <= -3.0,
+			`${id} entrance sign must sit behind robot spawn FOV (got z=${hubSign.pos[2]})`,
+		);
+
+		// Verify each level owns its own bespoke thematic portal architecture (no shared generic boxy room walls!)
+		const bespokeLandmarkByLevel: Record<SimulatorLevelId, string> = {
+			v2_lab: "portal_side_wall_v2_lab_w",
+			solitude: "portal_sol_arch_stone_v2_lab_3",
+			graveyard: "portal_crypt_gable_roof",
+			yggdrasil: "portal_ygg_moss_island",
+			mars_jezero: "portal_mars_lander_deck",
+			observatory: "portal_obs_rotunda_plaza",
+			miranda: "portal_mir_carousel_deck",
+			"sci-fi-room": "portal_scifi_stargate_v2_lab",
+			canyon_sunset: "portal_cyn_rockspan_mars_jezero_2",
+			ruined_city: "portal_ruins_culvert_mars_jezero",
+		};
+		assert.ok(
+			primIds.has(bespokeLandmarkByLevel[id]),
+			`${id} missing bespoke portal landmark ${bespokeLandmarkByLevel[id]}`,
+		);
+		if (id !== "v2_lab") {
+			assert.ok(
+				!primIds.has(`portal_side_wall_${id}_w`),
+				`${id} must not use generic rectangular side walls`,
+			);
+		}
+		if (id === "graveyard") {
+			assert.ok(
+				primIds.has("portal_grave_pit_mouth_mars_jezero") &&
+					primIds.has("portal_grave_coffin_lid_mars_jezero"),
+				"graveyard must feature sunken open graves & askew coffin lids alongside the Gothic Crypt",
+			);
+		}
+
+		// Verify each doorway has overhead sign, chin-camera eye-level sign, shimmer curtain, and solid jambs
+		for (const portal of parsed.portals) {
+			assert.ok(
+				portal.posThree[2] <= -4.5,
+				`${id}->${portal.targetLevelId} portal must sit safely behind spawn (z=${portal.posThree[2]})`,
+			);
+			assert.equal(
+				findTriggeredLevelPortal(0, 0.066, 0, [portal]),
+				undefined,
+				`${id}->${portal.targetLevelId} must never overlap spawn (0,0,0)`,
+			);
+			assert.ok(
+				primIds.has(`portal_door_sign_${id}__${portal.targetLevelId}`),
+				`Missing overhead doorway sign for ${id}->${portal.targetLevelId}`,
+			);
+			assert.ok(
+				primIds.has(`portal_eye_sign_${id}__${portal.targetLevelId}`),
+				`Missing robot eye-level sign for ${id}->${portal.targetLevelId}`,
+			);
+			assert.ok(
+				primIds.has(`portal_shimmer_${id}_${portal.targetLevelId}`),
+				`Missing portal shimmer curtain for ${id}->${portal.targetLevelId}`,
+			);
+			assert.ok(
+				colIds.has(`portal_jamb_${id}_${portal.targetLevelId}_l`) &&
+					colIds.has(`portal_jamb_${id}_${portal.targetLevelId}_r`),
+				`Missing solid doorway jamb colliders for ${id}->${portal.targetLevelId}`,
+			);
+		}
+	}
+
+	// Verify runtime doorway trigger, SFX, banner, and anti-loop cooldown in LevelInteractionTracker
+	const labPortals = portalsByLevel.get("v2_lab") ?? [];
+	const marsPortal = labPortals.find((p) => p.targetLevelId === "mars_jezero");
+	assert.ok(marsPortal);
+
+	const tracker = new LevelInteractionTracker(null);
+	tracker.setContext("v2_lab", "v2", labPortals);
+
+	const entered: SimulatorLevelId[] = [];
+	const playedSfx: string[] = [];
+	const makeTel = (
+		tx: number,
+		ty: number,
+		tz: number,
+	): RobotTelemetryState => ({
+		simTimeS: 1,
+		stepMs: 20,
+		armed: true,
+		enabledMask: 0xfff,
+		stalledMask: 0,
+		pinnedJoints: [],
+		rootPosMj: [tz, tx, ty],
+		rootQuatMjWxyz: [1, 0, 0, 0],
+		jointsDeg: new Array(12).fill(0),
+		commandedDeg: new Array(12).fill(0),
+		measuredDeg: new Array(12).fill(0),
+		footContacts: [true, true, true, true],
+		imu: {
+			rollDeg: 0,
+			pitchDeg: 0,
+			yawDeg: 0,
+			accel: [0, 0, 9.81],
+			gyro: [0, 0, 0],
+		},
+		face: { name: "default", token: "0", talking: false, listening: false },
+		camera: { enabled: true, fps: 5, res: "VGA", snapshotRes: "960P" },
+		batteryVoltage: 8.15,
+		recording: { active: false, label: "", steps: 0 },
+		neural: {
+			engine: "neural",
+			gaitModelId: "gait",
+			poseModelId: "pose",
+			activeRole: "gait",
+			lastInferMs: 0,
+			hostSamplesSent: 0,
+			hostNakCount: 0,
+		},
+	});
+	const cbs = {
+		onShortCircuitHazard: () => {},
+		onPlaySfx: (sfx: string) => playedSfx.push(sfx),
+		onEnterPortal: (p: LevelPortalSpec) => entered.push(p.targetLevelId),
+	};
+
+	// Standing at spawn (0, 0.066, 0) triggers nothing
+	tracker.step(makeTel(0, 0.066, 0), 1000, cbs);
+	assert.deepEqual(entered, []);
+
+	// Walking through the Mars doorway triggers transit once + plays portal-activate SFX
+	const [px, , pz] = marsPortal.posThree;
+	tracker.step(makeTel(px, 0.066, pz), 3500, cbs);
+	assert.deepEqual(entered, ["mars_jezero"]);
+	assert.ok(playedSfx.includes("portal-activate"));
+	assert.ok(tracker.snapshot().activeBanner?.title.includes("Mars"));
+
+	// Remaining inside or stepping during 2.4s cooldown does not double-fire
+	tracker.step(makeTel(px, 0.066, pz), 3600, cbs);
+	assert.equal(entered.length, 1);
+
+	// After arriving on Mars at (0, 0.066, 0) and walking back through Mars's Robotics Lab doorway after cooldown, returns home!
+	const marsPortals = portalsByLevel.get("mars_jezero") ?? [];
+	const homePortal = marsPortals.find((p) => p.targetLevelId === "v2_lab");
+	assert.ok(homePortal);
+	tracker.setContext("mars_jezero", "v2", marsPortals);
+	tracker.step(makeTel(0, 0.066, 0), 6200, cbs);
+	tracker.step(
+		makeTel(homePortal.posThree[0], 0.066, homePortal.posThree[2]),
+		6500,
+		cbs,
+	);
+	assert.deepEqual(entered, ["mars_jezero", "v2_lab"]);
+}
+
 testCoordinateTransforms();
+testWorldTransitPortalsAndWaypoints();
+testStaticBodyControlClientAndPriorityContracts();
 testFollowCameraLooksUpAndPitchLimits();
 testOrbitCameraLookUpAndContinuity();
 testFollowCameraCenteringAndRobotTailoring();

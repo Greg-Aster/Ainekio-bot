@@ -1421,6 +1421,22 @@ class EnvironmentAdapter:
 
     async def _handle_gateway_event(self, event: dict[str, object]) -> None:
         if event.get("t") == "connection":
+            if event.get("status") == "connected" and self._preferred_robot_id is not None:
+                event_robot_id = event.get("robot_id")
+                robots = self.gateway.status().get("robots")
+                if isinstance(event_robot_id, str) and isinstance(robots, Mapping):
+                    new_entry = robots.get(event_robot_id)
+                    pref_entry = robots.get(self._preferred_robot_id, {})
+                    if (
+                        isinstance(new_entry, Mapping)
+                        and not self._is_virtual_robot(event_robot_id, new_entry)
+                        and self._is_virtual_robot(
+                            self._preferred_robot_id,
+                            pref_entry if isinstance(pref_entry, Mapping) else {},
+                        )
+                    ):
+                        # Automatically hand control from virtual standby body to physical hardware.
+                        self._preferred_robot_id = None
             await self._publish_availability()
         if event.get("t") == "motion_system":
             if event.get("robot_id") == self._selected_robot()[0]:

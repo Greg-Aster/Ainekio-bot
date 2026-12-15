@@ -25,6 +25,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -482,21 +483,49 @@ class SimulationManager:
         level = str(saved.get("level") or "v2_lab")
         if level not in VALID_SIM_LEVELS:
             level = "v2_lab"
-        mp = str(saved.get("mp") or "solo")
+        mp = str(saved.get("mp") or "host")
         if mp not in VALID_MP_MODES:
-            mp = "solo"
+            mp = "host"
+        saved_room = normalize_room_name(str(saved.get("room") or ""))
+        if mp == "host" and not saved_room:
+            saved_room = "ainekio-world"
+        saved_room_key = str(saved.get("room_key") or "").strip()[:64]
+        if not saved_room_key:
+            saved_room_key = secrets.token_urlsafe(16)
+
+        env_auto_standby = os.environ.get("AINEKIO_SIMULATOR_AUTO_STANDBY", "").strip().lower()
+        default_auto_standby = env_auto_standby not in ("0", "false", "no", "off")
+        raw_auto_standby = saved.get("auto_standby", default_auto_standby)
+        auto_standby = bool(raw_auto_standby) if isinstance(raw_auto_standby, bool) else default_auto_standby
+
+        raw_resume_delay = saved.get("standby_resume_delay_s", 10.0)
+        try:
+            resume_delay_s = max(0.0, min(300.0, float(raw_resume_delay)))
+        except (TypeError, ValueError):
+            resume_delay_s = 10.0
 
         self._settings: dict[str, Any] = {
             "model": model,
             "robot_id": str(saved.get("robot_id") or default_robot_id_for_model(model)),
             "level": level,
             "mp": mp,
-            "room": normalize_room_name(str(saved.get("room") or "")),
-            "display_name": str(saved.get("display_name") or "").strip()[:24],
+            "room": saved_room,
+            "room_key": saved_room_key,
+            "display_name": str(saved.get("display_name") or "Ainekio").strip()[:24],
             "remote_simulator_url": str(saved.get("remote_simulator_url") or DEFAULT_REMOTE_SIMULATOR_URL).strip()
             or DEFAULT_REMOTE_SIMULATOR_URL,
             "remote_ws_url": str(saved.get("remote_ws_url") or default_remote_ws).strip() or default_remote_ws,
+            "auto_standby": auto_standby,
+            "standby_resume_delay_s": resume_delay_s,
         }
+
+        self._standby_running: bool = False
+        self._standby_thread: threading.Thread | None = None
+        self._standby_wake = threading.Event()
+        self._standby_subscribed: bool = False
+        self._manual_standby_paused: bool = False
+        self._last_physical_seen_at: float | None = None
+        self._last_standby_crash_at: float | None = None
 
         self._http_server: _SimulatorStaticServer | None = None
         self._http_thread: threading.Thread | None = None
@@ -613,6 +642,32 @@ class SimulationManager:
         if remote_ws_url and urlsplit(remote_ws_url).path in ("", "/"):
             remote_ws_url = remote_ws_url.rstrip("/") + "/robot"
 
+        auto_standby = self._settings.get("auto_standby", True)
+        if "auto_standby" in payload and payload["auto_standby"] is not None:
+            if not isinstance(payload["auto_standby"], bool):
+                raise ValueError("auto_standby must be a boolean")
+            auto_standby = payload["auto_standby"]
+            if auto_standby:
+                self._manual_standby_paused = False
+
+        standby_resume_delay_s = float(self._settings.get("standby_resume_delay_s", 10.0))
+        if "standby_resume_delay_s" in payload and payload["standby_resume_delay_s"] is not None:
+            try:
+                val = float(payload["standby_resume_delay_s"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("standby_resume_delay_s must be a number") from exc
+            if not (0.0 <= val <= 300.0):
+                raise ValueError("standby_resume_delay_s must be between 0 and 300 seconds")
+            standby_resume_delay_s = val
+
+        room_key = str(self._settings.get("room_key") or "").strip()[:64]
+        if payload.get("rotate_room_key") is True or not room_key:
+            room_key = secrets.token_urlsafe(16)
+        elif "room_key" in payload and payload["room_key"] is not None:
+            candidate_key = str(payload["room_key"]).strip()[:64]
+            if candidate_key:
+                room_key = candidate_key
+
         self._settings.update(
             {
                 "model": model,
@@ -620,9 +675,12 @@ class SimulationManager:
                 "level": level,
                 "mp": mp,
                 "room": room,
+                "room_key": room_key,
                 "display_name": display_name,
                 "remote_simulator_url": remote_sim_url,
                 "remote_ws_url": remote_ws_url,
+                "auto_standby": bool(auto_standby),
+                "standby_resume_delay_s": standby_resume_delay_s,
             }
         )
         if self._save_settings_cb is not None:
@@ -1226,6 +1284,8 @@ class SimulationManager:
             active_id = cfg["robot_id"]
             conn_info = gw_robots.get(active_id)
             room = cfg["room"]
+            room_key = str(cfg.get("room_key") or "")
+            public_cfg = {k: v for k, v in cfg.items() if k != "room_key"}
             headless_running = self._headless_proc is not None
             hc = dict(self._headless_config) if (headless_running and self._headless_config) else None
             active_room = (hc.get("room") if hc else None) or (room if len(room) >= 3 else None)
@@ -1236,20 +1296,26 @@ class SimulationManager:
             local_room_invite_url = (
                 f"{local_sim_base}/?room={active_room}" if local_sim_base and active_room else None
             )
+            viewer_params = {
+                "level": viewer_level,
+                "mp": "join",
+                "room": active_room,
+                **({"roomKey": room_key} if include_secrets and room_key else {}),
+            }
             local_viewer_url = (
-                build_launch_url(local_sim_base, {"level": viewer_level, "mp": "join", "room": active_room})
+                build_launch_url(local_sim_base, viewer_params)
                 if local_sim_base and active_room
                 else None
             )
             remote_viewer_url = (
-                build_launch_url(remote_sim_base, {"level": viewer_level, "mp": "join", "room": active_room})
+                build_launch_url(remote_sim_base, viewer_params)
                 if active_room
                 else None
             )
             viewer_mode = bool(headless_running and hc and hc.get("room"))
 
             out: dict[str, Any] = {
-                "settings": cfg,
+                "settings": public_cfg,
                 "models": list(VALID_SIM_MODELS),
                 "levels": list(VALID_SIM_LEVELS),
                 "local_server": {
@@ -1273,6 +1339,7 @@ class SimulationManager:
                     "config": hc,
                     "error": self._headless_last_error,
                 },
+                "standby": self._standby_status_locked(gw_robots),
                 "robot": {
                     "robot_id": active_id,
                     "paired": active_id in self._token_store.snapshot(),
@@ -1297,6 +1364,7 @@ class SimulationManager:
                     "level": cfg["level"],
                     "mp": cfg["mp"],
                     **({"room": room} if room and cfg["mp"] != "solo" else {}),
+                    **({"roomKey": room_key} if room and cfg["mp"] != "solo" and room_key else {}),
                     **({"name": cfg["display_name"]} if cfg["display_name"] else {}),
                 }
                 local_bundle = {"bc": local_ws, **common_bundle}
@@ -1304,6 +1372,7 @@ class SimulationManager:
                 same_machine_remote_bundle = {"bc": remote_ws, **common_bundle}
                 out["launch"] = {
                     "robot_id": active_id,
+                    "room_key": room_key,
                     "viewer_mode": viewer_mode,
                     "local_viewer_url": local_viewer_url,
                     "remote_viewer_url": remote_viewer_url,
@@ -1344,7 +1413,7 @@ class SimulationManager:
                 for_tab
                 and self._headless_proc is not None
                 and self._headless_config is not None
-                and not self._headless_config.get("room")
+                and (not self._headless_config.get("room") or cfg["mp"] == "solo")
                 and self._headless_config.get("robot_id") == cfg["robot_id"]
             ):
                 # A Solo background runner has no multiplayer room to view and
@@ -1405,6 +1474,7 @@ class SimulationManager:
 
             token = self._ensure_token(cfg["robot_id"], rotate=False)
             room = cfg["room"]
+            room_key = str(cfg.get("room_key") or "")
             bundle = {
                 "bc": f"ws://127.0.0.1:{self._gateway_port}/robot",
                 "robotId": cfg["robot_id"],
@@ -1413,6 +1483,7 @@ class SimulationManager:
                 "level": cfg["level"],
                 "mp": cfg["mp"],
                 **({"room": room} if room and cfg["mp"] != "solo" else {}),
+                **({"roomKey": room_key} if room and cfg["mp"] != "solo" and room_key else {}),
                 **({"name": cfg["display_name"]} if cfg["display_name"] else {}),
             }
             launch_url = build_launch_url(f"http://127.0.0.1:{sim_port}", bundle)
@@ -1505,6 +1576,8 @@ class SimulationManager:
             self._headless_profile_dir = profile_dir
             self._headless_started_at = time.time()
             self._headless_last_error = None
+            self._manual_standby_paused = False
+            self._last_standby_crash_at = None
             self._headless_config = {
                 "robot_id": cfg["robot_id"],
                 "model": cfg["model"],
@@ -1556,11 +1629,218 @@ class SimulationManager:
         self._headless_config = None
         self._cleanup_profile_dir_locked()
 
-    def stop_headless(self, *, request_host: str | None = None) -> dict[str, Any]:
+    def stop_headless(
+        self, *, request_host: str | None = None, manual_pause: bool = True
+    ) -> dict[str, Any]:
         with self._lock:
+            if manual_pause:
+                self._manual_standby_paused = True
             self.stop_headless_locked()
             self._headless_last_error = None
             return self.status(request_host=request_host, include_secrets=False)
+
+    @staticmethod
+    def is_virtual_robot_entry(robot_id: str, robot: Any) -> bool:
+        if isinstance(robot, dict) and robot.get("virtual") is True:
+            return True
+        return robot_id.endswith("-sim")
+
+    def _connected_physical_robots_from_map(self, gw_robots: dict[str, Any]) -> list[str]:
+        physical: list[str] = []
+        for rid, info in gw_robots.items():
+            if not isinstance(rid, str) or not isinstance(info, dict):
+                continue
+            if not info.get("connected"):
+                continue
+            if info.get("connection_state") == "stale":
+                continue
+            if self.is_virtual_robot_entry(rid, info):
+                continue
+            physical.append(rid)
+        return sorted(physical)
+
+    def _connected_virtual_robots_from_map(self, gw_robots: dict[str, Any]) -> list[str]:
+        virtual_ids: list[str] = []
+        for rid, info in gw_robots.items():
+            if not isinstance(rid, str) or not isinstance(info, dict):
+                continue
+            if not info.get("connected"):
+                continue
+            if self.is_virtual_robot_entry(rid, info):
+                virtual_ids.append(rid)
+        return sorted(virtual_ids)
+
+    def _standby_status_locked(self, gw_robots: dict[str, Any]) -> dict[str, Any]:
+        physical = self._connected_physical_robots_from_map(gw_robots)
+        resume_delay = float(self._settings.get("standby_resume_delay_s", 10.0))
+        resume_in_s: float | None = None
+        if (
+            not physical
+            and self._settings.get("auto_standby", True)
+            and not self._manual_standby_paused
+            and self._headless_proc is None
+            and self._last_physical_seen_at is not None
+        ):
+            elapsed = time.monotonic() - self._last_physical_seen_at
+            if elapsed < resume_delay:
+                resume_in_s = round(max(0.0, resume_delay - elapsed), 1)
+        return {
+            "auto_standby": bool(self._settings.get("auto_standby", True)),
+            "resume_delay_s": resume_delay,
+            "supervisor_running": self._standby_running,
+            "parked_for_physical": bool(physical),
+            "physical_robot_ids": physical,
+            "manual_paused": self._manual_standby_paused,
+            "resume_in_s": resume_in_s,
+        }
+
+    def set_standby(
+        self, payload: dict[str, Any], *, request_host: str | None = None, client_host: str | None = None
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._validate_and_apply_options(payload)
+            if payload.get("resume_now") is True:
+                self._manual_standby_paused = False
+                self._last_physical_seen_at = None
+            self._standby_wake.set()
+            return self.status(request_host=request_host, client_host=client_host, include_secrets=False)
+
+    def _on_gateway_event_for_standby(self, event: dict[str, Any]) -> None:
+        if event.get("t") == "connection":
+            self._standby_wake.set()
+
+    def start_standby_supervisor(self, *, poll_interval_s: float = 1.0) -> None:
+        with self._lock:
+            if self._standby_running:
+                return
+            if self.dist_available():
+                try:
+                    self.ensure_local_server()
+                except GatewayError:
+                    pass
+            self._standby_running = True
+            self._standby_wake.set()
+            subscribe_fn = getattr(self._gateway, "subscribe_events", None)
+            if callable(subscribe_fn) and not self._standby_subscribed:
+                subscribe_fn(self._on_gateway_event_for_standby)
+                self._standby_subscribed = True
+            interval = max(0.02, float(poll_interval_s))
+            t = threading.Thread(
+                target=self._standby_loop,
+                args=(interval,),
+                name="ainekio-standby-simulator",
+                daemon=True,
+            )
+            self._standby_thread = t
+            t.start()
+
+    def stop_standby_supervisor(self) -> None:
+        thread: threading.Thread | None = None
+        with self._lock:
+            if not self._standby_running and self._standby_thread is None:
+                return
+            self._standby_running = False
+            self._standby_wake.set()
+            thread = self._standby_thread
+            self._standby_thread = None
+            unsubscribe_fn = getattr(self._gateway, "unsubscribe_events", None)
+            if callable(unsubscribe_fn) and self._standby_subscribed:
+                try:
+                    unsubscribe_fn(self._on_gateway_event_for_standby)
+                except Exception:
+                    pass
+                self._standby_subscribed = False
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+
+    def _standby_loop(self, poll_interval_s: float) -> None:
+        while True:
+            self._standby_wake.wait(timeout=poll_interval_s)
+            self._standby_wake.clear()
+            with self._lock:
+                if not self._standby_running:
+                    return
+            try:
+                self._standby_tick()
+            except Exception as exc:
+                self._emit("standby_supervisor_error", error=str(exc))
+
+    def _standby_tick(self) -> None:
+        status_fn = getattr(self._gateway, "status", None)
+        gw_robots = status_fn().get("robots", {}) if callable(status_fn) else {}
+        if not isinstance(gw_robots, dict):
+            gw_robots = {}
+
+        disconnect_coro_needed = False
+        should_start_standby = False
+
+        with self._lock:
+            was_running = self._headless_proc is not None
+            self._reap_headless_locked()
+            now_running = self._headless_proc is not None
+            if was_running and not now_running:
+                self._last_standby_crash_at = time.monotonic()
+
+            physical = self._connected_physical_robots_from_map(gw_robots)
+            virtual_connected = self._connected_virtual_robots_from_map(gw_robots)
+
+            if physical:
+                self._last_physical_seen_at = time.monotonic()
+                # Physical session clears any prior manual pause so disconnecting the
+                # physical robot later automatically resumes 24/7 virtual wandering.
+                self._manual_standby_paused = False
+                if self._headless_proc is not None:
+                    self.stop_headless_locked()
+                    self._emit(
+                        "standby_parked_for_physical_robot",
+                        physical_robots=physical,
+                    )
+                if virtual_connected:
+                    disconnect_coro_needed = True
+            else:
+                auto_on = bool(self._settings.get("auto_standby", True))
+                supported = self._chrome_bin is not None and self.dist_available()
+                if (
+                    auto_on
+                    and supported
+                    and not self._manual_standby_paused
+                    and self._headless_proc is None
+                    and not virtual_connected
+                ):
+                    now_mono = time.monotonic()
+                    resume_delay = float(self._settings.get("standby_resume_delay_s", 10.0))
+                    physical_ready = (
+                        self._last_physical_seen_at is None
+                        or (now_mono - self._last_physical_seen_at) >= resume_delay
+                    )
+                    crash_ready = (
+                        self._last_standby_crash_at is None
+                        or (now_mono - self._last_standby_crash_at) >= 5.0
+                    )
+                    if physical_ready and crash_ready:
+                        should_start_standby = True
+
+        if disconnect_coro_needed:
+            disconnect_fn = getattr(self._gateway, "disconnect_virtual_robots", None)
+            if callable(disconnect_fn):
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(
+                        disconnect_fn("physical robot connected"),
+                        self._event_loop,
+                    )
+                    fut.result(timeout=3.0)
+                except Exception:
+                    pass
+
+        if should_start_standby:
+            try:
+                self.start_headless({"reuse_running": True})
+                self._emit("standby_simulation_auto_started", settings=dict(self._settings))
+            except Exception as exc:
+                with self._lock:
+                    self._last_standby_crash_at = time.monotonic()
+                    self._headless_last_error = str(exc)
+                self._emit("standby_simulation_start_failed", error=str(exc))
 
     def revoke_virtual_token(self, robot_id: str | None = None, *, request_host: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1577,6 +1857,7 @@ class SimulationManager:
             return self.status(request_host=request_host, include_secrets=False)
 
     def close(self) -> None:
+        self.stop_standby_supervisor()
         with self._lock:
             self.stop_headless_locked()
             self.stop_remote_relay_locked()

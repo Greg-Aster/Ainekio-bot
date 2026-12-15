@@ -374,13 +374,18 @@ export class SimulatorViewport {
 			);
 			// Keep chase camera inside enclosed indoor arena walls so large rovers/mecha never clip outside room walls!
 			if (this.#activeLevelId === "v2_lab") {
-				desiredPos.x = Math.max(-7.2, Math.min(7.2, desiredPos.x));
-				desiredPos.z = Math.max(-2.65, Math.min(15.2, desiredPos.z));
-				desiredPos.y = Math.min(4.6, desiredPos.y);
+				const inTransitAnnex = robotPos.z < -3.8 && Math.abs(robotPos.x) < 6.8;
+				const maxAbsX = inTransitAnnex ? 6.25 : 7.2;
+				desiredPos.x = Math.max(-maxAbsX, Math.min(maxAbsX, desiredPos.x));
+				desiredPos.z = Math.max(
+					inTransitAnnex ? -12.65 : -3.95,
+					Math.min(15.2, desiredPos.z),
+				);
+				desiredPos.y = Math.min(inTransitAnnex ? 3.45 : 4.6, desiredPos.y);
 			} else if (this.#activeLevelId === "sci-fi-room") {
-				desiredPos.x = Math.max(-4.6, Math.min(4.6, desiredPos.x));
-				desiredPos.z = Math.max(-4.6, Math.min(4.6, desiredPos.z));
-				desiredPos.y = Math.min(3.6, desiredPos.y);
+				desiredPos.x = Math.max(-7.2, Math.min(7.2, desiredPos.x));
+				desiredPos.z = Math.max(-14.2, Math.min(11.6, desiredPos.z));
+				desiredPos.y = Math.min(4.2, desiredPos.y);
 			}
 			if (this.#followNeedsSnap) {
 				this.#camera.position.copy(desiredPos);

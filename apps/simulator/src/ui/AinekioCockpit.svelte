@@ -5,6 +5,15 @@ import type {
 } from "@ainekio/engine/modules/ui";
 import { onMount } from "svelte";
 import {
+	BODY_CONTROL_MENUS,
+	type BodyControlSectionId,
+	type BodyControlStatusSnapshot,
+	BodyControlWebClient,
+	isBodyControlOperatorEntrypoint,
+	isVirtualBodyEntry,
+	selectPreferredBodyRobotId,
+} from "../sim/bodyControlClient";
+import {
 	type LocomotionEngineMode,
 	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
@@ -40,8 +49,18 @@ import {
 	AinekioSimulatorController,
 	type WalkGaitMode,
 } from "../sim/simulatorController";
+import BodyControlDrawer from "./BodyControlDrawer.svelte";
 import HudIcon from "./HudIcon.svelte";
 import MultiplayerMenu from "./MultiplayerMenu.svelte";
+
+type Props = {
+	readonly operatorMode?: boolean;
+};
+
+const { operatorMode = false }: Props = $props();
+const isOperatorMode = $derived(
+	Boolean(operatorMode) || isBodyControlOperatorEntrypoint(),
+);
 
 type MobileTab = "drive" | "poses" | "servos" | "sandbox" | "none";
 
@@ -95,6 +114,20 @@ const ui = $state<{
 	joyDragging: boolean;
 	gamepadProfile: GamepadProfile | null;
 	mobileCommsExpanded: boolean;
+	showBodyControlDrawer: boolean;
+	bcActiveSection: BodyControlSectionId;
+	bcAuthenticated: boolean;
+	bcStatus: BodyControlStatusSnapshot | null;
+	bcSelectedRobotId: string | null;
+	pinPhysicalCamera: boolean;
+	drivePhysicalFromCockpit: boolean;
+	bcCameraFrameUrl: string | null;
+	bcStandbyRoomKey: string;
+	bcSessionProbing: boolean;
+	gateApiUrl: string;
+	gatePassword: string;
+	gateBusy: boolean;
+	gateError: string;
 }>({
 	snapshot: {
 		ready: false,
@@ -103,8 +136,8 @@ const ui = $state<{
 		levelId: "v2_lab",
 		cameraMode: "follow",
 		engineMode: "neural",
-		neuralGaitModelId: "microduck-v20-studya-p4",
-		neuralPoseModelId: "neural-pose-v8-calibrated",
+		neuralGaitModelId: "microduck-v21-turn-p4",
+		neuralPoseModelId: "neural-pose-v9-studya",
 		neuralMotions: [],
 		control: {
 			mode: "standalone",
@@ -186,7 +219,27 @@ const ui = $state<{
 	joyDragging: false,
 	gamepadProfile: null,
 	mobileCommsExpanded: false,
+	showBodyControlDrawer: false,
+	bcActiveSection: "operate",
+	bcAuthenticated: false,
+	bcStatus: null,
+	bcSelectedRobotId: null,
+	pinPhysicalCamera: false,
+	drivePhysicalFromCockpit: false,
+	bcCameraFrameUrl: null,
+	bcStandbyRoomKey: "",
+	bcSessionProbing: true,
+	gateApiUrl: "",
+	gatePassword: "",
+	gateBusy: false,
+	gateError: "",
 });
+
+const bcClient = new BodyControlWebClient();
+ui.gateApiUrl = bcClient.apiUrl;
+let prevPhysicalOnline = false;
+let simulatorStarted = false;
+let autoJoinedStandbyOnce = false;
 
 let viewportEl: HTMLDivElement | undefined;
 let faceCanvasEl: HTMLCanvasElement | undefined;
@@ -484,7 +537,45 @@ onMount(() => {
 		hud: workspace,
 	};
 
-	void ctrl.start();
+	const startEngineOnce = () => {
+		if (simulatorStarted) return;
+		simulatorStarted = true;
+		void ctrl.start().then(() => {
+			maybeAutoJoinPasscodeRoom();
+		});
+	};
+
+	const maybeAutoJoinPasscodeRoom = () => {
+		if (
+			!isOperatorMode ||
+			!ui.bcAuthenticated ||
+			!simulatorStarted ||
+			autoJoinedStandbyOnce ||
+			prevPhysicalOnline
+		) {
+			return;
+		}
+		if (
+			ui.bcStatus?.simulation?.headless?.running &&
+			ui.bcStandbyRoomKey &&
+			ui.snapshot.multiplayer.status === "idle"
+		) {
+			autoJoinedStandbyOnce = true;
+			const room =
+				ui.bcStatus.simulation.headless.config?.room ||
+				ui.bcStatus.simulation.settings?.room ||
+				"ainekio-world";
+			const level =
+				ui.bcStatus.simulation.headless.config?.level ||
+				ui.bcStatus.simulation.settings?.level;
+			joinStandbyWorldRoom(room, level, ui.bcStandbyRoomKey);
+		}
+	};
+
+	if (!isOperatorMode) {
+		ui.bcSessionProbing = false;
+		startEngineOnce();
+	}
 
 	const isEditableTarget = (target: EventTarget | null): boolean => {
 		const el = target as HTMLElement | null;
@@ -527,6 +618,7 @@ onMount(() => {
 			ui.showMultiplayerMenu = false;
 			ui.showConnectModal = false;
 			ui.showAchievementsModal = false;
+			ui.showBodyControlDrawer = false;
 			return;
 		}
 		if (
@@ -534,6 +626,8 @@ onMount(() => {
 			event.ctrlKey ||
 			event.altKey ||
 			ui.showConnectModal ||
+			ui.showBodyControlDrawer ||
+			(isOperatorMode && !ui.bcAuthenticated) ||
 			isEditableTarget(event.target)
 		) {
 			return;
@@ -787,7 +881,111 @@ onMount(() => {
 	};
 	gamepadRafId = window.requestAnimationFrame(tickGamepad);
 
+	let bcDisposed = false;
+	let bcCameraLoopActive = false;
+
+	const pollBcStatus = async () => {
+		if (bcDisposed || !ui.bcAuthenticated) return;
+		try {
+			const snap = await bcClient.getStatus();
+			if (bcDisposed) return;
+			ui.bcStatus = snap;
+			const nextRobot = selectPreferredBodyRobotId(snap, ui.bcSelectedRobotId);
+			ui.bcSelectedRobotId = nextRobot;
+			const entry = nextRobot ? snap.robots?.[nextRobot] : null;
+			const isPhys = Boolean(
+				nextRobot && entry?.connected && !isVirtualBodyEntry(nextRobot, entry),
+			);
+			if (isPhys && !prevPhysicalOnline) {
+				ui.pinPhysicalCamera = true;
+				ui.drivePhysicalFromCockpit = true;
+			} else if (!isPhys && prevPhysicalOnline) {
+				ui.pinPhysicalCamera = false;
+				ui.drivePhysicalFromCockpit = false;
+			}
+			prevPhysicalOnline = isPhys;
+			if (!ui.bcStandbyRoomKey) {
+				try {
+					const simSec = await bcClient.getSimulationSecrets();
+					if (!bcDisposed && simSec.launch?.room_key) {
+						ui.bcStandbyRoomKey = simSec.launch.room_key;
+					}
+				} catch {
+					// Ignore transient simulation query error
+				}
+			}
+			maybeAutoJoinPasscodeRoom();
+		} catch {
+			if (!bcClient.isAuthenticated) {
+				ui.bcAuthenticated = false;
+				ui.bcStatus = null;
+			}
+		}
+	};
+
+	const runBcCameraLoop = async () => {
+		if (bcCameraLoopActive) return;
+		bcCameraLoopActive = true;
+		let lastCounter: number | null = null;
+		while (!bcDisposed) {
+			const wantCam =
+				ui.bcAuthenticated &&
+				Boolean(ui.bcSelectedRobotId) &&
+				(ui.pinPhysicalCamera ||
+					(ui.showBodyControlDrawer && ui.bcActiveSection === "camera"));
+			if (!wantCam || !ui.bcSelectedRobotId) {
+				lastCounter = null;
+				await new Promise((r) => window.setTimeout(r, 400));
+				continue;
+			}
+			try {
+				const res = await bcClient.fetchCameraFrame(
+					ui.bcSelectedRobotId,
+					lastCounter,
+				);
+				if (bcDisposed) break;
+				if (res) {
+					lastCounter = res.counter;
+					const nextUrl = URL.createObjectURL(res.blob);
+					const oldUrl = ui.bcCameraFrameUrl;
+					ui.bcCameraFrameUrl = nextUrl;
+					if (oldUrl) URL.revokeObjectURL(oldUrl);
+				}
+			} catch {
+				await new Promise((r) => window.setTimeout(r, 800));
+			}
+		}
+		bcCameraLoopActive = false;
+	};
+
+	if (isOperatorMode) {
+		void bcClient.probeSession().then(async (ok) => {
+			if (bcDisposed) return;
+			ui.bcAuthenticated = ok;
+			ui.bcSessionProbing = false;
+			if (ok) {
+				startEngineOnce();
+				await pollBcStatus();
+			}
+		});
+		if (window.location.hash.includes("bc=open")) {
+			ui.showBodyControlDrawer = true;
+		}
+		void runBcCameraLoop();
+	}
+	const bcStatusTimer = window.setInterval(() => {
+		if (isOperatorMode && !document.hidden && ui.bcAuthenticated) {
+			void pollBcStatus();
+		}
+	}, 2000);
+
 	return () => {
+		bcDisposed = true;
+		window.clearInterval(bcStatusTimer);
+		if (ui.bcCameraFrameUrl) {
+			URL.revokeObjectURL(ui.bcCameraFrameUrl);
+			ui.bcCameraFrameUrl = null;
+		}
 		window.cancelAnimationFrame(gamepadRafId);
 		window.removeEventListener("gamepaddisconnected", onGamepadDisconnected);
 		unsubHud();
@@ -1067,6 +1265,26 @@ function triggerSandboxPush(kind: "+X" | "+Y" | "-Y" | "shake"): void {
 }
 
 function triggerQuickWalk(forward: number, turn: number): void {
+	if (
+		ui.bcAuthenticated &&
+		bcPhysicalOnline &&
+		ui.drivePhysicalFromCockpit &&
+		bcEffectiveRobotId
+	) {
+		void bcClient
+			.requestJson("POST", "/api/intent", {
+				robot_id: bcEffectiveRobotId,
+				name: "walk",
+				params: {
+					forward,
+					turn,
+					speed: ui.gait === "crab" ? Math.min(100, ui.speed) : ui.speed,
+					gait: ui.gait,
+				},
+			})
+			.catch(() => {});
+		return;
+	}
 	controller?.sendWalkCommand({
 		forward,
 		turn,
@@ -1074,6 +1292,81 @@ function triggerQuickWalk(forward: number, turn: number): void {
 		speed: ui.gait === "crab" ? Math.min(100, ui.speed) : ui.speed,
 		gait: ui.gait,
 	});
+}
+
+function openBodyControlSection(section: BodyControlSectionId): void {
+	ui.bcActiveSection = section;
+	ui.showBodyControlDrawer = true;
+	hudWorkspace?.setMenuOpen(false);
+}
+
+function joinStandbyWorldRoom(
+	roomName = "ainekio-world",
+	levelId?: string,
+	roomKey?: string,
+): void {
+	if (
+		levelId &&
+		SIMULATOR_LEVELS.some((l) => l.id === levelId) &&
+		levelId !== ui.snapshot.levelId
+	) {
+		void controller?.setLevel(levelId as SimulatorLevelId);
+	}
+	void controller?.joinMultiplayerRoom(
+		roomName,
+		"Operator",
+		roomKey || ui.bcStandbyRoomKey || undefined,
+	);
+	hudWorkspace?.setMenuOpen(false);
+}
+
+async function handleOperatorGateLogin(e: SubmitEvent): Promise<void> {
+	e.preventDefault();
+	if (ui.gateBusy) return;
+	ui.gateBusy = true;
+	ui.gateError = "";
+	try {
+		bcClient.setApiUrl(ui.gateApiUrl);
+		ui.gateApiUrl = bcClient.apiUrl;
+		await bcClient.login(ui.gatePassword);
+		ui.gatePassword = "";
+		ui.bcAuthenticated = true;
+		if (!simulatorStarted && controller) {
+			simulatorStarted = true;
+			void controller.start();
+		}
+		await refreshBodyControlNow();
+		try {
+			const simSec = await bcClient.getSimulationSecrets();
+			if (simSec.launch?.room_key) {
+				ui.bcStandbyRoomKey = simSec.launch.room_key;
+				if (!bcPhysicalOnline && simSec.headless?.running) {
+					autoJoinedStandbyOnce = true;
+					joinStandbyWorldRoom(
+						simSec.headless.config?.room ||
+							simSec.settings?.room ||
+							"ainekio-world",
+						simSec.headless.config?.level || simSec.settings?.level,
+						simSec.launch.room_key,
+					);
+				}
+			}
+		} catch {
+			// Ignore optional room key fetch failure
+		}
+	} catch (err) {
+		ui.gateError = err instanceof Error ? err.message : String(err);
+		ui.bcAuthenticated = false;
+	} finally {
+		ui.gateBusy = false;
+	}
+}
+
+async function refreshBodyControlNow(): Promise<void> {
+	if (!ui.bcAuthenticated) return;
+	const snap = await bcClient.getStatus();
+	ui.bcStatus = snap;
+	ui.bcSelectedRobotId = selectPreferredBodyRobotId(snap, ui.bcSelectedRobotId);
 }
 
 function toggleBalance(): void {
@@ -1224,7 +1517,32 @@ const bodyControlStatusText = $derived(
 			? "Reconnecting Body Control..."
 			: ui.snapshot.control.mode === "body-control"
 				? "Connecting Body Control..."
-				: "Standalone · Connect Body Control",
+				: "Protocol-v1 Direct Link",
+);
+const bcEffectiveRobotId = $derived(
+	selectPreferredBodyRobotId(ui.bcStatus, ui.bcSelectedRobotId),
+);
+const bcActiveEntry = $derived(
+	bcEffectiveRobotId && ui.bcStatus?.robots
+		? ui.bcStatus.robots[bcEffectiveRobotId] ?? null
+		: null,
+);
+const bcPhysicalOnline = $derived(
+	Boolean(
+		bcEffectiveRobotId &&
+			bcActiveEntry?.connected &&
+			!isVirtualBodyEntry(bcEffectiveRobotId, bcActiveEntry),
+	),
+);
+const bcStandbyRoom = $derived(
+	ui.bcStatus?.simulation?.headless?.config?.room ||
+		ui.bcStatus?.simulation?.settings?.room ||
+		"ainekio-world",
+);
+const bcStandbyLevel = $derived(
+	ui.bcStatus?.simulation?.headless?.config?.level ||
+		ui.bcStatus?.simulation?.settings?.level ||
+		"v2_lab",
 );
 </script>
 
@@ -1232,8 +1550,56 @@ const bodyControlStatusText = $derived(
 	<!-- Full-viewport Three.js WebGL Stage -->
 	<div class="viewport-host" bind:this={viewportEl}></div>
 
-	<!-- Loading Overlay -->
-	{#if !ui.snapshot.ready}
+	<!-- Full-Screen Operator Login Gate (Closed-Off Body Control & Multiplayer Space) -->
+	{#if isOperatorMode && !ui.bcAuthenticated}
+		<div class="operator-gate-overlay" data-testid="operator-login-gate">
+			<div class="operator-gate-card">
+				<div class="operator-gate-badge">RESTRICTED OPERATOR WORKSPACE</div>
+				<h1>AINEKIO BODY CONTROL</h1>
+				<p class="operator-gate-desc">
+					Private 24/7 multiplayer world, Ainekio OS autonomy supervision, and
+					automatic physical ESP32-P4 robot handover.
+				</p>
+
+				{#if ui.bcSessionProbing}
+					<div class="operator-gate-probing">Verifying operator session…</div>
+				{:else}
+					{#if ui.gateError}
+						<div class="operator-gate-error" role="alert">{ui.gateError}</div>
+					{/if}
+					<form class="operator-gate-form" onsubmit={handleOperatorGateLogin}>
+						<label class="operator-gate-field">
+							<span>Operator Password</span>
+							<input
+								type="password"
+								bind:value={ui.gatePassword}
+								placeholder="Enter Body Control password"
+								required
+							/>
+						</label>
+						<details class="operator-gate-advanced">
+							<summary>Gateway Endpoint ({ui.gateApiUrl})</summary>
+							<input
+								type="text"
+								bind:value={ui.gateApiUrl}
+								placeholder="https://body.ainek.io"
+							/>
+						</details>
+						<button
+							type="submit"
+							class="operator-gate-submit"
+							disabled={ui.gateBusy || !ui.gatePassword}
+						>
+							{ui.gateBusy ? "Signing In…" : "Unlock Body Control & 24/7 World"}
+						</button>
+					</form>
+					<a class="operator-gate-public-link" href="https://simulator.ainek.io/">
+						Looking for the public single-player demo? Open Public Simulator →
+					</a>
+				{/if}
+			</div>
+		</div>
+	{:else if !ui.snapshot.ready}
 		<div class="loading-overlay" data-testid="loading-overlay">
 			<div class="loading-card">
 				<div class="spinner"></div>
@@ -1531,8 +1897,8 @@ const bodyControlStatusText = $derived(
 					{/if}
 				</button>
 
-				<!-- Multiplayer Rooms -->
-				{#if ui.snapshot.multiplayer.enabled}
+				<!-- Multiplayer Rooms (Operator Workspace Only) -->
+				{#if isOperatorMode && ui.snapshot.multiplayer.enabled}
 					<div class="mp-control">
 						<button
 							type="button"
@@ -1599,26 +1965,29 @@ const bodyControlStatusText = $derived(
 					</span>
 				</button>
 
-				<!-- External Body Control Status Icon -->
-				<button
-					type="button"
-					class="icon-pill-btn connect-icon-btn"
-					class:connected={ui.snapshot.control.connected}
-					data-testid="open-connect-modal"
-					title={bodyControlStatusText}
-					aria-label={bodyControlStatusText}
-					onclick={() => (ui.showConnectModal = !ui.showConnectModal)}
-				>
-					<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
-					<HudIcon name="plug" size={15} />
-					{#if showLabels}
-						<span>
-							{ui.snapshot.control.connected
-								? ui.snapshot.control.robotId
-								: "Body Control"}
-						</span>
-					{/if}
-				</button>
+				<!-- Body Control Status Icon (Operator Workspace Only) -->
+				{#if isOperatorMode}
+					<button
+						type="button"
+						class="icon-pill-btn connect-icon-btn"
+						class:connected={ui.bcAuthenticated || ui.snapshot.control.connected}
+						data-testid="open-connect-modal"
+						title={bcPhysicalOnline
+							? `Physical Robot Online (${bcEffectiveRobotId}) — Open Body Control`
+							: `Body Control Online (24/7 Room: ${bcStandbyRoom})`}
+						aria-label="Open Body Control Console"
+						onclick={() => (ui.showBodyControlDrawer = !ui.showBodyControlDrawer)}
+					>
+						<span
+							class="status-pip"
+							class:live={bcPhysicalOnline || ui.bcAuthenticated || ui.snapshot.control.connected}
+						></span>
+						<HudIcon name="cpu" size={15} />
+						{#if showLabels}
+							<span>{bcPhysicalOnline ? bcEffectiveRobotId : "Body Control"}</span>
+						{/if}
+					</button>
+				{/if}
 
 				<!-- Top-Right Hamburger Menu -->
 				<div class="hamburger-wrap">
@@ -1683,7 +2052,7 @@ const bodyControlStatusText = $derived(
 					<HudIcon name={mobileCameraIcon} size={15} />
 				</button>
 
-				{#if ui.snapshot.multiplayer.enabled}
+				{#if isOperatorMode && ui.snapshot.multiplayer.enabled}
 					<button
 						type="button"
 						class="mobile-top-btn icon mp-mobile-btn"
@@ -2049,26 +2418,79 @@ const bodyControlStatusText = $derived(
 					</div>
 				{/if}
 
-				<div class="menu-section">
-					<div class="menu-section-head">
-						<HudIcon name="plug" size={13} />
-						<span>CONNECTIONS</span>
+				{#if isOperatorMode}
+					<div class="menu-section">
+						<div class="menu-section-head">
+							<HudIcon name="cpu" size={13} />
+							<span>BODY CONTROL &amp; 24/7 BRAIN</span>
+						</div>
+
+						<button
+							type="button"
+							class="menu-link-row"
+							data-testid="menu-watch-247-room"
+							onclick={() => joinStandbyWorldRoom(bcStandbyRoom, bcStandbyLevel, ui.bcStandbyRoomKey)}
+						>
+							<span class="menu-row-left">
+								<span
+									class="status-pip"
+									class:live={ui.snapshot.multiplayer.roomName === bcStandbyRoom && ui.snapshot.multiplayer.status === "connected"}
+								></span>
+								<HudIcon name="users" size={15} />
+								<span>
+									{bcPhysicalOnline
+										? `Physical Active (${bcEffectiveRobotId})`
+										: `Watch Live 24/7 World (${bcStandbyRoom})`}
+								</span>
+							</span>
+						</button>
+
+						<div class="menu-window-grid" data-testid="menu-body-control-grid">
+							{#each BODY_CONTROL_MENUS as bcMenu (bcMenu.id)}
+								<button
+									type="button"
+									class="menu-win-item"
+									class:active={ui.showBodyControlDrawer && ui.bcActiveSection === bcMenu.id}
+									data-testid={`menu-bc-${bcMenu.id}`}
+									title={bcMenu.description}
+									onclick={() => openBodyControlSection(bcMenu.id)}
+								>
+									<HudIcon
+										name={bcMenu.id === "operate"
+											? "cpu"
+											: bcMenu.id === "camera"
+												? "camera"
+												: bcMenu.id === "audio"
+													? "mic"
+													: bcMenu.id === "calibration"
+														? "sliders"
+														: bcMenu.id === "storage"
+															? "record"
+															: "plug"}
+										size={14}
+									/>
+									<span>{bcMenu.shortTitle}</span>
+								</button>
+							{/each}
+						</div>
+
+						<button
+							type="button"
+							class="menu-link-row"
+							data-testid="menu-protocol-direct-link"
+							onclick={() => {
+								hudWorkspace?.setMenuOpen(false);
+								ui.showConnectModal = true;
+							}}
+						>
+							<span class="menu-row-left">
+								<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
+								<HudIcon name="plug" size={15} />
+								<span>{bodyControlStatusText}</span>
+							</span>
+						</button>
 					</div>
-					<button
-						type="button"
-						class="menu-link-row"
-						onclick={() => {
-							hudWorkspace?.setMenuOpen(false);
-							ui.showConnectModal = true;
-						}}
-					>
-						<span class="menu-row-left">
-							<span class="status-pip" class:live={ui.snapshot.control.connected}></span>
-							<HudIcon name="plug" size={15} />
-							<span>{bodyControlStatusText}</span>
-						</span>
-					</button>
-				</div>
+				{/if}
 
 				<div class="menu-section">
 					<div class="menu-section-head">
@@ -2286,6 +2708,93 @@ const bodyControlStatusText = $derived(
 				</div>
 			</div>
 		</div>
+	{/if}
+
+	<!-- Pinned Physical Robot Live Camera HUD (auto-shown when physical hardware connects) -->
+	{#if ui.bcAuthenticated && bcPhysicalOnline && ui.pinPhysicalCamera}
+		<div class="phys-cam-hud" data-testid="physical-camera-hud">
+			<div class="phys-cam-head">
+				<span class="phys-cam-title">
+					<span class="phys-live-dot"></span>
+					LIVE PHYSICAL · {bcEffectiveRobotId}
+				</span>
+				<div class="phys-cam-actions">
+					<button
+						type="button"
+						class="phys-cam-btn"
+						onclick={() => {
+							if (!bcEffectiveRobotId) return;
+							void bcClient.requestJson("POST", "/api/snap", {
+								robot_id: bcEffectiveRobotId,
+							});
+						}}
+					>
+						Snap
+					</button>
+					<button
+						type="button"
+						class="phys-cam-btn stop"
+						onclick={() => {
+							if (!bcEffectiveRobotId) return;
+							void bcClient.requestJson("POST", "/api/stop", {
+								robot_id: bcEffectiveRobotId,
+							});
+						}}
+					>
+						STOP
+					</button>
+					<button
+						type="button"
+						class="phys-cam-btn"
+						onclick={() => openBodyControlSection("camera")}
+					>
+						Menu
+					</button>
+					<button
+						type="button"
+						class="phys-cam-btn"
+						aria-label="Hide physical camera HUD"
+						onclick={() => (ui.pinPhysicalCamera = false)}
+					>
+						✕
+					</button>
+				</div>
+			</div>
+			<div class="phys-cam-stage">
+				{#if ui.bcCameraFrameUrl}
+					<img src={ui.bcCameraFrameUrl} alt="Live physical robot camera" />
+				{:else}
+					<div class="phys-cam-empty">
+						Waiting for CSI camera frames from {bcEffectiveRobotId}…
+					</div>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	<!-- Unified Static Body Control Console Drawer -->
+	{#if ui.showBodyControlDrawer}
+		<BodyControlDrawer
+			client={bcClient}
+			status={ui.bcStatus}
+			authenticated={ui.bcAuthenticated}
+			activeSection={ui.bcActiveSection}
+			selectedRobotId={ui.bcSelectedRobotId}
+			pinPhysicalCamera={ui.pinPhysicalCamera}
+			drivePhysicalFromCockpit={ui.drivePhysicalFromCockpit}
+			cameraFrameUrl={ui.bcCameraFrameUrl}
+			onChangeSection={(sec) => (ui.bcActiveSection = sec)}
+			onSelectRobot={(rid) => (ui.bcSelectedRobotId = rid)}
+			onTogglePinPhysicalCamera={(next) => (ui.pinPhysicalCamera = next)}
+			onToggleDrivePhysical={(next) => (ui.drivePhysicalFromCockpit = next)}
+			onJoinLiveStandbyRoom={(room, lvl) => joinStandbyWorldRoom(room, lvl)}
+			onRefreshStatus={refreshBodyControlNow}
+			onAuthChanged={(auth) => {
+				ui.bcAuthenticated = auth;
+				if (!auth) ui.bcStatus = null;
+			}}
+			onClose={() => (ui.showBodyControlDrawer = false)}
+		/>
 	{/if}
 
 	<!-- External Body Control Connection Modal -->
@@ -6222,5 +6731,196 @@ const bodyControlStatusText = $derived(
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 		color: #7dd3fc;
+	}
+	.phys-cam-hud {
+		position: fixed;
+		top: 64px;
+		right: 16px;
+		z-index: 62;
+		width: min(360px, 90vw);
+		background: rgba(8, 15, 28, 0.92);
+		border: 1px solid rgba(34, 197, 94, 0.55);
+		border-radius: 12px;
+		box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+		overflow: hidden;
+		backdrop-filter: blur(8px);
+	}
+	.phys-cam-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 6px 10px;
+		background: rgba(20, 83, 45, 0.35);
+		border-bottom: 1px solid rgba(34, 197, 94, 0.25);
+		font-size: 11px;
+		font-weight: 700;
+		color: #dcfce7;
+	}
+	.phys-cam-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.phys-live-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		background: #22c55e;
+		box-shadow: 0 0 8px #22c55e;
+	}
+	.phys-cam-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.phys-cam-btn {
+		background: rgba(15, 23, 42, 0.8);
+		border: 1px solid rgba(148, 163, 184, 0.3);
+		color: #e2e8f0;
+		border-radius: 6px;
+		padding: 2px 7px;
+		font-size: 10.5px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.phys-cam-btn.stop {
+		background: #dc2626;
+		border-color: #f87171;
+		color: #fff;
+	}
+	.phys-cam-stage {
+		aspect-ratio: 4 / 3;
+		background: #020617;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.phys-cam-stage img {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	.phys-cam-empty {
+		padding: 16px;
+		text-align: center;
+		font-size: 11.5px;
+		color: #94a3b8;
+	}
+	.operator-gate-overlay {
+		position: fixed;
+		inset: 0;
+		z-index: 220;
+		background: radial-gradient(circle at 50% 25%, #0f172a 0%, #020617 75%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 20px;
+	}
+	.operator-gate-card {
+		width: min(430px, 94vw);
+		background: rgba(9, 15, 26, 0.96);
+		border: 1px solid rgba(56, 189, 248, 0.35);
+		border-radius: 16px;
+		padding: 28px 24px;
+		box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+		color: #e2e8f0;
+	}
+	.operator-gate-badge {
+		align-self: flex-start;
+		font-size: 10.5px;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		color: #38bdf8;
+		background: rgba(14, 165, 233, 0.14);
+		border: 1px solid rgba(56, 189, 248, 0.35);
+		border-radius: 6px;
+		padding: 3px 8px;
+	}
+	.operator-gate-card h1 {
+		margin: 0;
+		font-size: 20px;
+		font-weight: 800;
+		letter-spacing: 0.03em;
+		color: #f8fafc;
+	}
+	.operator-gate-desc {
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.5;
+		color: #94a3b8;
+	}
+	.operator-gate-probing {
+		font-size: 13px;
+		color: #38bdf8;
+		padding: 12px 0;
+	}
+	.operator-gate-error {
+		background: rgba(220, 38, 38, 0.2);
+		border: 1px solid rgba(248, 113, 113, 0.4);
+		color: #fca5a5;
+		border-radius: 8px;
+		padding: 8px 12px;
+		font-size: 12.5px;
+	}
+	.operator-gate-form {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.operator-gate-field {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		font-size: 12px;
+		font-weight: 600;
+		color: #cbd5e1;
+	}
+	.operator-gate-field input,
+	.operator-gate-advanced input {
+		background: rgba(15, 23, 42, 0.95);
+		border: 1px solid rgba(148, 163, 184, 0.3);
+		border-radius: 8px;
+		padding: 9px 11px;
+		color: #f8fafc;
+		font-size: 13.5px;
+	}
+	.operator-gate-advanced {
+		font-size: 11.5px;
+		color: #94a3b8;
+	}
+	.operator-gate-advanced summary {
+		cursor: pointer;
+		margin-bottom: 6px;
+	}
+	.operator-gate-advanced input {
+		width: 100%;
+		box-sizing: border-box;
+	}
+	.operator-gate-submit {
+		background: #0284c7;
+		border: 1px solid #38bdf8;
+		color: #ffffff;
+		border-radius: 9px;
+		padding: 10px 14px;
+		font-size: 13.5px;
+		font-weight: 700;
+		cursor: pointer;
+	}
+	.operator-gate-submit:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.operator-gate-public-link {
+		font-size: 12px;
+		color: #7dd3fc;
+		text-decoration: none;
+		margin-top: 4px;
+	}
+	.operator-gate-public-link:hover {
+		text-decoration: underline;
 	}
 </style>

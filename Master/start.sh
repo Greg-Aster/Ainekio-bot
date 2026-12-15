@@ -312,6 +312,15 @@ if command -v systemctl >/dev/null 2>&1 &&
   fi
 fi
 
+for tunnel_unit in ainekio-web-tunnel.service ainekio-robot-relay.service; do
+  if command -v systemctl >/dev/null 2>&1 &&
+     systemctl --user cat "$tunnel_unit" >/dev/null 2>&1; then
+    if systemctl --user --no-block start "$tunnel_unit" >/dev/null 2>&1; then
+      echo "  Cloudflare Tunnel: $tunnel_unit ensured"
+    fi
+  fi
+done
+
 if [[ "$LOCAL_DISCOVERY" == "1" ]]; then
   avahi-publish-service \
     --service \

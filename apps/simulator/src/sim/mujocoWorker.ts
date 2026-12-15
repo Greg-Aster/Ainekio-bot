@@ -2955,6 +2955,7 @@ function stepV1ControlFrame(): void {
 
 	const state: RobotTelemetryState = {
 		simTimeS: Math.round(mjData.time * 1000) / 1000,
+		deviceTimeUs: Number(nowUs),
 		stepMs,
 		armed: v1Armed,
 		enabledMask: v1Armed ? 0xff : 0,
@@ -3464,6 +3465,7 @@ function stepV3ControlFrame(): void {
 
 	const state: RobotTelemetryState = {
 		simTimeS: Math.round(mjData.time * 1000) / 1000,
+		deviceTimeUs: Number(nowUs),
 		stepMs,
 		armed: v3Armed,
 		enabledMask: v3Armed ? 0xfff : 0,
@@ -3648,6 +3650,7 @@ function stepOpenRobotControlFrame(openInst: OpenRobotInstance): void {
 
 	const state: RobotTelemetryState = {
 		simTimeS: Math.round(mjData.time * 1000) / 1000,
+		deviceTimeUs: Number(nowUs),
 		stepMs,
 		armed: openInst.armed,
 		enabledMask: openInst.armed ? (1 << maskBits) - 1 : 0,
@@ -4026,6 +4029,7 @@ function stepControlFrame(): void {
 
 	const state: RobotTelemetryState = {
 		simTimeS: Math.round(mjData.time * 1000) / 1000,
+		deviceTimeUs: Number(nowUs),
 		stepMs,
 		armed: lastArmed,
 		enabledMask: lastEnabledMask,

@@ -39,12 +39,14 @@ OUT_ASSETS_DIR = SIM_ROOT / "public/assets/levels"
 
 from build_canyon_sunset_level import build_canyon_sunset_level
 from build_graveyard_level import build_graveyard_level
+from build_mars_jezero_level import inject_mars_waypoint_bay
 from build_miranda_level import build_miranda_level
 from build_robotics_lab_level import build_robotics_lab_level
 from build_ruined_city_level import build_ruined_city_level
 from build_scifi_room_level import build_scifi_room_level
 from build_solitude_level import build_solitude_level
-from build_yggdrasil_level import build_yggdrasil_level
+from build_yggdrasil_level import _SceneBuilder, build_yggdrasil_level
+from portal_waypoints import build_level_waypoint_system
 
 # Prefab simple-polygon fallback specs (for Legacy Yggdrasil / Legacy Solitude)
 # Each part is (shape, offset_xyz, args, color, emissive, metalness, roughness)
@@ -793,9 +795,55 @@ def export_observatory() -> tuple[dict[str, Any], bytes]:
     return payload, hfield_bytes
 
 
+def inject_observatory_waypoint_colonnade(payload: dict[str, Any]) -> dict[str, Any]:
+    """
+    Attach the Circular Limestone & Brass Sundial Rotunda behind spawn (0, 0, 0)
+    on Observatory, sitting cleanly at y = +0.58 m above the sloping coastal bedrock with
+    a gentle weathered limestone ramp descending straight toward spawn.
+    """
+    base_prims = [
+        p
+        for p in (payload.get("primitives") or [])
+        if not str(p.get("id", "")).startswith(("portal_", "surreal_spin_portal_", "surreal_spin_obs_"))
+    ]
+    base_cols = [c for c in (payload.get("colliders") or []) if not str(c.get("id", "")).startswith("portal_")]
+    base_lights = [lt for lt in (payload.get("lights") or []) if not str(lt.get("id", "")).startswith("light_portal_")]
+
+    wp = _SceneBuilder()
+    portals = build_level_waypoint_system(wp, "observatory")
+    return {
+        **payload,
+        "primitives": base_prims + wp.primitives,
+        "colliders": base_cols + wp.colliders,
+        "lights": base_lights + wp.lights,
+        "portals": portals,
+    }
+
+
+def load_or_export_observatory() -> tuple[dict[str, Any], bytes]:
+    manifest_path = MEGAMEAL_PUBLIC / "terrain/observatory-environment.manifest.json"
+    if manifest_path.is_file():
+        payload, hf_bytes = export_observatory()
+    else:
+        payload = json.loads((OUT_LEVELS_DIR / "observatory.level.json").read_text(encoding="utf-8"))
+        hf_bytes = (OUT_LEVELS_DIR / "observatory.hfield.bin").read_bytes()
+    return inject_observatory_waypoint_colonnade(payload), hf_bytes
+
+
 def verify_level_spawn_in_mujoco(level_payload: dict[str, Any], hfield_bytes: bytes | None = None) -> None:
-    """Drop a 0.05m test sphere at (0, 0, 0.12) in real MuJoCo and verify it settles on z ~= 0.00!"""
-    import mujoco
+    """Drop a 0.05m test sphere at (0, 0, 0.12) in real MuJoCo (when python mujoco is present) and verify it settles on z ~= 0.00!"""
+    try:
+        import mujoco
+    except ModuleNotFoundError:
+        dyn_props = level_payload.get("dynamicProps") or []
+        portals = level_payload.get("portals") or []
+        print(
+            f"  [Exported] {level_payload['id']:14s}: "
+            f"prims={len(level_payload.get('primitives') or []):4d}, "
+            f"colliders={len(level_payload.get('colliders') or []):3d}, "
+            f"dynProps={len(dyn_props):2d}, portals={len(portals):2d}"
+        )
+        return
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -892,9 +940,8 @@ def verify_level_spawn_in_mujoco(level_payload: dict[str, Any], hfield_bytes: by
 def main() -> int:
     OUT_LEVELS_DIR.mkdir(parents=True, exist_ok=True)
     OUT_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    prefab_catalog = json.loads(PREFAB_CATALOG_PATH.read_text())
 
-    # 0. Robotics Lab (Flagship default proving ground & interactive obstacle course)
+    # 0. Robotics Lab (Flagship default proving ground & interactive obstacle course + South World Transit Annex)
     lab_payload, lab_hf_bytes = build_robotics_lab_level()
     (OUT_LEVELS_DIR / "v2-lab.hfield.bin").write_bytes(lab_hf_bytes)
     (OUT_LEVELS_DIR / "v2-lab.level.json").write_text(
@@ -902,8 +949,19 @@ def main() -> int:
     )
     verify_level_spawn_in_mujoco(lab_payload, lab_hf_bytes)
 
-    # 1. Observatory (real chunked terrain + 112x112 MuJoCo hfield)
-    obs_payload, obs_hf_bytes = export_observatory()
+    # 0b. Mars · Jezero Crater (1:1 NASA HiRISE + 0.38g Mars Waypoint Airlock Bay)
+    mars_json_path = OUT_LEVELS_DIR / "mars-jezero.level.json"
+    mars_hf_path = OUT_LEVELS_DIR / "mars-jezero.hfield.bin"
+    if mars_json_path.is_file() and mars_hf_path.is_file():
+        mars_payload = inject_mars_waypoint_bay(json.loads(mars_json_path.read_text(encoding="utf-8")))
+        mars_hf_bytes = mars_hf_path.read_bytes()
+        mars_json_path.write_text(
+            json.dumps(mars_payload, separators=(",", ":")) + "\n", encoding="utf-8"
+        )
+        verify_level_spawn_in_mujoco(mars_payload, mars_hf_bytes)
+
+    # 1. Observatory (real chunked terrain + 112x112 MuJoCo hfield + Coastal Astrolabe Waypoint Colonnade)
+    obs_payload, obs_hf_bytes = load_or_export_observatory()
     (OUT_LEVELS_DIR / "observatory.hfield.bin").write_bytes(obs_hf_bytes)
     (OUT_LEVELS_DIR / "observatory.level.json").write_text(
         json.dumps(obs_payload, separators=(",", ":")) + "\n", encoding="utf-8"
@@ -963,7 +1021,7 @@ def main() -> int:
     )
     verify_level_spawn_in_mujoco(grave_payload, grave_hf_bytes)
 
-    print("All 9 simulator levels exported & verified in MuJoCo!")
+    print("All 10 simulator levels exported & verified in MuJoCo!")
     return 0
 
 

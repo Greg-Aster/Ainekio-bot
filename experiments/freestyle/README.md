@@ -23,10 +23,10 @@
 
 ## Shared Inference Deployment
 
-Local Freestyle inference runs against the host's shared `llama-cpp.service` (`http://127.0.0.1:8080/v1`) rather than launching a duplicate base-model server; see [shared `llama.cpp` hosting](https://github.com/Greg-Aster/ainekio-os/blob/main/docs/robot/SYSTEM_ARCHITECTURE.md#shared-llamacpp-hosting):
+Local Freestyle inference runs against the host's shared `llama-cpp.service` (`http://127.0.0.1:8080/v1`) on a CPU-only preset (`device = none`, `gpu-layers = 0`, `0 MiB` GPU VRAM) rather than launching a duplicate server or competing with Ainekio OS GPU models; see [shared `llama.cpp` hosting](https://github.com/Greg-Aster/ainekio-os/blob/main/docs/robot/SYSTEM_ARCHITECTURE.md#shared-llamacpp-hosting):
 
-- Load `FREESTYLE_ADAPTER_FILE` (`adapter.F16.gguf`) on the shared unmerged BF16 Qwen3.5-0.8B base preset with global scale `0` and F16 K/V caches.
-- `generator.py` resolves the loaded adapter ID by path and supplies its per-request LoRA scale on `/v1/chat/completions`, leaving other cognitive roles on the same server unaffected.
+- **Current CPU preset (`freestyle-0.8b-cpu` / `environment-0.8b-base`):** Offline-merges `freestyle-curriculum-studya-adapter.F16.gguf` into `Qwen3.5-0.8B` (`base.BF16.gguf`) via `llama-export-lora` and quantizes to `Q4_K_M` (`ctx-size = 2048`, `threads = 7` physical cores, no `mmproj`, and no runtime `--lora-scaled` side-branch or per-request `/lora-adapters` lookup when `FREESTYLE_ADAPTER_FILE` is omitted). (`generator.py` still supports `--adapter-file` when evaluating unmerged candidate LoRAs during curriculum development.)
+- **Long-term zero-VRAM SBC target (Radxa Q6A):** Distill open-ended abstract natural-language choreography translation into an even smaller merged causal model (`135M–360M` / `0.5B` `Q4_0`) paired with a compact ~30-token positional motion DSL + compact integer posture header (replacing the 1,200-token observation JSON and 300-token verbose JSON array) so creative/unusual motion requests translate in `< 150 ms` on ARM SBC CPUs with zero VRAM.
 - Inspect generated programs without dispatching physical movement:
   ```python
   import asyncio

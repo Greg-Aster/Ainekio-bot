@@ -49,10 +49,20 @@ class IncompleteProgram(ValueError):
                        'usage':result.get('usage'),'elapsed_s':elapsed_s,'generator':identity}
 
 
+def _optional_path(value):
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return Path(value)
+
+
 class Generator:
     def __init__(self, endpoint, model, contract, model_file=None, adapter_file=None, *, big_brother=None):
         self.endpoint, self.model = endpoint.rstrip('/'), model
-        self.adapter_file = str(Path(adapter_file).resolve()) if adapter_file is not None else None
+        model_path = _optional_path(model_file)
+        adapter_path = _optional_path(adapter_file)
+        self.adapter_file = str(adapter_path.resolve()) if adapter_path is not None else None
         self.big_brother = big_brother
         self.system = (Path(contract)/'system.txt').read_text()
         tools = json.loads((Path(contract)/'tools.json').read_text())
@@ -66,8 +76,8 @@ class Generator:
         self.identity = {'model_alias':model,
                          'contract_sha256':hashlib.sha256(self.system.encode()).hexdigest(),
                          'tools_sha256':hashlib.sha256((Path(contract)/'tools.json').read_bytes()).hexdigest()}
-        if model_file is not None:
-            with Path(model_file).open('rb') as stream:
+        if model_path is not None:
+            with model_path.open('rb') as stream:
                 self.identity['configured_model_sha256']=hashlib.file_digest(stream,'sha256').hexdigest()
         if self.adapter_file is not None:
             with Path(self.adapter_file).open('rb') as stream:
@@ -350,8 +360,8 @@ if __name__ == '__main__':
     p.add_argument('--ssh-option', action='append', default=[], help='SSH option, e.g. HostName=10.77.42.1')
     p.add_argument('--model',required=True)
     p.add_argument('--contract',type=Path,required=True)
-    p.add_argument('--model-file',type=Path,help='Configured artifact identity for saved trial provenance')
-    p.add_argument('--adapter-file',type=Path,help='LoRA selected only for each Freestyle inference request')
+    p.add_argument('--model-file',type=_optional_path,help='Configured artifact identity for saved trial provenance')
+    p.add_argument('--adapter-file',type=_optional_path,help='LoRA selected only for each Freestyle inference request')
     p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8794)
     p.add_argument('--recordings',type=Path,help='Local SQLite store for requests and generated outputs')
     a=p.parse_args()

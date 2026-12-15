@@ -52,7 +52,7 @@ from .native import motor_force_range
 
 RECIPE = "microduck-mjlab-v1"
 UPSTREAM = Path(__file__).with_name("vendor") / "microduck_rl" / "UPSTREAM.json"
-TASK_REVISION = 21
+TASK_REVISION = 23
 DEFAULT_ACTOR_HIDDEN_DIMS = (128, 64, 32)
 DEFAULT_SNAG_PROB = 0.28
 _MIRROR_CACHE: dict[tuple[str, torch.dtype], tuple[torch.Tensor, ...]] = {}
@@ -252,6 +252,9 @@ class FootAction(ActionTerm):
         self.mean_foot_pos_m=self.foot_home_pos_m.unsqueeze(0).expand(env.num_envs,-1,-1).clone()
         self.mean_amp_q=torch.zeros((env.num_envs,4),dtype=torch.float32,device=env.device)
         self.mean_amp_z_m=torch.zeros((env.num_envs,4),dtype=torch.float32,device=env.device)
+        self.mean_lin_vel_xy=torch.zeros((env.num_envs,2),dtype=torch.float32,device=env.device)
+        self.turn_anchor_xy_w=torch.zeros((env.num_envs,2),dtype=torch.float32,device=env.device)
+        self.in_pure_turn=torch.zeros(env.num_envs,dtype=torch.bool,device=env.device)
         self.history_step=None
         self.coverage=torch.zeros(2,device=env.device)
         self.snag_prob=float(getattr(cfg,"snag_prob",0.0))
@@ -303,7 +306,12 @@ class FootAction(ActionTerm):
         self.logical[ids]=logical;self.targets[ids]=physical.to(self._raw.dtype)
         self.history[ids]=0
         self.mean_dq[ids]=0;self.prev_foot_pos_m[ids]=self.foot_home_pos_m;self.mean_foot_pos_m[ids]=self.foot_home_pos_m
-        self.mean_amp_q[ids]=0;self.mean_amp_z_m[ids]=0
+        self.mean_amp_q[ids]=0;self.mean_amp_z_m[ids]=0;self.mean_lin_vel_xy[ids]=0
+        self.in_pure_turn[ids]=False
+        if hasattr(self._entity.data,"root_link_pos_w"):
+            self.turn_anchor_xy_w[ids]=self._entity.data.root_link_pos_w[ids,:2].to(torch.float32)
+        else:
+            self.turn_anchor_xy_w[ids]=0.0
         positions=self._entity.data.joint_pos[:,self.joint_ids]
         self.sensors.reset(ids,positions[ids])
         if self._snag_enabled:
@@ -467,6 +475,8 @@ def make_config(config, num_envs=64, *, play=False, include_assembly=True, snag_
     twist.ranges.heading = None
     twist.rel_heading_envs = 0.
     twist.rel_standing_envs = 0.14
+    twist.rel_turn_in_place_envs = 0.28
+    twist.turn_in_place_min_frac = 0.20
     twist.ranges.lin_vel_x = (-.22,.26)
     twist.ranges.lin_vel_y = (-.08,.08)
     twist.ranges.ang_vel_z = (-1.2,1.2)
@@ -513,7 +523,8 @@ def make_config(config, num_envs=64, *, play=False, include_assembly=True, snag_
         "snag_clearance":RewardTermCfg(func=ainekio_mdp.snag_clearance,weight=1.4),
         "action_change":RewardTermCfg(func=ainekio_mdp.action_change,weight=-.042),
         "action_size":RewardTermCfg(func=ainekio_mdp.action_size,weight=-1.80),
-        "standing_pose":RewardTermCfg(func=ainekio_mdp.standing_pose,weight=-.90)})
+        "standing_pose":RewardTermCfg(func=ainekio_mdp.standing_pose,weight=-.90),
+        "is_terminated":RewardTermCfg(func=env_mdp.is_terminated,weight=-150.0)})
     cfg.rewards["body_ang_vel"].weight=-.005
     # Per-step cost budgets prevent one finite physics excursion from
     # dominating PPO returns. They do not alter plant state or motion limits.
@@ -666,7 +677,7 @@ def train(directory, config, *, iterations, num_envs=1024, device="cuda:0", seed
         agent.algorithm.symmetry_cfg={
             "use_data_augmentation":False,
             "use_mirror_loss":True,
-            "mirror_loss_coeff":0.35,
+            "mirror_loss_coeff":2.0,
             "data_augmentation_func":"gateway.neural_gait.microduck:mirror_symmetry_augmentation",
         }
         if resume:

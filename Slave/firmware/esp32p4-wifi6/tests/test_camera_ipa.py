@@ -165,6 +165,50 @@ int main(void) {
         self.assertEqual(render([x*g for x,g in zip(rgb,gains)]),
                          render([min(1,x*g) for x,g in zip(rgb,gains)]))
 
+    def test_low_light_gamma_floor_weighting_and_denoise_profile(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        ipa_path = root / 'components/ainekio_p4_media/ov5647_ipa.json'
+        generator = root / 'managed_components/espressif__esp_ipa/tools/config/esp_ipa_config.py'
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / 'ipa.c'
+            subprocess.run([sys.executable, '-B', str(generator), '-i', str(ipa_path),
+                            '-o', str(output), '-v', '1'], check=True, capture_output=True)
+            generated = output.read_text()
+        self.assertIn('.aen = &', generated)
+        self.assertIn('.adn = &', generated)
+        self.assertIn('.ian = &', generated)
+
+        config = json.loads(ipa_path.read_text())['OV5647']
+        gamma = config['aen']['gamma']
+        self.assertTrue(gamma['use_gamma_param'])
+        self.assertEqual(gamma['luma_env'], 'ae.luma.avg')
+        self.assertEqual(gamma['luma_min_step'], 4.0)
+        table = gamma['table']
+        self.assertEqual(len(table), 5)
+        lumas = [entry['luma'] for entry in table]
+        gammas = [entry['gamma_param'] for entry in table]
+        self.assertEqual(lumas, [14.0, 28.0, 48.0, 75.0, 120.0])
+        self.assertEqual(gammas, [0.48, 0.55, 0.63, 0.72, 0.82])
+        self.assertTrue(all(a < b for a, b in zip(lumas, lumas[1:])))
+        self.assertTrue(all(a < b for a, b in zip(gammas, gammas[1:])))
+
+        # Inverted mount: raw ISP rows 0..2 correspond to physical floor and
+        # horizon, whereas raw row 4 corresponds to the physical ceiling.
+        weights = config['ian']['luma']['ae']['weight']
+        self.assertEqual(len(weights), 25)
+        rows = [weights[r * 5:(r + 1) * 5] for r in range(5)]
+        ceiling_sum = sum(rows[4])
+        for floor_or_horizon in rows[:3]:
+            self.assertGreater(sum(floor_or_horizon), ceiling_sum)
+
+        bf = config['adn']['bf'][0]['param']
+        self.assertEqual(bf['level'], 7)
+        sharpen = config['aen']['sharpen'][0]['param']
+        self.assertEqual(sharpen['l_thresh'], 18)
+        self.assertEqual(sharpen['h_thresh'], 56)
+        self.assertAlmostEqual(sharpen['h_coeff'], 0.45)
+        self.assertAlmostEqual(sharpen['m_coeff'], 0.65)
+
 
 if __name__ == "__main__":
     unittest.main()

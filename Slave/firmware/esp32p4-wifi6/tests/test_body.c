@@ -2759,8 +2759,8 @@ static void thermal_cutoff_isolates_jammed_servo_and_rearms(void)
     walk.data.intent.data.walk.controls=1;
     walk.data.intent.data.walk.speed_percent=50;
     assert(execute(&walk)==ESP_OK);
-    /* Jam joint 6 (front-left shoulder, channel 6): during MicroDuck walking +
-     * reverse unsnag, error exceeds 20 deg (duty up to 1.25), tripping in ~5.7-9.5 s. */
+    /* Jam joint 6 (front-left shoulder, channel 6): during MicroDuck walking,
+     * sustained locked-rotor error trips I2t thermal cutoff cleanly. */
     shaft_blocked_mask=1U<<6;
     shaft_pulses[6]=shaft_prev_pulses[6]=last_written[6]+95.0;
     ainekio_p4_body_event_t e={0};
@@ -2904,7 +2904,7 @@ static void arrival_wait_deadlocks_broken(void)
     puts("Deadlock bounds: freestyle_frame (clamped), MOTION_CLIP/lay_down (-> idle), Curve, Stand (<=2 replans) and stand_hold_recover bounded.");
 }
 
-static void microduck_forward_snag_reverse_unsnag(void)
+static void microduck_forward_lag_preserves_twist_no_reverse_override(void)
 {
     reset();leveling_enabled=false;
     assert(ainekio_p4_joint_defaults(mapped_joints));
@@ -2915,8 +2915,8 @@ static void microduck_forward_snag_reverse_unsnag(void)
     retain_manual_reference();publish(body.pulses);
     shaft_measured_override=true;shaft_tracking_available=true;
     shaft_measured=ref.frame;
-    /* Pin joint 6 (front-left shoulder) 25 deg away with zero velocity so
-     * |pose - measured| > 1400 cd and velocity < 1000 cd/s continuously for 1800 ms. */
+    /* Pin joint 6 (front-left shoulder) 25 deg away with zero velocity to simulate
+     * sustained forward walk resistance well beyond the retired 1.8 s snag window. */
     shaft_measured.position[6]=ref.frame.position[6]+2500.f;
     shaft_measured.velocity[6]=0.f;
 
@@ -2925,28 +2925,93 @@ static void microduck_forward_snag_reverse_unsnag(void)
     walk.data.intent.data.walk.speed_percent=100;
     assert(execute(&walk)==ESP_OK);
 
-    /* Before 1800 ms (e.g. 1760 ms = 88 steps), forward twist remains active. */
-    advance(1760);
-    assert(body.microduck_unsnag_until_us==0 && body.microduck_cmd_twist[0]>0.05f);
+    /* Across 4.0 s (>= 3.5 s), firmware must faithfully preserve the requested
+     * forward twist {+0.26, 0, 0} with zero uncommanded {-0.45, 0, 0} reverse override. */
+    for(unsigned ms=0;ms<4000;ms+=20) {
+        advance(20);
+        assert(body.motion.kind==MOTION_WALK);
+        assert(fabsf(body.microduck_cmd_twist[0]-0.26f)<1e-5f);
+        assert(fabsf(body.microduck_cmd_twist[1])<1e-5f);
+        assert(fabsf(body.microduck_cmd_twist[2])<1e-5f);
+    }
+    puts("On-chip MicroDuck: 4.0 s forward walk with sustained joint lag preserves requested {+0.26, 0, 0} twist with zero reverse override.");
+}
 
-    /* At 1800 ms, autonomous reverse-unsnag engages with {-0.45f, 0.0f, 0.0f}. */
-    advance(40);
-    assert(body.microduck_unsnag_until_us>clock_us);
-    assert(fabsf(body.microduck_cmd_twist[0]-(-0.45f))<1e-5f);
-    assert(body.microduck_cmd_twist[1]==0.0f && body.microduck_cmd_twist[2]==0.0f);
+static void microduck_turn_in_place_lag_preserves_twist_no_reverse_override(void)
+{
+    const ainekio_walk_direction_t turns[2]={AINEKIO_WALK_TURN_LEFT,AINEKIO_WALK_TURN_RIGHT};
+    for(unsigned t=0;t<2;t++) {
+        const float expected_turn=turns[t]==AINEKIO_WALK_TURN_LEFT?1.0f:-1.0f;
+        reset();leveling_enabled=false;
+        assert(ainekio_p4_joint_defaults(mapped_joints));
+        ainekio_v2_walk_pose_t ref;
+        assert(ainekio_v2_walk_pose(0,(ainekio_v2_walk_controls_t){0,1},&ref));
+        assert(ainekio_p4_frame_pulses(&ref.frame,last_written));
+        memcpy(body.pulses,last_written,sizeof last_written);
+        retain_manual_reference();publish(body.pulses);
+        shaft_measured_override=true;shaft_tracking_available=true;
+        shaft_measured=ref.frame;
+        /* Pin front-left shoulder (j=6) 25 deg away with zero velocity during pure
+         * turn-in-place (dir_x=0, |dir_turn|=1.0) to simulate sustained stance-leg lag. */
+        shaft_measured.position[6]=ref.frame.position[6]+2500.f;
+        shaft_measured.velocity[6]=0.f;
 
-    /* Reverse unsnag holds for 1800 ms, then transitions to 2500 ms forward cooldown. */
-    advance(1760);
-    assert(body.microduck_unsnag_until_us>0 && fabsf(body.microduck_cmd_twist[0]-(-0.45f))<1e-5f);
-    advance(40);
-    assert(body.microduck_unsnag_until_us==0);
-    assert(body.microduck_unsnag_cooldown_until_us>clock_us);
-    assert(body.microduck_cmd_twist[0]>0.05f);
+        ainekio_command_t turn=command(8310+t,AINEKIO_INTENT_WALK);
+        turn.data.intent.data.walk.direction=turns[t];
+        turn.data.intent.data.walk.controls=1;
+        turn.data.intent.data.walk.speed_percent=100;
+        assert(execute(&turn)==ESP_OK);
 
-    /* During the 2500 ms cooldown, persistent snag does not re-enter reverse unsnag. */
-    advance(2000);
-    assert(body.microduck_unsnag_until_us==0 && body.microduck_cmd_twist[0]>0.05f);
-    puts("On-chip MicroDuck: 1.8 s forward snag enters 1.8 s {-0.45, 0, 0} reverse-unsnag followed by 2.5 s cooldown.");
+        /* Across 4.0 s (>= 3.5 s), firmware must preserve full {0, 0, +-1.0} turn
+         * twist on every step with zero uncommanded {-0.45, 0, 0} reverse override. */
+        for(unsigned ms=0;ms<4000;ms+=20) {
+            advance(20);
+            assert(body.motion.kind==MOTION_WALK);
+            assert(fabsf(body.microduck_cmd_twist[0])<1e-5f);
+            assert(fabsf(body.microduck_cmd_twist[1])<1e-5f);
+            assert(fabsf(body.microduck_cmd_twist[2]-expected_turn)<1e-5f);
+        }
+    }
+
+    /* Unobstructed turn-in-place with unavailable fourth-wire feedback keeps full turn rate. */
+    reset();leveling_enabled=false;
+    assert(ainekio_p4_joint_defaults(mapped_joints));
+    ainekio_v2_walk_pose_t ref;
+    assert(ainekio_v2_walk_pose(0,(ainekio_v2_walk_controls_t){0,1},&ref));
+    assert(ainekio_p4_frame_pulses(&ref.frame,last_written));
+    memcpy(body.pulses,last_written,sizeof last_written);
+    retain_manual_reference();publish(body.pulses);
+    shaft_sample_available=false;shaft_tracking_available=false;shaft_measured_override=false;
+    ainekio_command_t turn_nofb=command(8315,AINEKIO_INTENT_WALK);
+    turn_nofb.data.intent.data.walk.direction=AINEKIO_WALK_TURN_LEFT;
+    turn_nofb.data.intent.data.walk.controls=1;
+    turn_nofb.data.intent.data.walk.speed_percent=100;
+    assert(execute(&turn_nofb)==ESP_OK);
+    advance(3600);
+    assert(fabsf(body.microduck_cmd_twist[0])<1e-5f);
+    assert(fabsf(body.microduck_cmd_twist[1])<1e-5f);
+    assert(fabsf(body.microduck_cmd_twist[2]-1.0f)<1e-5f);
+
+    /* Intentional reverse walk preserves requested {-0.22, 0, 0} twist even with joint lag. */
+    reset();leveling_enabled=false;
+    assert(ainekio_p4_joint_defaults(mapped_joints));
+    assert(ainekio_p4_frame_pulses(&ref.frame,last_written));
+    memcpy(body.pulses,last_written,sizeof last_written);
+    retain_manual_reference();publish(body.pulses);
+    shaft_measured_override=true;shaft_tracking_available=true;
+    shaft_measured=ref.frame;
+    shaft_measured.position[6]=ref.frame.position[6]+2500.f;
+    shaft_measured.velocity[6]=0.f;
+    ainekio_command_t rev=command(8316,AINEKIO_INTENT_WALK);
+    rev.data.intent.data.walk.direction=AINEKIO_WALK_BACKWARD;
+    rev.data.intent.data.walk.controls=1;
+    rev.data.intent.data.walk.speed_percent=100;
+    assert(execute(&rev)==ESP_OK);
+    advance(3600);
+    assert(fabsf(body.microduck_cmd_twist[0]-(-0.22f))<1e-5f);
+    assert(fabsf(body.microduck_cmd_twist[1])<1e-5f);
+    assert(fabsf(body.microduck_cmd_twist[2])<1e-5f);
+    puts("On-chip MicroDuck: 4.0 s pure turn-in-place with joint lag preserves {0, 0, +-1.0} twist with zero reverse override; unavailable feedback and reverse walk stay unaffected.");
 }
 
 static void standing_catch_recovery_and_compliant_clamp(void)
@@ -3131,7 +3196,8 @@ int main(int argc,char **argv)
     standing_catch_recovery_and_compliant_clamp();
     thermal_cutoff_isolates_jammed_servo_and_rearms();
     arrival_wait_deadlocks_broken();
-    microduck_forward_snag_reverse_unsnag();
+    microduck_forward_lag_preserves_twist_no_reverse_override();
+    microduck_turn_in_place_lag_preserves_twist_no_reverse_override();
     generated_curve_ownership();
     admission_replies_keep_request_identity();
     controller_stop_and_receipts();

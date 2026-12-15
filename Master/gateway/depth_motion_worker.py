@@ -21,9 +21,9 @@ from uuid import uuid4
 import numpy as np
 
 if __package__:
-    from .depth_motion import align_source_gray, spatial_depth, track_ground_contact
+    from .depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
 else:  # Existing worker launches this file in its own interpreter.
-    from depth_motion import align_source_gray, spatial_depth, track_ground_contact
+    from depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
 
 
 OPTICAL_TO_FORWARD = np.array([[0., 0, 1, 0], [-1., 0, 0, 0],
@@ -206,6 +206,22 @@ class Estimator:
         self.frame_history = {}
         self.frame_poses = {}
         self.contacts = {}
+        self.obstacle_rings = {}
+
+    def reset(self, robot):
+        self.states.pop(robot, None)
+        if hasattr(self, "frames"):
+            self.frames.pop(robot, None)
+        if hasattr(self, "frame_history"):
+            self.frame_history.pop(robot, None)
+        if hasattr(self, "frame_poses"):
+            self.frame_poses.pop(robot, None)
+        if hasattr(self, "obstacle_rings"):
+            entry = self.obstacle_rings.pop(robot, None)
+            if isinstance(entry, dict) and entry.get("ring") is not None:
+                entry["ring"].reset()
+        if hasattr(self, "contacts"):
+            self.contacts = {k: v for k, v in self.contacts.items() if v.get("robotId") != robot}
 
     def depth(self, rgb, level, intrinsics):
         """Use the installed network and geometry solver, with fixed optics.
@@ -305,6 +321,8 @@ class Estimator:
                 except (RuntimeError, ValueError, cv2.error):
                     pass
         motion = None
+        pose = None
+        previous = None
         if tracking_error is None:
             pose = body_pose(state["pose"], config.get("cameraToBody"))
             previous = state.get("motion_sample")
@@ -395,6 +413,41 @@ class Estimator:
         preview[depth == 0] = 0
         preview = cv2.resize(preview, (320, round(320*rgb.shape[0]/rgb.shape[1])))
         png = cv2.imencode(".png", preview)[1].tobytes()
+        depth_spatial = spatial_depth(depth, state["intrinsics"],
+            units="estimated-metres", scale_source="learned-metric-estimate",
+            intrinsics_source="model-estimated-per-image-mode",
+            camera_to_body=config.get("cameraToBody"),
+            extrinsics_source="configured-transform" if config.get("cameraToBody") else "unavailable",
+            metric_accuracy_verified=False)
+        obstacle_rings = self.__dict__.setdefault("obstacle_rings", {})
+        ring_state = obstacle_rings.get(robot)
+        if ring_state is None:
+            ring_state = {"ring": EgocentricObstacleRing(), "epoch": request["epoch"], "reference": None}
+            obstacle_rings[robot] = ring_state
+        ring = ring_state["ring"]
+        now_s = float(request["received"])
+        if ring_state["epoch"] != request["epoch"]:
+            ring.reset()
+            ring_state["epoch"] = request["epoch"]
+            ring_state["reference"] = None
+        if tracking_error is None and config.get("cameraToBody") is not None and pose is not None:
+            if (ring_state["reference"] == state["reference"]
+                    and previous is not None and previous[0] == state["reference"]):
+                delta_pose = np.linalg.inv(previous[2]) @ pose
+                ring.advance_pose(
+                    float(delta_pose[0, 3]),
+                    float(delta_pose[1, 3]),
+                    float(math.atan2(delta_pose[1, 0], delta_pose[0, 0])),
+                    now_s,
+                )
+            elif ring_state["reference"] is not None:
+                ring.reset()
+            ring_state["reference"] = state["reference"]
+        else:
+            ring.reset()
+            ring_state["reference"] = None
+        ring.observe_spatial_depth(depth_spatial, now_s)
+        egocentric_ring = ring.snapshot(now_s)
         return dict(
             available=tracking_error is None, source="moge2-imu-landmark-odometry", scaleSource="learned-metric-estimate",
             reason="Camera tracking lost; new local reference established" if tracking_error else None,
@@ -420,12 +473,8 @@ class Estimator:
             intrinsics=state["intrinsics"].tolist(),
             depth=dict(units="estimated-metres", near=float(lo), far=float(hi),
                        median=float(np.median(good)), validFraction=float((depth > 0).mean())),
-            depthSpatial=spatial_depth(depth, state["intrinsics"],
-                units="estimated-metres", scale_source="learned-metric-estimate",
-                intrinsics_source="model-estimated-per-image-mode",
-                camera_to_body=config.get("cameraToBody"),
-                extrinsics_source="configured-transform" if config.get("cameraToBody") else "unavailable",
-                metric_accuracy_verified=False),
+            depthSpatial=depth_spatial,
+            egocentricObstacleRing=egocentric_ring,
             depthPreview="data:image/png;base64,"+base64.b64encode(png).decode(),
             inferenceMs=(time.perf_counter()-started)*1000)
 
@@ -573,14 +622,7 @@ def main():
                 request = json.loads(line)
                 if "reset" in request:
                     if estimator is not None:
-                        robot = request["reset"]
-                        estimator.states.pop(robot, None)
-                        estimator.frames.pop(robot, None)
-                        if hasattr(estimator, "frame_history"):
-                            estimator.frame_history.pop(robot, None)
-                        if hasattr(estimator, "frame_poses"):
-                            estimator.frame_poses.pop(robot, None)
-                        estimator.contacts = {k: v for k, v in estimator.contacts.items() if v.get("robotId") != robot}
+                        estimator.reset(request["reset"])
                     result = {"reset": True}
                 elif "range" in request:
                     if estimator is None:

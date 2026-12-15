@@ -34,6 +34,8 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 Image.MAX_IMAGE_PIXELS = None
 
@@ -71,6 +73,42 @@ CRATER_SRC_COL = 3998
 def smoothstep(edge0: float, edge1: float, x: np.ndarray | float) -> np.ndarray | float:
     t = np.clip((x - edge0) / max(1e-9, edge1 - edge0), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
+
+
+def inject_mars_waypoint_bay(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Idempotently attach the 0.38g Martian Rover Waypoint Airlock Bay behind spawn (0, 0, 0)."""
+    base_prims = [
+        p for p in (bundle.get("primitives") or []) if not str(p.get("id", "")).startswith(("portal_", "surreal_spin_portal_"))
+    ]
+    base_cols = [c for c in (bundle.get("colliders") or []) if not str(c.get("id", "")).startswith("portal_")]
+    base_lights = [lt for lt in (bundle.get("lights") or []) if not str(lt.get("id", "")).startswith("light_portal_")]
+
+    wp = _SceneBuilder()
+    # Regolith rover wheel-track markers leading south from Octavia E. Butler Touchdown Pad into the Airlock Bay
+    for ti, tz in enumerate((-1.55, -2.80)):
+        for side, tx in (("w", -1.05), ("e", 1.05)):
+            wp.add_cylinder(
+                f"portal_mars_marker_{ti}_{side}",
+                [tx, 0.14, tz],
+                0.08,
+                0.12,
+                0.28,
+                segments=8,
+                color="#f59e0b",
+                emissive="#d97706",
+                emissive_intensity=0.72,
+                metalness=0.55,
+                roughness=0.35,
+                solid=True,
+            )
+    portals = build_level_waypoint_system(wp, "mars_jezero")
+    return {
+        **bundle,
+        "primitives": base_prims + wp.primitives,
+        "colliders": base_cols + wp.colliders,
+        "lights": base_lights + wp.lights,
+        "portals": portals,
+    }
 
 
 def build_skybox_cubemap() -> None:
@@ -1473,6 +1511,7 @@ def build_mars_jezero_level() -> None:
         ],
     }
 
+    bundle = inject_mars_waypoint_bay(bundle)
     bundle_path = OUT_SIM_LEVELS_DIR / "mars-jezero.level.json"
     bundle_path.write_text(json.dumps(bundle, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Done! Wrote {bundle_path.name} ({bundle_path.stat().st_size / 1024:.1f} KB)")

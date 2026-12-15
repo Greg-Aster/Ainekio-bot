@@ -40,6 +40,7 @@ from typing import Any
 import numpy as np
 
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 
 # Center of the Stonehenge sanctuary & rolling plain
@@ -103,20 +104,26 @@ def terrain_height(x: float, z: float) -> float:
         # Keep a lower scenic view gap in the far South-West so twilight stars shine low
         h += (t * t) * 1.85 * ridge_var
 
+    # Smooth level meadow clearing behind spawn for the Open-Air Stone Arch Circle
+    wp_dx = max(0.0, abs(x) - 7.2)
+    wp_dz = max(0.0, -14.6 - z, z - 0.1)
+    wp_keep = 1.0 - math.exp(-((math.hypot(wp_dx, wp_dz) / 1.45) ** 2))
+    h *= wp_keep
+
     return float(h)
 
 
 def build_solitude_hfield() -> tuple[dict[str, Any], bytes]:
     """
-    Build the exact 111x111 MuJoCo heightfield binary for Solitude.
-    Covers Three.js x in [-17, +17] (34 m), z in [-11.6, +22.4] (34 m) centered on (0, 5.4).
+    Build the exact MuJoCo heightfield binary for Solitude.
+    Covers Three.js x in [-17, +17] (34 m), z in [-16.5, +24.5] (41 m) centered on (0, 4.0).
     """
     nrow = 111  # MuJoCo +Y (= Three +X)
-    ncol = 111  # MuJoCo +X (= Three +Z)
+    ncol = 133  # MuJoCo +X (= Three +Z)
     half_x = 17.0
-    half_z = 17.0
+    half_z = 20.5
     cx = RING_X
-    cz = RING_Z
+    cz = 4.0
 
     xs = np.linspace(cx - half_x, cx + half_x, nrow, dtype=np.float64)
     zs = np.linspace(cz - half_z, cz + half_z, ncol, dtype=np.float64)
@@ -918,6 +925,19 @@ def build_solitude_level() -> tuple[dict[str, Any], bytes]:
     b.add_light("light_west_whisper", [cx_w, cy_w + 1.1, cz_w], "#38bdf8", 1.8, 8.0)
     b.add_light("light_sw_lantern", [lx_s, ly_s + 1.2, lz_s], "#fdba74", 1.8, 7.5)
 
+    # Open-Air Meadow Circle of Curved Ancient Stonehenge Arches behind spawn
+    for fs_i, fz in enumerate((-0.95, -1.85, -2.75)):
+        b.add_box(
+            f"portal_south_flagstone_{fs_i}",
+            [0.04 * ((fs_i % 2) * 2 - 1), gy(0.0, fz) - 0.006, fz],
+            [0.64, 0.018, 0.48],
+            color="#6e7782",
+            roughness=0.92,
+            flat_shading=True,
+            solid=False,
+        )
+    portals = build_level_waypoint_system(b, "solitude")
+
     payload: dict[str, Any] = {
         "schemaVersion": 2,
         "id": "solitude",
@@ -936,5 +956,6 @@ def build_solitude_level() -> tuple[dict[str, Any], bytes]:
         "colliders": b.colliders,
         "hfield": hfield_spec,
         "lights": b.lights,
+        "portals": portals,
     }
     return payload, hfield_bytes

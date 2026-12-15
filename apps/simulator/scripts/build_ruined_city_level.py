@@ -28,11 +28,12 @@ from typing import Any
 import numpy as np
 from build_robotics_lab_level import _add_apriltag_stand
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 RUINS_CENTER_X = 0.0
-RUINS_CENTER_Z = 7.0
+RUINS_CENTER_Z = 3.5
 RUINS_HALF_X = 16.0
-RUINS_HALF_Z = 16.0
+RUINS_HALF_Z = 21.5
 
 
 def ruined_city_terrain_height(x: float, z: float) -> float:
@@ -65,19 +66,22 @@ def ruined_city_terrain_height(x: float, z: float) -> float:
         h = h * (1.0 - crater_profile) - 0.58 * crater_profile + rim_lip
 
     # Irregular non-square rubble & collapsed earth berms framing the rescue perimeter
-    ang = math.atan2(x - RUINS_CENTER_X, z - RUINS_CENTER_Z)
+    ang = math.atan2(x - 0.0, z - 7.0)
     perim_r = 12.6 + 1.65 * math.sin(ang * 3.0 - 0.4) + 0.85 * math.cos(ang * 5.0 + 0.7)
-    d_center = math.hypot(x - RUINS_CENTER_X, z - RUINS_CENTER_Z)
-    if d_center > perim_r:
+    d_center = math.hypot(x - 0.0, z - 7.0)
+    in_south_concourse = abs(x) < 8.0 and -16.8 <= z <= -5.2
+    if d_center > perim_r and not in_south_concourse:
         t = (d_center - perim_r) / 3.2
         h += (t * t) * (1.15 + 0.35 * math.sin(ang * 4.0))
+    if in_south_concourse:
+        h = min(h, 0.02)
 
     return float(h)
 
 
 def build_ruined_city_hfield() -> tuple[dict[str, Any], bytes]:
     nrow = 121
-    ncol = 121
+    ncol = 155
     xs = np.linspace(RUINS_CENTER_X - RUINS_HALF_X, RUINS_CENTER_X + RUINS_HALF_X, nrow, dtype=np.float64)
     zs = np.linspace(RUINS_CENTER_Z - RUINS_HALF_Z, RUINS_CENTER_Z + RUINS_HALF_Z, ncol, dtype=np.float64)
     grid = np.zeros((nrow, ncol), dtype=np.float64)
@@ -1054,13 +1058,30 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
     _add_apriltag_stand(b, "R3", 2.35, 18.6, yaw=-0.55, base_y=0.0)
 
     # =========================================================================
-    # ZONE 5 — SOUTH UTILITY PLATFORM & BUCKLED GIRDER ARCH (`TAG-R4`)
+    # ZONE 5 — SOUTH UTILITY PLATFORM & USAR METRO EVACUATION PORTAL CONCOURSE (`TAG-R4`)
     # =========================================================================
     b.add_box("south_utility_deck", [0.0, 0.11, -4.8], [3.2, 0.22, 2.2], color="#2c3340", solid=True)
     b.add_ramp("south_utility_ramp", 0.0, 0.0, -1.9, 0.0, 0.22, -3.75, width=1.25, thickness=0.08, color="#3f4756")
-    _add_apriltag_stand(b, "R4", 0.0, -5.3, yaw=0.0, base_y=0.22)
-    _add_fire_plume(b, "south_ruin_w", -4.4, 0.0, -4.6, scale=1.1)
-    _add_fire_plume(b, "south_ruin_e", 4.6, 0.0, -4.4, scale=1.05, with_light=False)
+    # Shift TAG-R4 to (-1.18, -4.85) balancing the subway survivor at (+1.05, -4.85) so central metro portal axis is clear!
+    _add_apriltag_stand(b, "R4", -1.18, -4.85, yaw=0.25, base_y=0.22)
+    _add_fire_plume(b, "south_ruin_w", -4.6, 0.0, -4.4, scale=1.05)
+    _add_fire_plume(b, "south_ruin_e", 4.8, 0.0, -4.4, scale=1.05, with_light=False)
+
+    # Auxiliary East/West approach ramps onto the +0.22 m USAR Metro Evacuation Concourse
+    for side, rx in (("w", -2.95), ("e", 2.95)):
+        b.add_ramp(
+            f"portal_metro_side_ramp_{side}",
+            rx,
+            0.0,
+            -3.55,
+            rx,
+            0.22,
+            -5.85,
+            width=1.15,
+            thickness=0.08,
+            color="#3f4756",
+        )
+    portals = build_level_waypoint_system(b, "ruined_city")
 
     # =========================================================================
     # 360-DEGREE TOWERING BURNING RUINED SKYLINE & REFINERY SMOKESTACKS
@@ -1075,8 +1096,8 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
         ("w_north", -21.5, 16.8, 7.4, 16.0, 5.6, 1.18, 1),
         ("w_mid", -22.5, 4.8, 8.2, 19.0, 6.0, 1.58, 3),
         ("w_south", -20.0, -6.8, 6.8, 13.8, 5.4, 2.10, 1),
-        ("s_east", 9.5, -16.5, 7.8, 16.2, 5.8, 2.85, 2),
-        ("s_west", -9.5, -16.8, 7.6, 15.4, 5.8, -2.85, 1),
+        ("s_east", 10.2, -21.5, 7.8, 16.2, 5.8, 2.85, 2),
+        ("s_west", -10.2, -21.8, 7.6, 15.4, 5.8, -2.85, 1),
     ]
     for spec in skyline_specs:
         _add_skyline_ruin(b, *spec)
@@ -1180,5 +1201,6 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
         "colliders": b.colliders,
         "hfield": hfield_spec,
         "lights": b.lights,
+        "portals": portals,
     }
     return payload, hfield_bytes

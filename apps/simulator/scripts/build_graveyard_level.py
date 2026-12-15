@@ -33,10 +33,11 @@ import numpy as np
 
 from build_robotics_lab_level import _add_apriltag_stand
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 
 CENTER_X = 0.0
-CENTER_Z = 7.0
+CENTER_Z = 4.5
 
 
 def _smooth_box(x: float, z: float, x0: float, x1: float, z0: float, z1: float, feather: float) -> float:
@@ -83,23 +84,29 @@ def graveyard_terrain_height(x: float, z: float) -> float:
     h += 0.22 * math.exp(-(sw_d ** 2))
 
     # Irregular scalloped moonlit moorland ridge (non-square organic boundary!)
-    ang = math.atan2(x - CENTER_X, z - CENTER_Z)
+    ang = math.atan2(x - 0.0, z - 7.0)
     ridge_radius = 12.2 + 1.8 * math.sin(ang * 3.0 + 0.6) + 0.9 * math.cos(ang * 5.0)
-    d_center = math.hypot(x - CENTER_X, z - CENTER_Z)
+    d_center = math.hypot(x - 0.0, z - 7.0)
     if d_center > ridge_radius:
         t = (d_center - ridge_radius) / 4.4
         moon_gap = 1.0 - 0.58 * math.exp(-((ang / 0.55) ** 2))
         h += (t * t) * 1.65 * moon_gap
 
+    # Smooth level moonlit moor clearing south-west of the Misty Fen Pond (+6.4, -3.4)
+    # for the Gothic Crypt & 8 Open Graves (`x in [-7.8, +4.9], z in [-14.8, -3.75]`)
+    cloister_pad = _smooth_box(x, z, -7.8, 4.9, -14.8, -3.75, 0.78)
+    approach_pad = _smooth_box(x, z, -2.4, 1.4, -4.0, 0.1, 0.75)
+    h *= (1.0 - max(cloister_pad, approach_pad))
+
     return float(h)
 
 
 def build_graveyard_hfield() -> tuple[dict[str, Any], bytes]:
-    """121x121 MuJoCo heightfield covering x in [-18, +18], z in [-11, +25] (36m x 36m)."""
+    """MuJoCo heightfield covering x in [-18, +18], z in [-16.5, +25.5] (36m x 42m)."""
     nrow = 121
-    ncol = 121
+    ncol = 141
     half_x = 18.0
-    half_z = 18.0
+    half_z = 21.0
 
     xs = np.linspace(CENTER_X - half_x, CENTER_X + half_x, nrow, dtype=np.float64)
     zs = np.linspace(CENTER_Z - half_z, CENTER_Z + half_z, ncol, dtype=np.float64)
@@ -737,6 +744,22 @@ def build_graveyard_level() -> tuple[dict[str, Any], bytes]:
         solid=False,
     )
 
+    # South Gothic Catacomb Waypoint Cloister (behind spawn, clear of SE Misty Fen Pond at (+6.4, -3.4)!)
+    for sc_i, (scx, scz) in enumerate(((0.0, -1.05), (-0.35, -1.95), (-0.80, -2.85), (-1.20, -3.55))):
+        b.add_box(
+            f"portal_cloister_cobble_{sc_i}",
+            [scx, gy(scx, scz) - 0.004, scz],
+            [0.92, 0.014, 0.58],
+            color="#475569" if sc_i % 2 == 0 else "#3f4a59",
+            roughness=0.92,
+            flat_shading=True,
+            solid=False,
+        )
+    _add_iron_lantern(b, "cloister_w", -3.05, 0.0, -3.70, with_light=False)
+    _add_iron_lantern(b, "cloister_e", 0.65, 0.0, -3.70, with_light=False)
+    _add_wisp(b, "cloister_teal", -1.25, 0.85, -8.35, cyan=True)
+    portals = build_level_waypoint_system(b, "graveyard")
+
     payload: dict[str, Any] = {
         "schemaVersion": 2,
         "id": "graveyard",
@@ -757,5 +780,6 @@ def build_graveyard_level() -> tuple[dict[str, Any], bytes]:
         "colliders": b.colliders,
         "hfield": hfield_spec,
         "lights": b.lights,
+        "portals": portals,
     }
     return payload, hfield_bytes

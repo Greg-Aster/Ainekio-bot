@@ -42,7 +42,7 @@ from experiments.freestyle.neural_pose.goals import (
     compile_goal_segments,
 )
 
-DEFAULT_GAIT_DIR = AINEKIO_ROOT / "build/neural-gait/microduck-v20-studya-p4"
+DEFAULT_GAIT_DIR = AINEKIO_ROOT / "build/neural-gait/microduck-v21-turn-p4"
 DEFAULT_POSE_DIR = AINEKIO_ROOT / "experiments/freestyle/artifacts/neural-pose-active"
 DEFAULT_MOTION_DB = AINEKIO_ROOT / "build/gateway/physical/motion-library.sqlite"
 DEFAULT_TRAINING_DATA = AINEKIO_ROOT / "experiments/freestyle/training-data"

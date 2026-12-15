@@ -39,6 +39,29 @@ from .auth import AuditLog, DashboardSession, DashboardSessions, LoginRateLimite
 
 MAX_REQUEST_BODY_BYTES = 16 * 1024
 SESSION_COOKIE = "ainekio_dashboard_session"
+DEFAULT_ALLOWED_WEB_ORIGINS = frozenset(
+    {
+        "https://simulator.ainek.io",
+        "https://ainek.io",
+        "https://www.ainek.io",
+        "https://body.ainek.io",
+    }
+)
+_LOOPBACK_ORIGIN_RE = re.compile(r"^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$")
+
+
+def is_allowed_cors_origin(origin: str | None) -> bool:
+    if not origin:
+        return False
+    clean = origin.strip().rstrip("/")
+    if clean in DEFAULT_ALLOWED_WEB_ORIGINS or _LOOPBACK_ORIGIN_RE.fullmatch(clean):
+        return True
+    extra = os.environ.get("AINEKIO_DASHBOARD_ALLOWED_ORIGINS", "").strip()
+    if extra:
+        allowed_extra = {item.strip().rstrip("/") for item in extra.split(",") if item.strip()}
+        if clean in allowed_extra:
+            return True
+    return False
 DEFAULT_TEST_TONE_VOLUME_PERCENT = 15
 PCM_S16_MAX = 32767
 TEST_TONE_FRAME_COUNT = 100
@@ -624,7 +647,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/session":
             session = self._require_session()
             if session is not None:
-                self._send_json({"csrf": session.csrf_token})
+                auto_tok = getattr(self, "_auto_session_token", None)
+                self._send_json(
+                    {"csrf": session.csrf_token, **({"token": auto_tok} if auto_tok else {})}
+                )
             return
         if path == "/api/status":
             if self._require_session() is None:
@@ -803,8 +829,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
+    def do_OPTIONS(self) -> None:
+        path = urlsplit(self.path).path
+        origin = self.headers.get("Origin")
+        if not path.startswith("/api/"):
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self._security_headers()
+            self.end_headers()
+            return
+        if origin and not self._origin_allowed_for_request(origin):
+            self._send_json({"error": "origin_not_allowed"}, status=HTTPStatus.FORBIDDEN)
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._security_headers()
+        self.end_headers()
+
+    def _origin_allowed_for_request(self, origin: str) -> bool:
+        clean = origin.strip().rstrip("/")
+        if is_allowed_cors_origin(clean):
+            return True
+        host = (self.headers.get("Host") or "").strip()
+        if host and clean in (f"http://{host}", f"https://{host}"):
+            return True
+        return False
+
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        origin = self.headers.get("Origin")
+        if origin and not self._origin_allowed_for_request(origin):
+            self._send_json({"error": "origin_not_allowed"}, status=HTTPStatus.FORBIDDEN)
+            return
         if path == "/api/login":
             self._login()
             return
@@ -1407,7 +1461,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if op == "start_headless":
                 return self.server.simulation.start_headless(payload, request_host=req_host, client_host=cli_host)
             if op == "stop_headless":
-                return self.server.simulation.stop_headless(request_host=req_host)
+                return self.server.simulation.stop_headless(
+                    request_host=req_host,
+                    manual_pause=bool(payload.get("manual_pause", True)),
+                )
+            if op == "set_standby":
+                return self.server.simulation.set_standby(payload, request_host=req_host, client_host=cli_host)
             if op == "revoke_token":
                 return self.server.simulation.revoke_virtual_token(robot_id, request_host=req_host)
             raise ValueError("Unsupported simulation operation")
@@ -1462,7 +1521,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.server.login_limiter.clear(address)
         token, session = self.server.sessions.create()
         self._send_json(
-            {"ok": True, "csrf": session.csrf_token},
+            {"ok": True, "csrf": session.csrf_token, "token": token},
             extra_headers={
                 "Set-Cookie": (
                     f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; "
@@ -1472,6 +1531,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
 
     def _session_token(self) -> str | None:
+        auth_header = self.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            bearer = auth_header[len("Bearer ") :].strip()
+            if bearer:
+                return bearer
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
@@ -1588,6 +1652,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "Set-Cookie",
                 f"{SESSION_COOKIE}={auto_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL_SECONDS}",
             )
+        origin = self.headers.get("Origin")
+        if origin and is_allowed_cors_origin(origin):
+            clean_origin = origin.strip().rstrip("/")
+            self.send_header("Access-Control-Allow-Origin", clean_origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-Ainekio-CSRF, Accept",
+            )
+            self.send_header(
+                "Access-Control-Expose-Headers",
+                "X-Ainekio-Camera-Counter, X-Ainekio-Camera-Epoch, X-Ainekio-Camera-Origin, X-Ainekio-Camera-Origin-Id",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",

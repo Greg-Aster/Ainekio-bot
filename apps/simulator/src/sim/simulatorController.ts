@@ -222,8 +222,8 @@ export class AinekioSimulatorController {
 	#levelId: SimulatorLevelId = "v2_lab";
 	#cameraMode: SimulatorCameraMode = "follow";
 	#engineMode: LocomotionEngineMode = "neural";
-	#neuralGaitModelId = "microduck-v20-studya-p4";
-	#neuralPoseModelId = "neural-pose-v8-calibrated";
+	#neuralGaitModelId = "microduck-v21-turn-p4";
+	#neuralPoseModelId = "neural-pose-v9-studya";
 	#neuralMotions: readonly NeuralMotionCatalogItem[] = [];
 	#controlMode: "standalone" | "body-control" = "standalone";
 	#bcUrl = DEFAULT_BODY_CONTROL_URL;
@@ -412,6 +412,7 @@ export class AinekioSimulatorController {
 	async start(): Promise<void> {
 		const initialLevel = await loadSimulatorLevel(this.#levelId);
 		const initialRobotDesc = getRobotModelDescriptor(this.#robotModel);
+		this.#interactions.setPortals(initialLevel.portals);
 		this.#worldAudio.setLevelAudio(initialLevel.audio);
 		this.#loadingMessage = `Loading ${initialRobotDesc.name} CAD rig & arena...`;
 		this.#emitSnapshot();
@@ -587,6 +588,7 @@ export class AinekioSimulatorController {
 			if (this.#levelId !== level.id) {
 				return;
 			}
+			this.#interactions.setPortals(level.portals);
 
 			// Load MuJoCo physics colliders/heightfield/props immediately while Three.js streams visuals
 			this.#postWorker({
@@ -1705,6 +1707,17 @@ export class AinekioSimulatorController {
 					Date.now(),
 					{
 						onPlaySfx: (sfx) => this.#worldAudio.playSfx(sfx),
+						onEnterPortal: (portal) => {
+							if (
+								this.#levelLoadInFlight > 0 ||
+								portal.targetLevelId === this.#levelId
+							) {
+								return;
+							}
+							this.sendStop(false);
+							this.#lastCommandLog = `Waypoint doorway -> ${portal.label}`;
+							void this.setLevel(portal.targetLevelId);
+						},
 						onShortCircuitHazard: (reason) => {
 							this.#worldAudio.playSystemSfx("short-circuit");
 							this.sendStop(true);
@@ -1884,6 +1897,10 @@ export class AinekioSimulatorController {
 		}
 		this.#cameraCaptureBusy = true;
 		try {
+			const renderPoseUs = this.#state?.deviceTimeUs ?? 0;
+			const capturedPoseUs =
+				renderPoseUs > 0 ? renderPoseUs : this.#lastImuTimestampUs;
+			const capturedBootId = this.#lastImuBootId;
 			const dims = cameraResolutionDimensions(resName);
 			const capture = await this.#viewport.captureChinCameraJpeg(
 				dims.width,
@@ -1903,6 +1920,11 @@ export class AinekioSimulatorController {
 				this.#bcWs &&
 				this.#bcWs.readyState === WebSocket.OPEN
 			) {
+				const frameCompletedUs =
+					this.#lastImuTimestampUs > 0 &&
+					capturedPoseUs > this.#lastImuTimestampUs
+						? this.#lastImuTimestampUs
+						: capturedPoseUs;
 				const jpegCopy = capture.jpeg.slice().buffer;
 				this.#postWorker(
 					{
@@ -1910,8 +1932,8 @@ export class AinekioSimulatorController {
 						origin,
 						originId,
 						res: resName.toUpperCase(),
-						frameCompletedUs: this.#lastImuTimestampUs,
-						bootId: this.#lastImuBootId,
+						frameCompletedUs,
+						bootId: capturedBootId,
 						jpeg: jpegCopy,
 					},
 					[jpegCopy],

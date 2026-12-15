@@ -47,7 +47,7 @@ static QueueHandle_t requests;
 static ainekio_p4_media_callbacks_t callbacks;
 static i2c_master_bus_handle_t bus;
 static bool enabled, suspended;
-static uint8_t fps = 2;
+static uint8_t fps = 3;
 static ainekio_camera_resolution_t resolution = AINEKIO_CAMERA_VGA;
 static ainekio_camera_resolution_t snapshot_resolution = AINEKIO_CAMERA_AUTO;
 static ainekio_camera_capture_t last_capture;
@@ -209,12 +209,13 @@ static int configure_automatic_sensor(capture_device_t *device, uint32_t maximum
         write_register(device->fd, 0x5001, sensor_awb | 1U) ||
         write_register(device->fd, 0x5002, sensor_wb_gain | 1U)) return -1;
     /* The pinned OV5647 driver exposes its AEC luminance target through
-     * V4L2_CID_EXPOSURE (not shutter time). Meter to 18% of linear full scale
-     * before the ISP's gamma/color processing, rather than the vendor's 80/255.
-     * This sets the desired brightness; AEC/AGC still choose shutter and gain
-     * continuously. Use the driver to keep all six AEC convergence thresholds
-     * consistent, including after a sensor-format reset. */
-    struct v4l2_ext_control target = {.id = V4L2_CID_EXPOSURE, .value = 46};
+     * V4L2_CID_EXPOSURE (not shutter time). Meter to ~22.7% (58/255) of linear
+     * full scale before the ISP's gamma/color processing, rather than the
+     * vendor's 80/255, lifting dark-room shadow SNR while retaining highlight
+     * headroom. This sets the desired brightness; AEC/AGC still choose shutter
+     * and gain continuously. Use the driver to keep all six AEC convergence
+     * thresholds consistent, including after a sensor-format reset. */
+    struct v4l2_ext_control target = {.id = V4L2_CID_EXPOSURE, .value = 58};
     struct v4l2_ext_controls controls = {
         .ctrl_class = V4L2_CTRL_CLASS_CAMERA, .count = 1, .controls = &target,
     };
@@ -276,6 +277,63 @@ static void failed(snapshot_t request, esp_err_t error)
     xSemaphoreGive(state_lock);
     if (current && callbacks.camera_failed && request.origin != AINEKIO_CAMERA_ORIGIN_NONE)
         callbacks.camera_failed(callbacks.context, request.session, request.origin, request.origin_id, error);
+}
+
+static void rotate_downsample_rgb565(const uint16_t *source, unsigned src_width, unsigned src_height,
+                                     uint16_t *dest, unsigned dst_width, unsigned dst_height)
+{
+    if (src_width == dst_width * 2U && src_height == dst_height * 2U) {
+        for (unsigned y = 0; y < dst_height; ++y) {
+            const unsigned sy0 = (dst_height - 1U - y) * 2U;
+            const uint16_t *row0 = source + (size_t)sy0 * src_width;
+            const uint16_t *row1 = row0 + src_width;
+            uint16_t *out = dest + (size_t)y * dst_width;
+            for (unsigned x = 0; x < dst_width; ++x) {
+                const unsigned sx0 = (dst_width - 1U - x) * 2U;
+                const uint16_t p0 = row0[sx0];
+                const uint16_t p1 = row0[sx0 + 1U];
+                const uint16_t p2 = row1[sx0];
+                const uint16_t p3 = row1[sx0 + 1U];
+                const unsigned r_avg = (((p0 >> 11) & 0x1fU) + ((p1 >> 11) & 0x1fU) +
+                                        ((p2 >> 11) & 0x1fU) + ((p3 >> 11) & 0x1fU) + 2U) >> 2;
+                const unsigned g_avg = (((p0 >> 5) & 0x3fU) + ((p1 >> 5) & 0x3fU) +
+                                        ((p2 >> 5) & 0x3fU) + ((p3 >> 5) & 0x3fU) + 2U) >> 2;
+                const unsigned b_avg = ((p0 & 0x1fU) + (p1 & 0x1fU) +
+                                        (p2 & 0x1fU) + (p3 & 0x1fU) + 2U) >> 2;
+                out[x] = (uint16_t)((r_avg << 11) | (g_avg << 5) | b_avg);
+            }
+        }
+        return;
+    }
+    for (unsigned y = 0; y < dst_height; ++y) {
+        const unsigned inv_y = dst_height - 1U - y;
+        const unsigned sy0 = (inv_y * src_height) / dst_height;
+        unsigned sy1 = ((inv_y + 1U) * src_height) / dst_height;
+        if (sy1 <= sy0) sy1 = sy0 + 1U;
+        uint16_t *out = dest + (size_t)y * dst_width;
+        for (unsigned x = 0; x < dst_width; ++x) {
+            const unsigned inv_x = dst_width - 1U - x;
+            const unsigned sx0 = (inv_x * src_width) / dst_width;
+            unsigned sx1 = ((inv_x + 1U) * src_width) / dst_width;
+            if (sx1 <= sx0) sx1 = sx0 + 1U;
+            unsigned r_sum = 0, g_sum = 0, b_sum = 0;
+            for (unsigned sy = sy0; sy < sy1; ++sy) {
+                const uint16_t *row = source + (size_t)sy * src_width;
+                for (unsigned sx = sx0; sx < sx1; ++sx) {
+                    const uint16_t px = row[sx];
+                    r_sum += (px >> 11) & 0x1fU;
+                    g_sum += (px >> 5) & 0x3fU;
+                    b_sum += px & 0x1fU;
+                }
+            }
+            const unsigned count = (sx1 - sx0) * (sy1 - sy0);
+            const unsigned half = count / 2U;
+            const unsigned r_avg = (r_sum + half) / count;
+            const unsigned g_avg = (g_sum + half) / count;
+            const unsigned b_avg = (b_sum + half) / count;
+            out[x] = (uint16_t)((r_avg << 11) | (g_avg << 5) | b_avg);
+        }
+    }
 }
 
 static void camera_task(void *unused)
@@ -448,14 +506,11 @@ static void camera_task(void *unused)
             /* The installed camera is upside down. Rotate the actual image,
              * before JPEG, so every consumer gets the same upright pixels.
              * RGB rotation preserves the sensor/ISP Bayer and exposure setup.
-             * Resized images fold rotation into the existing sampling pass;
-             * native stills reverse the dequeued buffer in place (no copy). */
+             * Resized images fold rotation into area/box-averaged RGB565
+             * downsampling; native stills reverse the dequeued buffer in place
+             * (no copy). */
             if (width != device.width || height != device.height) {
-                for (unsigned y = 0; y < height; ++y) {
-                    const uint16_t *row = source + ((height - 1U - y) * device.height / height) * device.width;
-                    for (unsigned x = 0; x < width; ++x)
-                        scaled[y * width + x] = row[(width - 1U - x) * device.width / width];
-                }
+                rotate_downsample_rgb565(source, device.width, device.height, scaled, width, height);
                 input = scaled;
             } else {
                 const size_t count = (size_t)width * height;

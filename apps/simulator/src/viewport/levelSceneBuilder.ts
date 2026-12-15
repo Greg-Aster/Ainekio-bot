@@ -1174,7 +1174,606 @@ function buildLabGraphicTexture(
 		return tex;
 	}
 
+	if (
+		primId.startsWith("portal_hub_sign_") ||
+		primId.startsWith("portal_door_sign_") ||
+		primId.startsWith("portal_eye_sign_")
+	) {
+		return buildPortalWaypointTexture(primId);
+	}
+
 	return undefined;
+}
+
+const DEFAULT_PORTAL_DEST = {
+	title: "ROBOTICS LAB",
+	sub: "HOME HUB · OBSTACLE COURSE",
+	badge: "HUB 00",
+	accent: "#38bdf8",
+} as const;
+
+const PORTAL_DEST_CATALOG: Readonly<
+	Record<
+		string,
+		{
+			readonly title: string;
+			readonly sub: string;
+			readonly badge: string;
+			readonly accent: string;
+		}
+	>
+> = {
+	v2_lab: DEFAULT_PORTAL_DEST,
+	mars_jezero: {
+		title: "MARS · JEZERO",
+		sub: "0.38g CRATER & KODIAK BUTTE",
+		badge: "WORLD 01",
+		accent: "#f97316",
+	},
+	observatory: {
+		title: "OBSERVATORY",
+		sub: "COASTAL CLIFF & STONE DOME",
+		badge: "WORLD 02",
+		accent: "#0ea5e9",
+	},
+	yggdrasil: {
+		title: "YGGDRASIL",
+		sub: "27m WORLD TREE & BIFROST",
+		badge: "WORLD 03",
+		accent: "#4ade80",
+	},
+	miranda: {
+		title: "MIRANDA WRECK",
+		sub: "DERELICT SHIP & DYING STAR",
+		badge: "WORLD 04",
+		accent: "#f43f5e",
+	},
+	solitude: {
+		title: "SOLITUDE",
+		sub: "STONEHENGE & LONE FIREFLY",
+		badge: "WORLD 05",
+		accent: "#fbbf24",
+	},
+	"sci-fi-room": {
+		title: "SCI-FI ROOM",
+		sub: "ASTRAL HOUSE & ORRERY",
+		badge: "WORLD 06",
+		accent: "#c084fc",
+	},
+	canyon_sunset: {
+		title: "SUNSET MESA",
+		sub: "6 TRAILS · GORGE & CHASMS",
+		badge: "WORLD 07",
+		accent: "#fb923c",
+	},
+	ruined_city: {
+		title: "RUINED CITY",
+		sub: "USAR FIRE & RESCUE SECTOR",
+		badge: "WORLD 08",
+		accent: "#eab308",
+	},
+	graveyard: {
+		title: "GRAVEYARD",
+		sub: "POST-HUMAN MOOR & CRYPT",
+		badge: "WORLD 09",
+		accent: "#2dd4bf",
+	},
+};
+
+type PortalSignMaterial =
+	| "lab-led"
+	| "nasa-kapton"
+	| "brass-plate"
+	| "runestone"
+	| "derelict-crt"
+	| "ancient-stone"
+	| "astral-glass"
+	| "wood-trail"
+	| "usar-stencil"
+	| "grave-tablet";
+
+type PortalHostTheme = {
+	readonly material: PortalSignMaterial;
+	readonly bgTop: string;
+	readonly bgBot: string;
+	readonly border: string;
+	readonly textPrimary: string;
+	readonly hubBanner: string;
+	readonly hubTitle: string;
+	readonly hubSub: string;
+	readonly actionVerb: string;
+	readonly serif: boolean;
+};
+
+const DEFAULT_PORTAL_HOST_THEME: PortalHostTheme = {
+	material: "lab-led",
+	bgTop: "#091426",
+	bgBot: "#050b16",
+	border: "#38bdf8",
+	textPrimary: "#f8fafc",
+	hubBanner: "AINEKIO PROVING LAB · AUTONOMOUS NAVIGATION",
+	hubTitle: "WORLD TRANSIT ANNEX",
+	hubSub: "9 ENRICHMENT WORLDS · WALK THROUGH ANY DOORWAY",
+	actionVerb: "WALK THROUGH DOORWAY",
+	serif: false,
+};
+
+const PORTAL_HOST_THEMES: Readonly<Record<string, PortalHostTheme>> = {
+	v2_lab: DEFAULT_PORTAL_HOST_THEME,
+	mars_jezero: {
+		material: "nasa-kapton",
+		bgTop: "#311c12",
+		bgBot: "#180d08",
+		border: "#f59e0b",
+		textPrimary: "#fff7ed",
+		hubBanner: "NASA · JZRO ROVER LANDER DECK",
+		hubTitle: "AIRLOCK TRANSIT RING",
+		hubSub: "ENTER ANY PRESSURIZED AIRLOCK TUBE TO DEPART",
+		actionVerb: "ENTER AIRLOCK HATCH",
+		serif: false,
+	},
+	observatory: {
+		material: "brass-plate",
+		bgTop: "#27313f",
+		bgBot: "#161d27",
+		border: "#eab308",
+		textPrimary: "#fefce8",
+		hubBanner: "CELESTIAL MERIDIAN · ARMILLARY ROTUNDA",
+		hubTitle: "SUNDIAL ARCHWAYS",
+		hubSub: "FOLLOW ANY BRASS MERIDIAN THROUGH ITS STONE ARCH",
+		actionVerb: "PASS THROUGH ARCH",
+		serif: true,
+	},
+	yggdrasil: {
+		material: "runestone",
+		bgTop: "#23362e",
+		bgBot: "#121f1a",
+		border: "#4ade80",
+		textPrimary: "#ecfdf5",
+		hubBanner: "ᛉ ᛟ · ROOTS OF THE NINE REALMS · ᛞ ᛉ",
+		hubTitle: "LIVING ROOT GATES",
+		hubSub: "PASS BENEATH ANY BRAIDED WORLD-TREE ROOT ARCH",
+		actionVerb: "CROSS ROOT BOUGH",
+		serif: true,
+	},
+	miranda: {
+		material: "derelict-crt",
+		bgTop: "#1f0b14",
+		bgBot: "#09040a",
+		border: "#f43f5e",
+		textPrimary: "#ffe4e6",
+		hubBanner: "⚠ AFT ESCAPE CAROUSEL · HULL BREACH EVAC ⚠",
+		hubTitle: "ESCAPE POD HATCHES",
+		hubSub: "BOARD ANY JETTISON POD HATCH TO ESCAPE WRECK",
+		actionVerb: "ENTER ESCAPE POD",
+		serif: false,
+	},
+	solitude: {
+		material: "ancient-stone",
+		bgTop: "#49535c",
+		bgBot: "#2a3137",
+		border: "#fbbf24",
+		textPrimary: "#fef3c7",
+		hubBanner: "☉ · ANCIENT MEADOW SANCTUARY · ☉",
+		hubTitle: "CIRCLE OF ARCHES",
+		hubSub: "PASS THROUGH ANY WEATHERED STONE ARCHWAY",
+		actionVerb: "PASS STONE ARCH",
+		serif: true,
+	},
+	"sci-fi-room": {
+		material: "astral-glass",
+		bgTop: "#1f194d",
+		bgBot: "#0d0a29",
+		border: "#fde68a",
+		textPrimary: "#f8fafc",
+		hubBanner: "✦ CHRONOS NEXUS · FLOATING STARGATE RINGS ✦",
+		hubTitle: "ASTRAL HALO RINGS",
+		hubSub: "STEP THROUGH ANY LEVITATING GOLDEN RING",
+		actionVerb: "STEP THROUGH RING",
+		serif: true,
+	},
+	canyon_sunset: {
+		material: "wood-trail",
+		bgTop: "#4d2716",
+		bgBot: "#2b130a",
+		border: "#fb923c",
+		textPrimary: "#ffedd5",
+		hubBanner: "★ SUNSET BADLANDS · CANYON TRAILHEAD ★",
+		hubTitle: "ROCK ARCHES & SHAFTS",
+		hubSub: "HIKE THROUGH ANY SANDSTONE ARCH OR MINE TUNNEL",
+		actionVerb: "ENTER CANYON ARCH",
+		serif: false,
+	},
+	ruined_city: {
+		material: "usar-stencil",
+		bgTop: "#27272a",
+		bgBot: "#141417",
+		border: "#facc15",
+		textPrimary: "#fefce8",
+		hubBanner: "USAR SECTOR 04 · EMERGENCY BREACH ROUTE",
+		hubTitle: "RUBBLE & CULVERT EXITS",
+		hubSub: "ENTER ANY BREACHED TUNNEL OR STORM CULVERT",
+		actionVerb: "ENTER BREACH TUNNEL",
+		serif: false,
+	},
+	graveyard: {
+		material: "grave-tablet",
+		bgTop: "#47525e",
+		bgBot: "#1f2730",
+		border: "#2dd4bf",
+		textPrimary: "#f1f5f9",
+		hubBanner: "† POST-HUMAN NECROPOLIS · SUNKEN TOMBS †",
+		hubTitle: "CRYPT & OPEN GRAVES",
+		hubSub: "ENTER THE CENTRAL CRYPT OR STEP INTO ANY OPEN GRAVE",
+		actionVerb: "DESCEND INTO GRAVE",
+		serif: true,
+	},
+};
+
+function paintMaterialBackdrop(
+	ctx: CanvasRenderingContext2D,
+	w: number,
+	h: number,
+	theme: PortalHostTheme,
+	accent: string,
+	seedBase: number,
+): void {
+	let seed = (seedBase ^ 0x9e3779b9) >>> 0;
+	const rand = () => {
+		seed = (seed * 1664525 + 1013904223) >>> 0;
+		return seed / 4294967296;
+	};
+
+	const grad = ctx.createLinearGradient(0, 0, 0, h);
+	grad.addColorStop(0, theme.bgTop);
+	grad.addColorStop(1, theme.bgBot);
+	ctx.fillStyle = grad;
+	ctx.fillRect(0, 0, w, h);
+
+	switch (theme.material) {
+		case "ancient-stone":
+		case "runestone":
+		case "grave-tablet": {
+			// Chiseled granite/bluestone mineral speckles + creeping bottom moss
+			for (let i = 0; i < 750; i += 1) {
+				ctx.fillStyle =
+					i % 2 === 0 ? "rgba(12, 18, 24, 0.34)" : "rgba(226, 232, 240, 0.13)";
+				ctx.fillRect(rand() * w, rand() * h, 2.4, 2.4);
+			}
+			const mossCol =
+				theme.material === "runestone"
+					? "rgba(34, 120, 74, 0.38)"
+					: "rgba(54, 96, 58, 0.36)";
+			for (let i = 0; i < 55; i += 1) {
+				ctx.fillStyle = mossCol;
+				ctx.beginPath();
+				ctx.arc(
+					rand() * w,
+					i < 38 ? h - rand() * 54 : rand() * 34,
+					6 + rand() * 15,
+					0,
+					Math.PI * 2,
+				);
+				ctx.fill();
+			}
+			// Chiseled sunken stone groove border (no synthetic tech bars!)
+			ctx.strokeStyle = "#0b0f14";
+			ctx.lineWidth = 10;
+			ctx.strokeRect(14, 14, w - 28, h - 28);
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 2.5;
+			ctx.strokeRect(24, 24, w - 48, h - 48);
+			break;
+		}
+		case "wood-trail": {
+			// Horizontal desert cedar plank seams, wood-grain waves, and iron corner bolts
+			ctx.strokeStyle = "rgba(18, 8, 4, 0.55)";
+			ctx.lineWidth = 3;
+			for (const py of [h * 0.33, h * 0.67]) {
+				ctx.beginPath();
+				ctx.moveTo(0, py);
+				ctx.lineTo(w, py);
+				ctx.stroke();
+			}
+			for (let y = 6; y < h; y += 7) {
+				ctx.strokeStyle =
+					rand() > 0.5 ? "rgba(251, 146, 60, 0.11)" : "rgba(15, 6, 3, 0.24)";
+				ctx.lineWidth = 1.4;
+				ctx.beginPath();
+				ctx.moveTo(0, y);
+				ctx.bezierCurveTo(
+					w * 0.33,
+					y + (rand() - 0.5) * 10,
+					w * 0.66,
+					y + (rand() - 0.5) * 10,
+					w,
+					y,
+				);
+				ctx.stroke();
+			}
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 5;
+			ctx.strokeRect(12, 12, w - 24, h - 24);
+			for (const [bx, by] of [
+				[26, 26],
+				[w - 26, 26],
+				[26, h - 26],
+				[w - 26, h - 26],
+			] as const) {
+				ctx.fillStyle = "#1c1917";
+				ctx.beginPath();
+				ctx.arc(bx, by, 7, 0, Math.PI * 2);
+				ctx.fill();
+			}
+			break;
+		}
+		case "brass-plate": {
+			// Engraved astronomical brass frame, corner rivets, and celestial degree arcs
+			ctx.strokeStyle = "#eab308";
+			ctx.lineWidth = 7;
+			ctx.strokeRect(10, 10, w - 20, h - 20);
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 2;
+			ctx.strokeRect(20, 20, w - 40, h - 40);
+			ctx.strokeStyle = "rgba(250, 204, 21, 0.18)";
+			ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.arc(w / 2, h / 2, h * 0.62, 0, Math.PI * 2);
+			ctx.stroke();
+			for (const [bx, by] of [
+				[26, 26],
+				[w - 26, 26],
+				[26, h - 26],
+				[w - 26, h - 26],
+			] as const) {
+				ctx.fillStyle = "#fde047";
+				ctx.beginPath();
+				ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+				ctx.fill();
+			}
+			break;
+		}
+		case "astral-glass": {
+			// Sacred-geometry golden filigree rings & diamond inlays
+			ctx.strokeStyle = "rgba(253, 230, 138, 0.25)";
+			ctx.lineWidth = 2;
+			ctx.beginPath();
+			ctx.arc(w / 2, h / 2, h * 0.44, 0, Math.PI * 2);
+			ctx.stroke();
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 4;
+			ctx.strokeRect(12, 12, w - 24, h - 24);
+			ctx.strokeStyle = "#fde68a";
+			ctx.lineWidth = 1.8;
+			ctx.strokeRect(20, 20, w - 40, h - 40);
+			break;
+		}
+		case "usar-stencil": {
+			// Weathered concrete/steel grit + bold yellow/black diagonal hazard tape
+			for (let i = 0; i < 420; i += 1) {
+				ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+				ctx.fillRect(rand() * w, rand() * h, 2, 2);
+			}
+			ctx.fillStyle = "#facc15";
+			ctx.fillRect(0, 0, w, 30);
+			ctx.fillRect(0, h - 26, w, 26);
+			ctx.fillStyle = "#111827";
+			for (let sx = -32; sx < w + 32; sx += 36) {
+				ctx.beginPath();
+				ctx.moveTo(sx, 0);
+				ctx.lineTo(sx + 18, 0);
+				ctx.lineTo(sx + 4, 30);
+				ctx.lineTo(sx - 14, 30);
+				ctx.closePath();
+				ctx.fill();
+				ctx.beginPath();
+				ctx.moveTo(sx, h - 26);
+				ctx.lineTo(sx + 18, h - 26);
+				ctx.lineTo(sx + 6, h);
+				ctx.lineTo(sx - 12, h);
+				ctx.closePath();
+				ctx.fill();
+			}
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 4;
+			ctx.strokeRect(10, 38, w - 20, h - 72);
+			break;
+		}
+		case "derelict-crt": {
+			// CRT horizontal scanlines + red emergency bulkhead corner brackets
+			ctx.fillStyle = "rgba(244, 63, 94, 0.07)";
+			for (let sy = 0; sy < h; sy += 6) {
+				ctx.fillRect(0, sy, w, 2);
+			}
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 4;
+			ctx.strokeRect(10, 10, w - 20, h - 20);
+			ctx.fillStyle = accent;
+			ctx.fillRect(10, 10, w - 20, 32);
+			break;
+		}
+		case "nasa-kapton": {
+			// Golden Kapton foil header strip + brushed titanium hex bolts
+			ctx.fillStyle = "#d97706";
+			ctx.fillRect(0, 0, w, 38);
+			ctx.fillStyle = accent;
+			ctx.fillRect(0, h - 28, w, 28);
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 4;
+			ctx.strokeRect(10, 46, w - 20, h - 82);
+			break;
+		}
+		default: {
+			// "lab-led": High-tech Robotics Lab telemetry board
+			ctx.fillStyle = accent;
+			ctx.fillRect(0, 0, w, 38);
+			ctx.fillRect(0, h - 30, w, 30);
+			ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+			ctx.lineWidth = 1;
+			for (let gx = 48; gx < w - 16; gx += 48) {
+				ctx.beginPath();
+				ctx.moveTo(gx, 42);
+				ctx.lineTo(gx, h - 34);
+				ctx.stroke();
+			}
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = 4;
+			ctx.strokeRect(10, 46, w - 20, h - 84);
+			break;
+		}
+	}
+}
+
+function buildPortalWaypointTexture(
+	primId: string,
+): THREE.CanvasTexture | undefined {
+	if (typeof document === "undefined") {
+		return undefined;
+	}
+	const stripped = primId.replace(/_(back|dup|\d+)$/, "");
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < stripped.length; i += 1) {
+		hash = Math.imul(hash ^ stripped.charCodeAt(i), 0x01000193) >>> 0;
+	}
+
+	if (stripped.startsWith("portal_hub_sign_")) {
+		const hostKey = stripped.replace("portal_hub_sign_", "");
+		const theme = PORTAL_HOST_THEMES[hostKey] ?? DEFAULT_PORTAL_HOST_THEME;
+		const w = 768;
+		const h = 256;
+		const canvas = document.createElement("canvas");
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return undefined;
+
+		paintMaterialBackdrop(ctx, w, h, theme, theme.border, hash);
+		const hasSolidHeader =
+			theme.material === "lab-led" ||
+			theme.material === "nasa-kapton" ||
+			theme.material === "derelict-crt";
+
+		ctx.textAlign = "center";
+		ctx.fillStyle = hasSolidHeader ? "#090d16" : theme.border;
+		ctx.font = theme.serif ? "bold 20px Georgia, serif" : "bold 20px monospace";
+		ctx.fillText(
+			theme.hubBanner,
+			w / 2,
+			theme.material === "usar-stencil" ? 58 : hasSolidHeader ? 26 : 54,
+		);
+
+		ctx.font = theme.serif
+			? "bold 50px Georgia, serif"
+			: "bold 50px sans-serif";
+		ctx.fillStyle = "#05070c";
+		ctx.fillText(theme.hubTitle, w / 2 + 2, 132 + 2);
+		ctx.fillStyle = theme.textPrimary;
+		ctx.fillText(theme.hubTitle, w / 2, 132);
+
+		ctx.fillStyle = theme.border;
+		ctx.font = theme.serif
+			? "italic 21px Georgia, serif"
+			: "bold 20px monospace";
+		ctx.fillText(theme.hubSub, w / 2, 184);
+
+		if (theme.material === "lab-led" || theme.material === "nasa-kapton") {
+			ctx.fillStyle = "#090d16";
+			ctx.font = "bold 16px monospace";
+			ctx.fillText(
+				"AUTONOMOUS WAYPOINT TRANSIT · 24/7 EXPLORATION",
+				w / 2,
+				h - 9,
+			);
+		}
+
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.needsUpdate = true;
+		return tex;
+	}
+
+	const isEye = stripped.startsWith("portal_eye_sign_");
+	const payload = stripped.replace(
+		isEye ? "portal_eye_sign_" : "portal_door_sign_",
+		"",
+	);
+	const sepIdx = payload.indexOf("__");
+	const hostKey = sepIdx >= 0 ? payload.slice(0, sepIdx) : "v2_lab";
+	const rawTarget = sepIdx >= 0 ? payload.slice(sepIdx + 2) : payload;
+	const targetKey = Object.keys(PORTAL_DEST_CATALOG).find((k) =>
+		rawTarget.startsWith(k),
+	);
+	const theme = PORTAL_HOST_THEMES[hostKey] ?? DEFAULT_PORTAL_HOST_THEME;
+	const dest =
+		(targetKey ? PORTAL_DEST_CATALOG[targetKey] : undefined) ??
+		DEFAULT_PORTAL_DEST;
+	const isHomeHub = targetKey === "v2_lab";
+
+	const w = isEye ? 448 : 576;
+	const h = 256;
+	const canvas = document.createElement("canvas");
+	canvas.width = w;
+	canvas.height = h;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) return undefined;
+
+	paintMaterialBackdrop(ctx, w, h, theme, dest.accent, hash);
+	const hasSolidHeader =
+		theme.material === "lab-led" ||
+		theme.material === "nasa-kapton" ||
+		theme.material === "derelict-crt";
+
+	ctx.textAlign = "center";
+	ctx.fillStyle = hasSolidHeader ? "#090d16" : dest.accent;
+	ctx.font = theme.serif ? "bold 18px Georgia, serif" : "bold 18px monospace";
+	const topCaption =
+		theme.material === "grave-tablet"
+			? isHomeHub
+				? "† CRYPT OF THE MAIN LAB †"
+				: "† OPEN TOMB PORTAL †"
+			: isHomeHub
+				? `${dest.badge} · RETURN TO ROBOTICS LAB`
+				: `${dest.badge} · ${theme.actionVerb}`;
+	ctx.fillText(
+		topCaption,
+		w / 2,
+		theme.material === "usar-stencil" ? 56 : hasSolidHeader ? 26 : 52,
+	);
+
+	ctx.font = theme.serif
+		? `bold ${isEye ? 42 : 48}px Georgia, serif`
+		: `bold ${isEye ? 44 : 50}px sans-serif`;
+	ctx.fillStyle = "#05070c";
+	ctx.fillText(dest.title, w / 2 + 2, 126 + 2);
+	ctx.fillStyle = theme.textPrimary;
+	ctx.fillText(dest.title, w / 2, 126);
+
+	ctx.fillStyle = dest.accent;
+	ctx.font = theme.serif
+		? `italic ${isEye ? 19 : 21}px Georgia, serif`
+		: `bold ${isEye ? 18 : 20}px monospace`;
+	ctx.fillText(dest.sub, w / 2, 174);
+
+	if (theme.material === "lab-led" || theme.material === "nasa-kapton") {
+		ctx.fillStyle = "#090d16";
+		ctx.font = "bold 16px monospace";
+		ctx.fillText(`▲ ${theme.actionVerb} ▲`, w / 2, h - 8);
+	} else if (theme.material !== "usar-stencil") {
+		ctx.fillStyle = theme.textPrimary;
+		ctx.font = theme.serif ? "bold 16px Georgia, serif" : "bold 16px monospace";
+		ctx.fillText(
+			theme.material === "grave-tablet" && isHomeHub
+				? "▼ ENTER GOTHIC CRYPT ▼"
+				: `▼ ${theme.actionVerb} ▼`,
+			w / 2,
+			218,
+		);
+	}
+
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.needsUpdate = true;
+	return tex;
 }
 
 async function buildHeightfieldTerrainMesh(
@@ -1525,6 +2124,7 @@ export class LevelSceneBuilder {
 			| "flame"
 			| "ember"
 			| "wisp"
+			| "portal-shimmer"
 			| "survivor-wave";
 	}> = [];
 	#pulsingLights: Array<{
@@ -1899,6 +2499,7 @@ export class LevelSceneBuilder {
 						);
 					const isLandmarkBeacon =
 						prim.id.includes("beacon") ||
+						prim.id.startsWith("portal_") ||
 						prim.id.includes("kodiak") ||
 						prim.id.includes("delta") ||
 						prim.id.includes("depot") ||
@@ -2009,6 +2610,15 @@ export class LevelSceneBuilder {
 						baseScale: mesh.scale.clone(),
 						seed: this.#spaceDrifters.length * 1.59 + 0.2,
 						mode: "wisp",
+					});
+				} else if (prim.id.startsWith("portal_shimmer_")) {
+					this.#spaceDrifters.push({
+						mesh,
+						basePos: mesh.position.clone(),
+						baseRot: mesh.rotation.clone(),
+						baseScale: mesh.scale.clone(),
+						seed: this.#spaceDrifters.length * 1.13 + 0.4,
+						mode: "portal-shimmer",
 					});
 				} else if (prim.id.startsWith("survivor_wave_arm_")) {
 					this.#spaceDrifters.push({
@@ -2597,6 +3207,13 @@ export class LevelSceneBuilder {
 					item.basePos.x + Math.sin(timeSec * 0.68 + item.seed) * 0.34,
 					item.basePos.y + Math.sin(timeSec * 1.42 + item.seed * 1.3) * 0.14,
 					item.basePos.z + Math.cos(timeSec * 0.54 + item.seed) * 0.34,
+				);
+			} else if (item.mode === "portal-shimmer") {
+				const pulse = 0.96 + 0.05 * Math.sin(timeSec * 2.4 + item.seed);
+				item.mesh.scale.set(
+					item.baseScale.x * pulse,
+					item.baseScale.y,
+					item.baseScale.z,
 				);
 			} else if (item.mode === "survivor-wave") {
 				item.mesh.rotation.z =

@@ -539,12 +539,12 @@ def build_yggdrasil_level() -> dict[str, Any]:
             roughness=0.25,
             solid=False,
         )
-    # Low glowing Bifrost edge guide curbs (24 mm high — robot feels bridge edges!)
+    # Low glowing Bifrost edge guide curbs (24 mm high — trimmed at z = -3.70 so south end opens onto the Waypoint Sanctuary!)
     for side, sx in (("left", 0.55), ("right", -0.55)):
         b.add_box(
             f"bifrost_curb_{side}",
-            [sx, 0.012, -1.55],
-            [0.045, 0.024, 8.86],
+            [sx, 0.012, -0.41],
+            [0.045, 0.024, 6.58],
             color="#94a3b8",
             emissive="#38bdf8",
             emissive_intensity=0.28,
@@ -1336,6 +1336,24 @@ def build_yggdrasil_level() -> dict[str, Any]:
     b.add_light("light_jotunheim", [-4.8, 1.3, 12.2], "#22d3ee", 2.0, 9.0)
     b.add_light("light_valhalla", [vx, 1.2, vz], "#fb923c", 2.0, 9.0)
 
+    # South Bifrost Nine-Realms Living Root-Arch Island (behind spawn along the Bifrost!)
+    from portal_waypoints import build_level_waypoint_system
+
+    for pier_x in (-4.4, 4.4):
+        for pier_z in (-5.6, -10.6):
+            b.add_cylinder(
+                f"portal_sea_pier_{int(abs(pier_x))}_{int(abs(pier_z))}",
+                [pier_x, -0.62, pier_z],
+                0.55,
+                0.78,
+                0.95,
+                segments=8,
+                color="#3b4553",
+                roughness=0.92,
+                solid=False,
+            )
+    portals = build_level_waypoint_system(b, "yggdrasil")
+
     return {
         "schemaVersion": 2,
         "id": "yggdrasil",
@@ -1352,6 +1370,7 @@ def build_yggdrasil_level() -> dict[str, Any]:
         "glbInstances": [],
         "colliders": b.colliders,
         "lights": b.lights,
+        "portals": portals,
         "water": {
             "y": -0.55,
             "size": 640,

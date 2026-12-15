@@ -241,12 +241,6 @@ typedef enum { MOTION_NONE, MOTION_POSE, MOTION_WALK, MOTION_CLIP, MOTION_FREEST
 #define STAND_CATCH_DEBOUNCE_US UINT64_C(1000000)
 #define STAND_COMPLIANT_CLAMP_DEG 2.0
 #define STAND_GOAL_WRITE_SHIFT_US 25U
-#define MICRODUCK_SNAG_ERROR_CD 1400.0F
-#define MICRODUCK_SNAG_VEL_CD_S 1000.0F
-#define MICRODUCK_SNAG_WINDOW_US UINT64_C(1800000)
-#define MICRODUCK_UNSNAG_DURATION_US UINT64_C(1800000)
-#define MICRODUCK_UNSNAG_COOLDOWN_US UINT64_C(2500000)
-#define MICRODUCK_UNSNAG_REVERSE_X (-0.45F)
 typedef struct {
     motion_kind_t kind;
     uint64_t connection, entry_start, entry_duration, started;
@@ -349,8 +343,6 @@ typedef struct {
     bool microduck_yaw_acquired;
     uint32_t microduck_steps;
     float microduck_stride_percent;
-    uint64_t microduck_snag_us[AINEKIO_BODY_JOINT_COUNT];
-    uint64_t microduck_unsnag_until_us, microduck_unsnag_cooldown_until_us;
     float microduck_cmd_twist[3];
 } body_state_t;
 static body_state_t body;
@@ -1259,9 +1251,6 @@ static esp_err_t start_motion_with_curve(const body_request_t *request, uint64_t
         body.microduck_yaw_zero=0.;
         body.microduck_yaw_acquired=false;
         body.microduck_steps=0;
-        memset(body.microduck_snag_us,0,sizeof body.microduck_snag_us);
-        body.microduck_unsnag_until_us=0;
-        body.microduck_unsnag_cooldown_until_us=0;
         memset(body.microduck_cmd_twist,0,sizeof body.microduck_cmd_twist);
         body.microduck_stride_percent=intent.data.walk.controls==1 ?
             (float)intent.data.walk.speed_percent :
@@ -1919,8 +1908,9 @@ static esp_err_t motion_frame(uint64_t now, bool *complete, ainekio_v2_frame_t *
                 frame.phase=walk->pose.frame.phase;
             } else {
                 ainekio_v2_frame_t measured=body.pose;
-                for(unsigned j=0;j<AINEKIO_BODY_JOINT_COUNT;j++)
+                for(unsigned j=0;j<AINEKIO_BODY_JOINT_COUNT;j++) {
                     measured.velocity[j]=step_dt>1e-4?(float)((body.pose.position[j]-body.microduck_prev_pose.position[j])/step_dt):0.F;
+                }
                 body.microduck_prev_pose=body.pose;
                 ainekio_p4_feedback_walk_frame(mapping.joints,&measured);
                 float q_rel[4]={1.F,0.F,0.F,0.F};
@@ -1953,53 +1943,6 @@ static esp_err_t motion_frame(uint64_t now, bool *complete, ainekio_v2_frame_t *
                     0.08F*dir_y*stride_scale,
                     1.00F*dir_turn*fminf(1.25F,fmaxf(0.5F,stride_scale)),
                 };
-                bool unsnag_active=false;
-                if(cmd_twist[0]<=0.05F) {
-                    memset(body.microduck_snag_us,0,sizeof body.microduck_snag_us);
-                    body.microduck_unsnag_until_us=0;
-                } else if(body.microduck_unsnag_until_us) {
-                    if(now<body.microduck_unsnag_until_us) {
-                        unsnag_active=true;
-                    } else {
-                        body.microduck_unsnag_until_us=0;
-                        memset(body.microduck_snag_us,0,sizeof body.microduck_snag_us);
-                        body.microduck_unsnag_cooldown_until_us=now+MICRODUCK_UNSNAG_COOLDOWN_US;
-                    }
-                } else if(now>=body.microduck_unsnag_cooldown_until_us) {
-                    const uint64_t snag_dt_us=(uint64_t)(fmin(step_dt,0.1)*1e6);
-                    bool triggered=false;
-                    for(unsigned j=0;j<AINEKIO_BODY_JOINT_COUNT;j++) {
-                        if(mapping.joints[j].channel<0) {
-                            body.microduck_snag_us[j]=0;
-                            continue;
-                        }
-                        const float err_cd=body.pose.position[j]-measured.position[j];
-                        const float vel_toward=(err_cd>=0.F?1.F:-1.F)*measured.velocity[j];
-                        if(fabsf(err_cd)>MICRODUCK_SNAG_ERROR_CD &&
-                           vel_toward<MICRODUCK_SNAG_VEL_CD_S) {
-                            body.microduck_snag_us[j]+=snag_dt_us;
-                            if(body.microduck_snag_us[j]>=MICRODUCK_SNAG_WINDOW_US)
-                                triggered=true;
-                        } else if(vel_toward>=MICRODUCK_SNAG_VEL_CD_S) {
-                            body.microduck_snag_us[j]=0;
-                        } else if(fabsf(err_cd)<=500.0F) {
-                            body.microduck_snag_us[j]=body.microduck_snag_us[j]>snag_dt_us ?
-                                body.microduck_snag_us[j]-snag_dt_us : 0;
-                        }
-                    }
-                    if(triggered) {
-                        memset(body.microduck_snag_us,0,sizeof body.microduck_snag_us);
-                        body.microduck_unsnag_until_us=now+MICRODUCK_UNSNAG_DURATION_US;
-                        unsnag_active=true;
-                    }
-                } else {
-                    memset(body.microduck_snag_us,0,sizeof body.microduck_snag_us);
-                }
-                if(unsnag_active) {
-                    cmd_twist[0]=MICRODUCK_UNSNAG_REVERSE_X;
-                    cmd_twist[1]=0.0F;
-                    cmd_twist[2]=0.0F;
-                }
                 memcpy(body.microduck_cmd_twist,cmd_twist,sizeof body.microduck_cmd_twist);
                 const ainekio_v2_microduck_model_t *active_model=
                     microduck_ram_model?microduck_ram_model:&ainekio_v2_microduck_default_model;
@@ -2010,7 +1953,7 @@ static esp_err_t motion_frame(uint64_t now, bool *complete, ainekio_v2_frame_t *
                     step_time_s,&measured,q_rel,gyro,accel,
                     cmd_twist,body.microduck_feet))
                     return ESP_ERR_INVALID_ARG;
-                const float xy_scale=unsnag_active?fmaxf(1.0F,stride_scale):stride_scale;
+                const float xy_scale=stride_scale;
                 const float z_scale=fmaxf(0.80F,fminf(1.35F,xy_scale));
                 for(unsigned leg=0;leg<4;leg++) {
                     scaled_feet[leg][0]=body.microduck_feet[leg][0]*xy_scale;

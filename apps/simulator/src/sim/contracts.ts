@@ -674,6 +674,20 @@ export type SceneWaterSpec = {
 	readonly opacity: number;
 };
 
+export type LevelPortalSpec = {
+	readonly id: string;
+	readonly targetLevelId: SimulatorLevelId;
+	readonly label: string;
+	readonly subtitle: string;
+	readonly accentHex: string;
+	/** Doorway threshold center [x, y, z] in Three.js world coordinates */
+	readonly posThree: readonly [number, number, number];
+	/** Doorway outward normal yaw in radians around Three +Y (0 = faces +Z, pi/2 = faces +X, -pi/2 = faces -X) */
+	readonly yawRad: number;
+	/** Oriented trigger half-extents [halfWidth, halfHeight, halfDepth] in doorway local frame */
+	readonly triggerHalfSizeThree: readonly [number, number, number];
+};
+
 export type WorldSfxId =
 	| "select"
 	| "soft"
@@ -758,6 +772,7 @@ export type LazyLevelBundle = {
 	readonly hfield?: ArenaHeightfield | undefined;
 	readonly lights: readonly SceneLightSpec[];
 	readonly water?: SceneWaterSpec | undefined;
+	readonly portals?: readonly LevelPortalSpec[] | undefined;
 };
 
 export type LevelDefinition = {
@@ -793,6 +808,7 @@ export type LevelDefinition = {
 	readonly glbInstances?: readonly SceneGlbInstanceSpec[] | undefined;
 	readonly lights?: readonly SceneLightSpec[] | undefined;
 	readonly water?: SceneWaterSpec | undefined;
+	readonly portals?: readonly LevelPortalSpec[] | undefined;
 	readonly audio?: LevelAudioSpec | undefined;
 	readonly robotSpawnMj: readonly [number, number, number];
 	readonly defaultCameraPos: readonly [number, number, number];
@@ -862,6 +878,7 @@ export type V2PhysicsConfig = {
 
 export type RobotTelemetryState = {
 	readonly simTimeS: number;
+	readonly deviceTimeUs?: number | undefined;
 	readonly stepMs: number;
 	readonly armed: boolean;
 	readonly enabledMask: number;

@@ -1,4 +1,4 @@
-"""End-to-end P4 firmware jam, I2t thermal cutoff, PCA9685 LEDn_OFF_H, deadlock bounds, and MicroDuck unsnag tests."""
+"""End-to-end P4 firmware jam, I2t thermal cutoff, PCA9685 LEDn_OFF_H, deadlock bounds, and MicroDuck twist preservation tests."""
 from __future__ import annotations
 
 import json
@@ -328,15 +328,16 @@ int main(void)
         }
     }
 
-    /* 2 & 3. End-stop jam outside [500, 2800] us (430 us while commanded to 320 us)
-     * zeroes ONLY PCA9685 LEDn_OFF_H = 0x10 on the jammed channel while keeping
-     * the other 11 channels active, aborts motion, and emits outputs_released: true. */
+    /* 2 & 3. Calibrated locked-rotor jam (1610 us while commanded to 1500 us,
+     * 18.33 deg error inside [500, 2800] us) zeroes ONLY PCA9685 LEDn_OFF_H = 0x10
+     * on the jammed channel while keeping the other 11 channels active, aborts
+     * motion, and emits outputs_released: true. */
     setup_fixture();
-    mapped_joints[0].home_us = 320;
+    mapped_joints[0].home_us = 1500;
     mapped_joints[0].home_cd = 0;
     mapped_joints[0].us_per_degree = 6.0f;
-    body.pulses[0] = 320;
-    plant_pulse_us[0] = 430.0;
+    body.pulses[0] = 1500;
+    plant_pulse_us[0] = 1610.0;
     plant_jammed_mask = 1U << 0;
     retain_manual_reference();
     publish(body.pulses);
@@ -460,7 +461,9 @@ int main(void)
         assert(pca_driver.state.fault == AINEKIO_PCA_FAULT_NONE);
     }
 
-    /* 5. On-chip MicroDuck enters 1.8 s reverse unsnag after 1.8 s forward leg snag. */
+    /* 5a. On-chip MicroDuck forward walk under sustained locked-rotor resistance
+     * preserves requested {+0.13, 0, 0} twist (zero uncommanded -0.45 reverse override)
+     * until jam_enabled I2t thermal cutoff isolates the jammed joint cleanly. */
     setup_fixture();
     plant_pulse_us[6] = 650.0;
     plant_jammed_mask = 1U << 6;
@@ -468,31 +471,56 @@ int main(void)
     ainekio_command_t md_walk = {.sequence = 905, .kind = AINEKIO_COMMAND_INTENT,
         .data.intent = {.kind = AINEKIO_INTENT_WALK}};
     md_walk.data.intent.data.walk.controls = 1;
-    md_walk.data.intent.data.walk.speed_percent = 100;
+    md_walk.data.intent.data.walk.speed_percent = 50;
     assert(ainekio_p4_body_execute(pca_driver.state.generation, 17, &md_walk) == ESP_OK);
-    unsigned snag_ms = 0;
-    while (snag_ms < 3000 && !body.microduck_unsnag_until_us) {
+    char md_terminal_notice[320] = {0};
+    unsigned fwd_trip_ms = 0;
+    while (fwd_trip_ms < 12000 && !body.thermal_cutoff_mask) {
         step_sim(20);
-        snag_ms += 20;
+        fwd_trip_ms += 20;
+        if (body.motion.kind == MOTION_WALK) {
+            assert(fabsf(body.microduck_cmd_twist[0] - 0.13f) < 1e-4f);
+            assert(body.microduck_cmd_twist[1] == 0.0f && body.microduck_cmd_twist[2] == 0.0f);
+        }
+        ainekio_p4_body_event_t ev;
+        while (ainekio_p4_body_event(&ev)) {
+            if (ev.outputs_released) {
+                assert(!ev.completed && ev.result == ESP_ERR_INVALID_STATE && ev.sequence == 905);
+                assert(ev.stalled_joints == (1U << 6));
+                assert(ainekio_p4_body_notice(&ev, 78, md_terminal_notice, sizeof md_terminal_notice));
+            }
+        }
     }
-    assert(body.microduck_unsnag_until_us > clock_us);
-    assert(snag_ms >= 1760 && snag_ms <= 1900);
-    assert(fabsf(body.microduck_cmd_twist[0] - (-0.45f)) < 1e-4f);
-    assert(body.microduck_cmd_twist[1] == 0.0f && body.microduck_cmd_twist[2] == 0.0f);
-    plant_jammed_mask = 0;
-    unsigned unsnag_ms = 0;
-    while (unsnag_ms < 2200 && body.microduck_unsnag_until_us > clock_us) {
-        step_sim(20);
-        unsnag_ms += 20;
-    }
-    assert(unsnag_ms >= 1780 && unsnag_ms <= 1840);
-    step_sim(20);
-    assert(body.microduck_unsnag_until_us == 0);
-    assert(body.microduck_cmd_twist[0] > 0.05f);
-    assert(body.microduck_unsnag_cooldown_until_us > clock_us);
+    assert(body.thermal_cutoff_mask == (1U << 6));
+    assert(body.motion.kind == MOTION_NONE);
+    assert(fwd_trip_ms >= 3500 && fwd_trip_ms <= 11000);
+    assert((pca_regs[0x06U + 4U * 6U + 3U] & 0x10U) == 0x10U);
+    assert(md_terminal_notice[0] != '\0');
 
-    printf("{\"trip_ms\":%u,\"lay_ms\":%u,\"snag_ms\":%u,\"unsnag_ms\":%u,\"nonterminal\":%s,\"terminal\":%s}\n",
-           trip_ms, lay_ms, snag_ms, unsnag_ms, nonterminal_notice, terminal_notice);
+    /* 5b. On-chip MicroDuck pure turn-in-place with sustained joint lag (>= 3.5 s)
+     * preserves requested {0, 0, +0.5} twist with zero uncommanded reverse override. */
+    setup_fixture();
+    plant_pulse_us[6] = body.pulses[mapped_joints[6].channel] - 250.0;
+    plant_jammed_mask = 1U << 6;
+    for (unsigned warm = 0; warm < 10; warm++) { clock_us += 20000; sample_adc(); }
+    ainekio_command_t md_turn = {.sequence = 906, .kind = AINEKIO_COMMAND_INTENT,
+        .data.intent = {.kind = AINEKIO_INTENT_WALK}};
+    md_turn.data.intent.data.walk.direction = AINEKIO_WALK_TURN_LEFT;
+    md_turn.data.intent.data.walk.controls = 1;
+    md_turn.data.intent.data.walk.speed_percent = 50;
+    assert(ainekio_p4_body_execute(pca_driver.state.generation, 17, &md_turn) == ESP_OK);
+    unsigned turn_preserved_ms = 0;
+    while (turn_preserved_ms < 4000) {
+        step_sim(20);
+        turn_preserved_ms += 20;
+        assert(body.motion.kind == MOTION_WALK);
+        assert(fabsf(body.microduck_cmd_twist[0]) < 1e-4f);
+        assert(body.microduck_cmd_twist[1] == 0.0f);
+        assert(fabsf(body.microduck_cmd_twist[2] - 0.5f) < 1e-4f);
+    }
+
+    printf("{\"trip_ms\":%u,\"lay_ms\":%u,\"fwd_trip_ms\":%u,\"turn_preserved_ms\":%u,\"nonterminal\":%s,\"terminal\":%s,\"md_terminal\":%s}\n",
+           trip_ms, lay_ms, fwd_trip_ms, turn_preserved_ms, nonterminal_notice, terminal_notice, md_terminal_notice);
     return 0;
 }
 '''
@@ -592,15 +620,16 @@ class P4JamAndThermalIntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(payload["trip_ms"], 8000)
             self.assertLessEqual(payload["trip_ms"], 10000)
             self.assertLess(payload["lay_ms"], 20000)
-            self.assertGreaterEqual(payload["snag_ms"], 1760)
-            self.assertLessEqual(payload["snag_ms"], 1900)
-            self.assertGreaterEqual(payload["unsnag_ms"], 1780)
-            self.assertLessEqual(payload["unsnag_ms"], 1840)
+            self.assertGreaterEqual(payload["fwd_trip_ms"], 3500)
+            self.assertLessEqual(payload["fwd_trip_ms"], 11000)
+            self.assertEqual(payload["turn_preserved_ms"], 4000)
 
             nonterminal = payload["nonterminal"]
             terminal = payload["terminal"]
+            md_terminal = payload["md_terminal"]
             validate_control_message(nonterminal)
             validate_control_message(terminal)
+            validate_control_message(md_terminal)
             self.assertEqual(nonterminal["name"], "servo_stall")
             self.assertEqual(nonterminal["joint_mask"], 1)
             self.assertFalse(nonterminal["outputs_released"])
@@ -608,6 +637,10 @@ class P4JamAndThermalIntegrationTests(unittest.TestCase):
             self.assertEqual(terminal["seq"], 901)
             self.assertEqual(terminal["joint_mask"], 1)
             self.assertTrue(terminal["outputs_released"])
+            self.assertEqual(md_terminal["name"], "servo_stall")
+            self.assertEqual(md_terminal["seq"], 905)
+            self.assertEqual(md_terminal["joint_mask"], 64)
+            self.assertTrue(md_terminal["outputs_released"])
 
 
 if __name__ == "__main__":

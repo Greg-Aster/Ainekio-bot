@@ -36,6 +36,7 @@ import math
 from typing import Any
 
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 
 def build_scifi_room_level() -> dict[str, Any]:
@@ -723,6 +724,9 @@ def build_scifi_room_level() -> dict[str, Any]:
     b.add_light("light_entry_champagne", [0.0, 1.6, 0.8], "#fef08a", 2.0, 9.0)
     b.add_light("light_mirror_bridge", [0.0, 1.2, 9.5], "#60a5fa", 2.2, 10.0)
 
+    # South Floating Lily-Pad Causeways & Levitating Golden Stargate Rings (wall-less over the astral sea!)
+    portals = build_level_waypoint_system(b, "sci-fi-room")
+
     return {
         "schemaVersion": 2,
         "id": "sci-fi-room",
@@ -739,6 +743,7 @@ def build_scifi_room_level() -> dict[str, Any]:
         "glbInstances": [],
         "colliders": b.colliders,
         "lights": b.lights,
+        "portals": portals,
         "water": {
             "y": -0.65,
             "size": 640,

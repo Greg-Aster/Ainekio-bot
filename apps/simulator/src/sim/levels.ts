@@ -501,6 +501,7 @@ export async function loadSimulatorLevel(
 		hfield: bundle.hfield,
 		lights: bundle.lights,
 		water: bundle.water,
+		portals: bundle.portals ?? base.portals,
 	};
 	lazyBundleCache.set(id, hydrated);
 	return hydrated;

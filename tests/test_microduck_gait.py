@@ -220,7 +220,10 @@ class MicroduckTaskTests(unittest.TestCase):
         self.assertEqual(set(cfg.observations["actor"].terms),{"sensors"})
         self.assertEqual(set(cfg.commands),{"twist"})
         self.assertNotIn("action_rate_weight",cfg.curriculum)
+        self.assertEqual(cfg.commands["twist"].rel_turn_in_place_envs,0.28)
+        self.assertEqual(cfg.commands["twist"].turn_in_place_min_frac,0.20)
         self.assertEqual(cfg.commands["twist"].ranges.lin_vel_x,(-.22,.26))
+        self.assertEqual(cfg.commands["twist"].ranges.lin_vel_y,(-.08,.08))
         self.assertEqual(cfg.commands["twist"].ranges.ang_vel_z,(-1.2,1.2))
         self.assertEqual(cfg.episode_length_s,40.)
         from gateway.neural_gait import microduck_mdp
@@ -369,6 +372,84 @@ class MicroduckTaskTests(unittest.TestCase):
         with patch.object(mdp.mdp,'feet_air_time',return_value=torch.zeros(4)):
             self.assertTrue(bool((mdp.tracked_air_time(env)==0).all()))
 
+    def test_pure_turn_tracking_penalizes_forward_drift_and_preserves_in_place_yaw(self):
+        import torch
+        from types import SimpleNamespace
+        from gateway.neural_gait import microduck_mdp as mdp
+        command=torch.tensor([[0.,0.,1.0]]).expand(3,-1)
+        actual=torch.tensor([[0.,0.,0.9],[0.06,0.,0.9],[0.,0.,0.]])
+        curriculum=SimpleNamespace(widths=torch.tensor([.10,.07,.30]),
+                                   score_sum=torch.zeros(3),score_count=torch.zeros(3),elapsed=torch.zeros(3))
+        robot=SimpleNamespace(root_link_lin_vel_b=torch.cat((actual[:,:2],torch.zeros(3,1)),-1),
+            root_link_ang_vel_b=torch.cat((torch.zeros(3,2),actual[:,2:]),-1),
+            projected_gravity_b=torch.tensor([[0.,0.,-1.]]).expand(3,-1))
+        env=SimpleNamespace(scene={'robot':SimpleNamespace(data=robot)},
+            command_manager=SimpleNamespace(get_command=lambda name:command),
+            curriculum_manager=SimpleNamespace(get_term_cfg=lambda name:SimpleNamespace(func=curriculum)),
+            extras={'log':{}})
+        reward=mdp.tracking_twist(env)
+        self.assertGreater(float(reward[0]),1.2)
+        self.assertLess(float(reward[1]),0.)
+        self.assertGreater(float(reward[0]-reward[1]),2.0)
+        self.assertEqual(float(reward[2]),0.)
+        self.assertAlmostEqual(float(env.extras['log']['Tracking/pure_turn_drift_m_s']),0.02,places=5)
+        self.assertAlmostEqual(float(env.extras['log']['Tracking/pure_turn_anchor_m']),0.0,places=5)
+
+    def test_pure_turn_pivot_anchor_penalizes_world_excursion_and_rewards_restoring_velocity(self):
+        import torch
+        from types import SimpleNamespace
+        from gateway.neural_gait import microduck_mdp as mdp
+        # 4 envs in pure turn: [0]=anchored on pivot, [1]=drifted 6 cm & still,
+        # [2]=drifted 6 cm moving back toward pivot, [3]=drifted 6 cm moving away from pivot.
+        command=torch.tensor([[0.,0.,1.0]]).expand(4,-1)
+        actual=torch.tensor([[0.,0.,0.9]]).expand(4,-1)
+        pos_w=torch.tensor([[1.0,2.0,0.06],[1.06,2.0,0.06],[1.06,2.0,0.06],[1.06,2.0,0.06]])
+        vel_w=torch.tensor([[0.,0.,0.],[0.,0.,0.],[-0.06,0.,0.],[0.06,0.,0.]])
+        curriculum=SimpleNamespace(widths=torch.tensor([.10,.07,.30]),
+                                   score_sum=torch.zeros(4),score_count=torch.zeros(4),elapsed=torch.zeros(4))
+        body_mock=SimpleNamespace(O=torch.zeros(2),origin=torch.zeros(4,3),
+                                  forward=lambda q:(torch.zeros(4,4,3),torch.ones(4,4,dtype=torch.bool)),
+                                  q0=torch.zeros(4,3))
+        feet=SimpleNamespace(
+            body=body_mock,
+            sensors=SimpleNamespace(joint=torch.zeros(4,12),joint_velocity=torch.zeros(4,12)),
+            mean_lin_vel_xy=torch.zeros(4,2),
+            turn_anchor_xy_w=torch.tensor([[1.0,2.0]]).expand(4,-1).clone(),
+            in_pure_turn=torch.ones(4,dtype=torch.bool),
+        )
+        robot=SimpleNamespace(
+            root_link_lin_vel_b=torch.cat((actual[:,:2],torch.zeros(4,1)),-1),
+            root_link_ang_vel_b=torch.cat((torch.zeros(4,2),actual[:,2:]),-1),
+            root_link_pos_w=pos_w,
+            root_link_lin_vel_w=vel_w,
+            projected_gravity_b=torch.tensor([[0.,0.,-1.]]).expand(4,-1),
+        )
+        env=SimpleNamespace(
+            scene={'robot':SimpleNamespace(data=robot)},
+            action_manager=SimpleNamespace(get_term=lambda name:feet),
+            command_manager=SimpleNamespace(get_command=lambda name:command),
+            curriculum_manager=SimpleNamespace(get_term_cfg=lambda name:SimpleNamespace(func=curriculum)),
+            extras={'log':{}},
+        )
+        reward=mdp.tracking_twist(env)
+        # Anchored turn pays full reward; 6 cm world excursion turns strongly negative even at zero body drift.
+        self.assertGreater(float(reward[0]),2.0)
+        self.assertLess(float(reward[1]),-1.0)
+        # Restoring velocity toward pivot beats stationary excursion, which beats outward drift.
+        self.assertGreater(float(reward[2]),float(reward[1])+0.25)
+        self.assertLess(float(reward[3]),float(reward[1])-0.25)
+        self.assertAlmostEqual(float(env.extras['log']['Tracking/pure_turn_anchor_m']),0.045,places=5)
+        # Transitioning out of pure_turn snaps anchor to current world XY and clears in_pure_turn.
+        env.command_manager=SimpleNamespace(get_command=lambda name:torch.tensor([[0.15,0.,0.]]).expand(4,-1))
+        mdp.tracking_twist(env)
+        self.assertFalse(bool(feet.in_pure_turn.any()))
+        torch.testing.assert_close(feet.turn_anchor_xy_w,pos_w[:,:2])
+        # First step re-entering pure_turn snaps anchor to current world XY with zero excursion.
+        env.command_manager=SimpleNamespace(get_command=lambda name:command)
+        mdp.tracking_twist(env)
+        self.assertTrue(bool(feet.in_pure_turn.all()))
+        self.assertAlmostEqual(float(env.extras['log']['Tracking/pure_turn_anchor_m']),0.0,places=6)
+
     def test_disturbance_curriculum_starts_at_zero_and_only_updates_completed_rows(self):
         import torch
         from types import SimpleNamespace
@@ -513,7 +594,8 @@ class MicroduckTaskTests(unittest.TestCase):
                                 current_contact_time=torch.tensor([[.22,.22,.22,.22],[2.0,.22,.22,.22]]))
         drag_env=SimpleNamespace(
             scene={'robot':SimpleNamespace(data=robot),'feet_ground_contact':SimpleNamespace(data=contact)},
-            action_manager=SimpleNamespace(get_term=lambda name:feet),
+            action_manager=SimpleNamespace(get_term=lambda name:feet,
+                action=torch.zeros(2,12),prev_action=torch.zeros(2,12)),
             command_manager=SimpleNamespace(get_command=lambda name:command),
             curriculum_manager=SimpleNamespace(get_term_cfg=lambda name:SimpleNamespace(func=curriculum)))
         cost=mdp.standing_pose(drag_env)

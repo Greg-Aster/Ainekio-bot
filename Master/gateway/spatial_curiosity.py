@@ -553,6 +553,11 @@ class SpatialCuriosityTracker:
                 )
 
         affordances.sort(key=lambda entry: (-float(entry.get("noveltyScore", 0.0)), str(entry.get("id", ""))))
+        obstacle_ring = (
+            _extract_egocentric_obstacle_ring(locomotion_measurement)
+            if isinstance(locomotion_measurement, Mapping)
+            else None
+        )
 
         return {
             "headingDeg": record.heading_deg,
@@ -577,6 +582,7 @@ class SpatialCuriosityTracker:
             "affordances": affordances[:10],
             "blockedSectors": blocked_sectors,
             "openSectors": open_sectors,
+            **({"egocentricObstacleRing": obstacle_ring} if obstacle_ring is not None else {}),
         }
 
 
@@ -628,14 +634,69 @@ def _extract_box_range_meters(
     return round(median, 2)
 
 
+def _extract_egocentric_obstacle_ring(
+    locomotion_measurement: Mapping[str, object],
+) -> dict[str, object] | None:
+    position = locomotion_measurement.get("position")
+    ring: object = None
+    if isinstance(position, Mapping):
+        if position.get("reason") == "measurement_session_changed":
+            return None
+        ring = position.get("egocentricObstacleRing")
+    if ring is None:
+        ring = locomotion_measurement.get("egocentricObstacleRing")
+    if not (
+        isinstance(ring, Mapping)
+        and ring.get("schema") == "ainekio-egocentric-ring-v1"
+        and isinstance(ring.get("sectors"), list)
+        and len(ring["sectors"]) == 12
+    ):
+        return None
+    return {
+        "schema": "ainekio-egocentric-ring-v1",
+        "available": bool(ring.get("available")),
+        "sectorCount": int(ring.get("sectorCount", 12)),
+        "sectorWidthDeg": float(ring.get("sectorWidthDeg", 30.0)),
+        "minClearanceMetres": ring.get("minClearanceMetres"),
+        "nearestSector": ring.get("nearestSector"),
+        "nearestBearingDeg": ring.get("nearestBearingDeg"),
+        "sectors": [dict(sec) for sec in ring["sectors"] if isinstance(sec, Mapping)],
+    }
+
+
+def _extract_ring_forward_clearance_meters(
+    locomotion_measurement: Mapping[str, object],
+) -> float | None:
+    ring = _extract_egocentric_obstacle_ring(locomotion_measurement)
+    if ring is None or ring.get("available") is not True:
+        return None
+    forward_distances: list[float] = []
+    for entry in ring["sectors"]:
+        if entry.get("sector") not in (0, 1, 11):
+            continue
+        dist = entry.get("distanceMetres")
+        if (
+            isinstance(dist, (int, float))
+            and not isinstance(dist, bool)
+            and math.isfinite(float(dist))
+            and float(dist) >= 0.0
+        ):
+            forward_distances.append(float(dist))
+    return min(forward_distances) if forward_distances else None
+
+
 def _extract_free_floor_meters(locomotion_measurement: Mapping[str, object]) -> float | None:
+    ring_forward = _extract_ring_forward_clearance_meters(locomotion_measurement)
     position = locomotion_measurement.get("position")
     if isinstance(position, Mapping):
         if position.get("available") is True:
             for key in ("freeFloorMeters", "forwardClearanceMeters", "maxGroundRangeMeters"):
                 val = position.get(key)
                 if isinstance(val, (int, float)) and math.isfinite(float(val)) and float(val) >= 0:
-                    return round(float(val), 2)
+                    clearance = float(val)
+                    if ring_forward is not None:
+                        clearance = min(clearance, ring_forward)
+                    return round(clearance, 2)
         if position.get("reason") != "measurement_session_changed":
             depth_spatial = position.get("depthSpatial")
             if (
@@ -668,7 +729,11 @@ def _extract_free_floor_meters(locomotion_measurement: Mapping[str, object]) -> 
                         else:
                             mid = len(samples) // 2
                             clearance = samples[mid] if len(samples) % 2 == 1 else (samples[mid - 1] + samples[mid]) * 0.5
+                        if ring_forward is not None:
+                            clearance = min(clearance, ring_forward)
                         return round(clearance, 2)
+    if ring_forward is not None:
+        return round(ring_forward, 2)
     target = locomotion_measurement.get("target")
     if isinstance(target, Mapping) and target.get("available") is True:
         val = target.get("distanceMeters", target.get("rangeMeters"))

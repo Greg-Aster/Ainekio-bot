@@ -1440,6 +1440,246 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 ws_srv.close()
                 await ws_srv.wait_closed()
 
+    async def test_cross_origin_static_body_control_bearer_auth_and_cors_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pw_store = DashboardPasswordStore(tmp_path / "auth.json")
+            pw_store.set_password("static-web-secret-2026")
+            token_store = RobotTokenStore(tmp_path / "tokens.json")
+            gw = GatewayService(GatewayServiceConfig(tokens={}), token_store=token_store)
+            srv = start_dashboard_server(
+                "127.0.0.1",
+                0,
+                gateway=gw,
+                event_loop=asyncio.get_running_loop(),
+                password_store=pw_store,
+                token_store=token_store,
+            )
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            port = int(srv.server_address[1])
+            try:
+                def run_http():
+                    # 1. Preflight from https://simulator.ainek.io succeeds
+                    c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c1.request(
+                        "OPTIONS",
+                        "/api/status",
+                        headers={
+                            "Origin": "https://simulator.ainek.io",
+                            "Access-Control-Request-Method": "POST",
+                            "Access-Control-Request-Headers": "Authorization, X-Ainekio-CSRF, Content-Type",
+                        },
+                    )
+                    r1 = c1.getresponse()
+                    r1.read()
+                    acao = r1.getheader("Access-Control-Allow-Origin")
+                    c1.close()
+
+                    # 2. Untrusted cross-origin POST is rejected with 403
+                    c_bad = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c_bad.request(
+                        "POST",
+                        "/api/login",
+                        body=json.dumps({"password": "static-web-secret-2026"}),
+                        headers={"Origin": "https://evil.example", "Content-Type": "application/json"},
+                    )
+                    r_bad = c_bad.getresponse()
+                    r_bad.read()
+                    c_bad.close()
+
+                    # 3. Login from https://simulator.ainek.io returns Bearer token + CSRF
+                    c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c2.request(
+                        "POST",
+                        "/api/login",
+                        body=json.dumps({"password": "static-web-secret-2026"}),
+                        headers={"Origin": "https://simulator.ainek.io", "Content-Type": "application/json"},
+                    )
+                    r2 = c2.getresponse()
+                    login_body = json.loads(r2.read())
+                    c2.close()
+
+                    # 4. Authenticated GET & POST using Authorization: Bearer <token> (zero Cookie header!)
+                    c3 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c3.request(
+                        "GET",
+                        "/api/status",
+                        headers={
+                            "Origin": "https://simulator.ainek.io",
+                            "Authorization": f"Bearer {login_body['token']}",
+                        },
+                    )
+                    r3 = c3.getresponse()
+                    status_body = json.loads(r3.read())
+                    c3.close()
+
+                    c4 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c4.request(
+                        "POST",
+                        "/api/simulation",
+                        body=json.dumps({"op": "set_standby", "room": "ainekio-world", "auto_standby": True}),
+                        headers={
+                            "Origin": "https://simulator.ainek.io",
+                            "Authorization": f"Bearer {login_body['token']}",
+                            "X-Ainekio-CSRF": login_body["csrf"],
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    r4 = c4.getresponse()
+                    sim_body = json.loads(r4.read())
+                    c4.close()
+                    return r1.status, acao, r_bad.status, r2.status, login_body, r3.status, status_body, r4.status, sim_body
+
+                s1, acao, s_bad, s2, login_body, s3, status_body, s4, sim_body = await asyncio.to_thread(run_http)
+                self.assertEqual(s1, 204)
+                self.assertEqual(acao, "https://simulator.ainek.io")
+                self.assertEqual(s_bad, 403)
+                self.assertEqual(s2, 200)
+                self.assertTrue(login_body.get("token"))
+                self.assertTrue(login_body.get("csrf"))
+                self.assertEqual(s3, 200)
+                self.assertIn("simulation", status_body)
+                self.assertEqual(s4, 200)
+                self.assertTrue(sim_body["standby"]["auto_standby"])
+                self.assertEqual(sim_body["settings"]["room"], "ainekio-world")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    async def test_standby_supervisor_auto_starts_room_parks_for_physical_robot_and_auto_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist = tmp_path / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<!doctype html><title>Sim</title>", encoding="utf-8")
+
+            fake_chrome = tmp_path / "fake-chrome.py"
+            fake_chrome.write_text(
+                "#!/usr/bin/env python3\n"
+                "import time\n"
+                "time.sleep(120)\n",
+                encoding="utf-8",
+            )
+            fake_chrome.chmod(0o755)
+
+            token_store = RobotTokenStore(tmp_path / "tokens.json")
+            phys_token = token_store.generate("ainekio-01")
+            sim_token = token_store.generate("ainekio-v2-sim")
+            gw = GatewayService(GatewayServiceConfig(tokens=token_store.snapshot()), token_store=token_store)
+            adapter = EnvironmentAdapter(
+                gw,
+                EnvironmentAdapterConfig(
+                    token="env-token-standby-test",
+                    receipt_path=str(tmp_path / "receipts.sqlite"),
+                    session_id="ainekio-01",
+                ),
+            )
+            # Simulate a pinned virtual robot preference to verify physical takeover clears it
+            adapter._preferred_robot_id = "ainekio-v2-sim"
+
+            ws_srv = await serve(gw.handler, "127.0.0.1", 0)
+            gw_port = int(ws_srv.sockets[0].getsockname()[1])
+
+            mgr = SimulationManager(
+                gateway=gw,
+                event_loop=asyncio.get_running_loop(),
+                token_store=token_store,
+                gateway_port=gw_port,
+                simulator_port=0,
+                dist_dir=dist,
+                chrome_bin=str(fake_chrome),
+                initial_settings={"standby_resume_delay_s": 0.15},
+            )
+            try:
+                mgr.start_standby_supervisor(poll_interval_s=0.05)
+
+                # 1. Auto-starts 24/7 multiplayer room 'ainekio-world' immediately on boot
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    st = mgr.status()
+                    if st["headless"]["running"]:
+                        break
+                    await asyncio.sleep(0.05)
+                st = mgr.status()
+                self.assertTrue(st["headless"]["running"])
+                self.assertEqual(st["headless"]["config"]["mp"], "host")
+                self.assertEqual(st["headless"]["config"]["room"], "ainekio-world")
+                self.assertNotIn("room_key", st["settings"])
+                st_sec = mgr.status(include_secrets=True)
+                self.assertTrue(st_sec["launch"]["room_key"])
+                self.assertIn("roomKey=", st_sec["launch"]["remote_viewer_url"])
+
+                # Connect a virtual /robot session alongside headless to verify disconnect_virtual_robots
+                sim_ws = await connect(f"ws://127.0.0.1:{gw_port}/robot", ping_interval=None)
+                await sim_ws.send(
+                    json.dumps(
+                        {
+                            "t": "hello",
+                            "ver": 1,
+                            "id": "ainekio-v2-sim",
+                            "auth": sim_token,
+                            "fw": "virtual-wasm-v2",
+                            "model": "v2-12servo",
+                            "features": ["walk_v1", "room_chat_v1"],
+                        }
+                    )
+                )
+                sim_welcome = json.loads(await sim_ws.recv())
+                self.assertEqual(sim_welcome["t"], "welcome")
+                self.assertEqual(adapter._selected_robot()[0], "ainekio-v2-sim")
+
+                # 2. Physical robot powers on & connects -> headless stops, virtual socket disconnects, adapter selects ainekio-01!
+                phys_ws = await connect(f"ws://127.0.0.1:{gw_port}/robot", ping_interval=None)
+                await phys_ws.send(
+                    json.dumps(
+                        {
+                            "t": "hello",
+                            "ver": 1,
+                            "id": "ainekio-01",
+                            "auth": phys_token,
+                            "fw": "p4-0.9.0",
+                            "model": "v2-12servo",
+                            "features": ["walk_v1"],
+                        }
+                    )
+                )
+                phys_welcome = json.loads(await phys_ws.recv())
+                self.assertEqual(phys_welcome["t"], "welcome")
+
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    st_phys = mgr.status()
+                    if (
+                        not st_phys["headless"]["running"]
+                        and st_phys["standby"]["parked_for_physical"]
+                        and "ainekio-v2-sim" not in gw.status()["robots"]
+                    ):
+                        break
+                    await asyncio.sleep(0.05)
+                st_phys = mgr.status()
+                self.assertFalse(st_phys["headless"]["running"])
+                self.assertTrue(st_phys["standby"]["parked_for_physical"])
+                self.assertEqual(adapter._selected_robot()[0], "ainekio-01")
+                self.assertIsNone(adapter._preferred_robot_id)
+
+                # 3. Physical robot disconnects -> after resume_delay_s (0.15s), 24/7 standby simulator automatically resumes!
+                await phys_ws.close()
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    st_resumed = mgr.status()
+                    if st_resumed["headless"]["running"] and not st_resumed["standby"]["parked_for_physical"]:
+                        break
+                    await asyncio.sleep(0.05)
+                st_resumed = mgr.status()
+                self.assertTrue(st_resumed["headless"]["running"])
+                self.assertEqual(st_resumed["headless"]["config"]["room"], "ainekio-world")
+            finally:
+                mgr.close()
+                await adapter.aclose()
+                ws_srv.close()
+                await ws_srv.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()

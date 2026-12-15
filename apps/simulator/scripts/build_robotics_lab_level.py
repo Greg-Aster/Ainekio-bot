@@ -60,11 +60,12 @@ from typing import Any
 
 import numpy as np
 from build_yggdrasil_level import _SceneBuilder
+from portal_waypoints import build_level_waypoint_system
 
 LAB_CENTER_X = 0.0
-LAB_CENTER_Z = 5.20
+LAB_CENTER_Z = 0.60
 LAB_HALF_X = 9.60
-LAB_HALF_Z = 9.60
+LAB_HALF_Z = 14.20
 
 
 def lab_terrain_height(x: float, z: float) -> float:
@@ -113,7 +114,7 @@ def lab_terrain_height(x: float, z: float) -> float:
 
 def build_lab_hfield() -> tuple[dict[str, Any], bytes]:
     nrow = 121
-    ncol = 121
+    ncol = 179
     xs = np.linspace(LAB_CENTER_X - LAB_HALF_X, LAB_CENTER_X + LAB_HALF_X, nrow, dtype=np.float64)
     zs = np.linspace(LAB_CENTER_Z - LAB_HALF_Z, LAB_CENTER_Z + LAB_HALF_Z, ncol, dtype=np.float64)
     grid = np.zeros((nrow, ncol), dtype=np.float64)
@@ -570,11 +571,12 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
             solid=False,
         )
 
-    # Rear Dual Charging Dock Station (z = -1.65 m)
+    # Rear Dual Charging Dock Station (shifted slightly west so central South Transit Runway stays 100% open!)
     b.add_box(
         "home_dock_chassis",
-        [0.0, 0.16, -1.65],
+        [-1.85, 0.16, -1.45],
         [0.92, 0.32, 0.28],
+        rot=[0.0, 0.32, 0.0],
         color="#1e293b",
         metalness=0.55,
         roughness=0.38,
@@ -582,19 +584,53 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
     )
     b.add_box(
         "home_dock_charge_bar",
-        [0.0, 0.24, -1.505],
+        [-1.80, 0.24, -1.31],
         [0.58, 0.045, 0.015],
+        rot=[0.0, 0.32, 0.0],
         color="#4ade80",
         emissive="#22c55e",
         emissive_intensity=1.1,
         solid=False,
     )
-    _add_apriltag_stand(b, "00", 0.0, -1.65, yaw=0.0, base_y=0.32, solid=False)
+    _add_apriltag_stand(b, "00", -1.85, -1.45, yaw=0.32, base_y=0.32, solid=False)
 
-    # Rolling red mechanic tool chest & spare battery shelf in the South staging bay
+    # Illuminated South Transit Runway leading straight from behind spawn (0,0) into the World Transit Annex (z = -4.40)
+    for side, sx in (("l", -1.18), ("r", 1.18)):
+        b.add_box(
+            f"portal_transit_lane_{side}",
+            [sx, 0.002, -2.58],
+            [0.04, 0.004, 3.55],
+            color="#38bdf8",
+            emissive="#0ea5e9",
+            emissive_intensity=0.88,
+            solid=False,
+        )
+    for chev_i, cz in enumerate((-1.25, -2.35, -3.45)):
+        b.add_box(
+            f"portal_transit_arrow_stem_{chev_i}",
+            [0.0, 0.003, cz],
+            [0.05, 0.004, 0.34],
+            color="#38bdf8",
+            emissive="#0ea5e9",
+            emissive_intensity=0.9,
+            solid=False,
+        )
+        for side, ax, rot_y in (("l", -0.075, 0.72), ("r", 0.075, -0.72)):
+            b.add_box(
+                f"portal_transit_arrow_tip_{chev_i}_{side}",
+                [ax, 0.003, cz - 0.16],
+                [0.04, 0.004, 0.18],
+                rot=[0.0, rot_y, 0.0],
+                color="#38bdf8",
+                emissive="#0ea5e9",
+                emissive_intensity=0.9,
+                solid=False,
+            )
+
+    # Rolling red mechanic tool chest & spare battery shelf flanking the South staging bay
     b.add_box(
         "south_tool_chest",
-        [2.6, 0.42, -3.15],
+        [3.55, 0.42, -3.25],
         [0.92, 0.84, 0.52],
         color="#dc2626",
         metalness=0.45,
@@ -604,7 +640,7 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
     for dr in range(4):
         b.add_box(
             f"south_tool_drawer_{dr}",
-            [2.6, 0.18 + dr * 0.18, -2.885],
+            [3.55, 0.18 + dr * 0.18, -2.985],
             [0.78, 0.025, 0.02],
             color="#cbd5e1",
             metalness=0.8,
@@ -614,7 +650,7 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
     # Spare LiPo battery charging bank (south-west bay)
     b.add_box(
         "south_lipo_bench",
-        [-2.8, 0.36, -3.15],
+        [-3.65, 0.36, -3.25],
         [1.10, 0.72, 0.50],
         color="#334155",
         metalness=0.5,
@@ -624,7 +660,7 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
     for bi in range(4):
         b.add_box(
             f"south_lipo_pack_{bi}",
-            [-3.15 + bi * 0.23, 0.76, -3.12],
+            [-4.00 + bi * 0.23, 0.76, -3.22],
             [0.14, 0.07, 0.20],
             color="#1e293b",
             emissive="#22c55e" if bi % 2 == 0 else "#38bdf8",
@@ -1202,7 +1238,8 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
 
     for tag, pos, size in (
         ("north", [0.0, wall_h_low * 0.5, z_max], [x_max - x_min + 0.3, wall_h_low, 0.28]),
-        ("south", [0.0, wall_h_low * 0.5, z_min], [x_max - x_min + 0.3, wall_h_low, 0.28]),
+        ("south_w", [-5.70, wall_h_low * 0.5, z_min], [8.10, wall_h_low, 0.28]),
+        ("south_e", [5.70, wall_h_low * 0.5, z_min], [8.10, wall_h_low, 0.28]),
         ("west", [x_min, wall_h_low * 0.5, (z_min + z_max) * 0.5], [0.28, wall_h_low, z_max - z_min]),
         ("east", [x_max, wall_h_low * 0.5, (z_min + z_max) * 0.5], [0.28, wall_h_low, z_max - z_min]),
     ):
@@ -1210,11 +1247,17 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
 
     for tag, pos, size in (
         ("north", [0.0, wall_h_low + 0.03, z_max - 0.15], [x_max - x_min, 0.055, 0.04]),
-        ("south", [0.0, wall_h_low + 0.03, z_min + 0.15], [x_max - x_min, 0.055, 0.04]),
+        ("south_w", [-5.63, wall_h_low + 0.03, z_min + 0.15], [7.95, 0.055, 0.04]),
+        ("south_e", [5.63, wall_h_low + 0.03, z_min + 0.15], [7.95, 0.055, 0.04]),
         ("west", [x_min + 0.15, wall_h_low + 0.03, (z_min + z_max) * 0.5], [0.04, 0.055, z_max - z_min]),
         ("east", [x_max - 0.15, wall_h_low + 0.03, (z_min + z_max) * 0.5], [0.04, 0.055, z_max - z_min]),
     ):
         b.add_box(f"lab_wall_trim_{tag}", pos, size, color="#38bdf8", emissive="#0284c7", emissive_intensity=0.72, solid=False)
+
+    # =========================================================================
+    # 9. SOUTH AUXILIARY ROOM: WORLD TRANSIT ANNEX (9 Labeled Level Doorways!)
+    # =========================================================================
+    portals = build_level_waypoint_system(b, "v2_lab")
 
     b.add_box("lab_north_hazard_trim", [0.0, 0.06, z_max - 0.17], [x_max - x_min - 0.4, 0.12, 0.06], color="#f59e0b", emissive="#b45309", emissive_intensity=0.25, solid=False)
 
@@ -1279,7 +1322,8 @@ def build_robotics_lab_level() -> tuple[dict[str, Any], bytes]:
         "glbInstances": [],
         "colliders": b.colliders,
         "hfield": hfield_spec,
-        "lights": lights,
+        "lights": lights + b.lights,
+        "portals": portals,
     }
     return payload, hfield_bytes
 

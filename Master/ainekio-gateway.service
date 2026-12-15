@@ -1,6 +1,6 @@
 [Unit]
 Description=Ainekio physical gateway
-Wants=network-online.target ainekio-freestyle-api.service
+Wants=network-online.target ainekio-freestyle-api.service ainekio-web-tunnel.service ainekio-robot-relay.service
 After=network-online.target
 
 [Service]
