@@ -73,25 +73,29 @@ def tracking_twist(env):
             feet.in_pure_turn.copy_(pure_turn)
             anchor_vec_w=robot.root_link_pos_w[:,:2]-feet.turn_anchor_xy_w.to(actual.dtype)
             anchor_disp_m=torch.norm(anchor_vec_w,dim=-1)
-            anchor_disp_sq=(anchor_vec_w/0.035).square().sum(-1)
+            anchor_disp_sq=(anchor_vec_w/0.030).square().sum(-1)
             anchor_gate=torch.where(
                 pure_turn,
-                0.85*torch.exp(-0.5*anchor_disp_sq)+0.15/(1.0+(anchor_disp_m/0.055).square()),
+                0.80*torch.exp(-0.5*anchor_disp_sq)+0.20/(1.0+(anchor_disp_m/0.055).square()),
                 torch.ones_like(anchor_disp_sq),
             )
             if hasattr(robot,"root_link_lin_vel_w"):
                 to_anchor=-anchor_vec_w/anchor_disp_m.clamp_min(1e-4).unsqueeze(-1)
                 restore_vel=(robot.root_link_lin_vel_w[:,:2]*to_anchor).sum(-1)
                 restore_active=(pure_turn&(anchor_disp_m>0.015)).to(actual.dtype)
-                restore_bonus=0.45*restore_active*(restore_vel/0.06).clamp(-1.5,1.0)
-    turn_drift_sq=(drift_xy[:,0]/0.018).square()+(drift_xy[:,1]/0.020).square()
-    turn_drift_norm=torch.sqrt(turn_drift_sq+1e-6)
+                restore_bonus=0.40*restore_active*(restore_vel/0.06).clamp(-1.0,1.0)
+    turn_drift_sq=(drift_xy[:,0]/0.015).square()+(drift_xy[:,1]/0.018).square()
+    turn_drift_norm=torch.sqrt(turn_drift_sq.clamp_min(0.))
     vel_place_gate=torch.where(
         pure_turn,
-        0.75*torch.exp(-0.5*turn_drift_sq)+0.25/(1.0+0.25*turn_drift_sq),
+        0.85*torch.exp(-0.5*turn_drift_sq)+0.15/(1.0+0.5*turn_drift_sq),
         torch.ones_like(turn_drift_sq),
     )
     turn_place_gate=vel_place_gate*anchor_gate
+    if hasattr(env,"action_manager"):
+        _feet_term=env.action_manager.get_term("feet")
+        if hasattr(_feet_term,"last_turn_place_gate"):
+            _feet_term.last_turn_place_gate.copy_(turn_place_gate.detach().to(_feet_term.last_turn_place_gate.dtype))
     lin_dot=(actual[:,:2]*command[:,:2]).sum(-1)
     lin_ratio=lin_dot/lin_cmd_sq
     proj_vel=lin_ratio.unsqueeze(-1)*command[:,:2]
@@ -105,20 +109,20 @@ def tracking_twist(env):
     wrong_way=torch.stack(((lin_ratio<0.)|(lin_ratio>2.),(ang_ratio<0.)|(ang_ratio>2.)),-1)
     comp=torch.where((wrong_way|(~component_moving))&(delta<0),negative,positive)
     rev_turn_bonus=(
-        0.55*torch.where(wrong_way[:,0],0.,lin_prog)*(command[:,0]<-0.02).to(lin_prog.dtype)
+        0.95*torch.where(wrong_way[:,0],0.,lin_prog)*(command[:,0]<-0.02).to(lin_prog.dtype)
         +0.45*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)*(command[:,2].abs()>0.15).to(ang_prog.dtype)
     )
-    in_place_bonus=1.60*pure_turn.to(ang_prog.dtype)*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)
+    in_place_bonus=2.60*pure_turn.to(ang_prog.dtype)*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)
     ang_gate=.35+.65*quality[:,1].clamp(0.,1.)
     widths=state(env).widths
     ema_lin_err=(drift_xy/widths[:2]).square().sum(-1)
-    comp0_pure_turn=0.85*(1./(1.+ema_lin_err)-1.)
+    comp0_pure_turn=0.45*(1./(1.+ema_lin_err)-1.)
     lin_comp=torch.where(pure_turn,comp0_pure_turn,comp[:,0])
     lin_coupled=torch.where(lin_comp>0,lin_comp*ang_gate,lin_comp)
     ang_comp=torch.where(comp[:,1]>0,comp[:,1]*turn_place_gate,comp[:,1])
     ang_authority=torch.where((command[:,2].abs()>0.15)&(comp[:,1]>0),1.25,1.0)
-    vel_drift_pen=0.35*(turn_drift_sq.clamp(0.,1.5)+0.55*(turn_drift_norm-1.225).clamp(0.,5.0))
-    anchor_disp_pen=0.80*(anchor_disp_sq.clamp(0.,2.2)+0.55*((anchor_disp_m-0.052)/0.035).clamp(0.,5.0))
+    vel_drift_pen=0.25*(1.0-torch.exp(-0.5*turn_drift_sq))+0.25*(turn_drift_norm/(1.0+turn_drift_norm))
+    anchor_disp_pen=0.45*(1.0-torch.exp(-0.5*anchor_disp_sq))+0.45*(anchor_disp_m/(0.055+anchor_disp_m))
     improvement=(
         lin_coupled
         +ang_authority*ang_comp
@@ -234,6 +238,11 @@ def alternating_stride(env):
     lin_dot=(robot.root_link_lin_vel_b[:,:2]*command[:,:2]).sum(-1)
     ang_gate=.35+.65*quality[:,1].clamp(0.,1.)
     dir_gate=torch.where((lin_cmd_sq>1e-4)&(lin_dot<-0.01),0.2,1.0)*ang_gate
+    if hasattr(env,"action_manager"):
+        _turn_gate=getattr(env.action_manager.get_term("feet"),"last_turn_place_gate",None)
+        if _turn_gate is not None:
+            _pure_turn_m=(lin_cmd_sq<1e-4)&(command[:,2].abs()>0.10)
+            dir_gate=dir_gate*torch.where(_pure_turn_m,0.20+0.80*_turn_gate.to(dir_gate.dtype),torch.ones_like(dir_gate))
     grav=robot.projected_gravity_b
     upright=(-grav[:,2]).clamp(0,1)*torch.exp(-3.0*grav[:,:2].square().sum(-1))
     c=(env.scene["feet_ground_contact"].data.found>0).to(upright.dtype)

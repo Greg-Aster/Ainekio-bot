@@ -526,6 +526,8 @@ class SimulationManager:
         self._manual_standby_paused: bool = False
         self._last_physical_seen_at: float | None = None
         self._last_standby_crash_at: float | None = None
+        self._cloud_robot_ws_url: str | None = None
+        self._cloud_simulator_url: str | None = None
 
         self._http_server: _SimulatorStaticServer | None = None
         self._http_thread: threading.Thread | None = None
@@ -549,6 +551,15 @@ class SimulationManager:
         self._relay_ready: bool = False
         self._relay_last_error: str | None = None
         atexit.register(_atexit_close_simulation, weakref.ref(self))
+
+    def configure_cloud_target(
+        self, *, robot_ws_url: str, simulator_url: str = DEFAULT_REMOTE_SIMULATOR_URL
+    ) -> None:
+        with self._lock:
+            self._cloud_robot_ws_url = robot_ws_url.strip()
+            self._cloud_simulator_url = simulator_url.strip()
+            if self._cloud_robot_ws_url:
+                self._settings["remote_ws_url"] = self._cloud_robot_ws_url
 
     def _emit(self, event: str, **data: Any) -> None:
         if self._on_event is not None:
@@ -1469,14 +1480,16 @@ class SimulationManager:
             cfg = self._validate_and_apply_options(payload)
             if not self._chrome_bin:
                 raise GatewayError("No Chrome or Chromium binary found on this host for background simulation")
-            sim_port = self.ensure_local_server()
+            cloud_robot_ws = self._cloud_robot_ws_url
+            cloud_sim_base = self._cloud_simulator_url
+            sim_port = None if (cloud_robot_ws and cloud_sim_base) else self.ensure_local_server()
             self.stop_headless_locked()
 
             token = self._ensure_token(cfg["robot_id"], rotate=False)
             room = cfg["room"]
             room_key = str(cfg.get("room_key") or "")
             bundle = {
-                "bc": f"ws://127.0.0.1:{self._gateway_port}/robot",
+                "bc": cloud_robot_ws if (cloud_robot_ws and cloud_sim_base) else f"ws://127.0.0.1:{self._gateway_port}/robot",
                 "robotId": cfg["robot_id"],
                 "token": token,
                 "model": cfg["model"],
@@ -1486,7 +1499,10 @@ class SimulationManager:
                 **({"roomKey": room_key} if room and cfg["mp"] != "solo" and room_key else {}),
                 **({"name": cfg["display_name"]} if cfg["display_name"] else {}),
             }
-            launch_url = build_launch_url(f"http://127.0.0.1:{sim_port}", bundle)
+            launch_url = build_launch_url(
+                cloud_sim_base if (cloud_robot_ws and cloud_sim_base) else f"http://127.0.0.1:{sim_port}",
+                bundle,
+            )
             profile_dir = Path(tempfile.mkdtemp(prefix="ainekio-headless-sim-"))
             cmd = [
                 self._chrome_bin,
@@ -1713,7 +1729,7 @@ class SimulationManager:
         with self._lock:
             if self._standby_running:
                 return
-            if self.dist_available():
+            if not self._cloud_simulator_url and self.dist_available():
                 try:
                     self.ensure_local_server()
                 except GatewayError:

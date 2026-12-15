@@ -255,6 +255,7 @@ class FootAction(ActionTerm):
         self.mean_lin_vel_xy=torch.zeros((env.num_envs,2),dtype=torch.float32,device=env.device)
         self.turn_anchor_xy_w=torch.zeros((env.num_envs,2),dtype=torch.float32,device=env.device)
         self.in_pure_turn=torch.zeros(env.num_envs,dtype=torch.bool,device=env.device)
+        self.last_turn_place_gate=torch.ones(env.num_envs,dtype=torch.float32,device=env.device)
         self.history_step=None
         self.coverage=torch.zeros(2,device=env.device)
         self.snag_prob=float(getattr(cfg,"snag_prob",0.0))
@@ -308,6 +309,7 @@ class FootAction(ActionTerm):
         self.mean_dq[ids]=0;self.prev_foot_pos_m[ids]=self.foot_home_pos_m;self.mean_foot_pos_m[ids]=self.foot_home_pos_m
         self.mean_amp_q[ids]=0;self.mean_amp_z_m[ids]=0;self.mean_lin_vel_xy[ids]=0
         self.in_pure_turn[ids]=False
+        self.last_turn_place_gate[ids]=1.0
         if hasattr(self._entity.data,"root_link_pos_w"):
             self.turn_anchor_xy_w[ids]=self._entity.data.root_link_pos_w[ids,:2].to(torch.float32)
         else:
@@ -474,7 +476,8 @@ def make_config(config, num_envs=64, *, play=False, include_assembly=True, snag_
     twist.heading_command = False
     twist.ranges.heading = None
     twist.rel_heading_envs = 0.
-    twist.rel_standing_envs = 0.14
+    twist.rel_standing_envs = 0.12
+    twist.rel_forward_envs = 0.10
     twist.rel_turn_in_place_envs = 0.28
     twist.turn_in_place_min_frac = 0.20
     twist.ranges.lin_vel_x = (-.22,.26)
@@ -524,7 +527,7 @@ def make_config(config, num_envs=64, *, play=False, include_assembly=True, snag_
         "action_change":RewardTermCfg(func=ainekio_mdp.action_change,weight=-.042),
         "action_size":RewardTermCfg(func=ainekio_mdp.action_size,weight=-1.80),
         "standing_pose":RewardTermCfg(func=ainekio_mdp.standing_pose,weight=-.90),
-        "is_terminated":RewardTermCfg(func=env_mdp.is_terminated,weight=-150.0)})
+        "is_terminated":RewardTermCfg(func=env_mdp.is_terminated,weight=-300.0)})
     cfg.rewards["body_ang_vel"].weight=-.005
     # Per-step cost budgets prevent one finite physics excursion from
     # dominating PPO returns. They do not alter plant state or motion limits.
@@ -677,7 +680,7 @@ def train(directory, config, *, iterations, num_envs=1024, device="cuda:0", seed
         agent.algorithm.symmetry_cfg={
             "use_data_augmentation":False,
             "use_mirror_loss":True,
-            "mirror_loss_coeff":2.0,
+            "mirror_loss_coeff":1.5,
             "data_augmentation_func":"gateway.neural_gait.microduck:mirror_symmetry_augmentation",
         }
         if resume:

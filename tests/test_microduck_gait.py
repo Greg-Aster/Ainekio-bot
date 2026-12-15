@@ -432,9 +432,11 @@ class MicroduckTaskTests(unittest.TestCase):
             extras={'log':{}},
         )
         reward=mdp.tracking_twist(env)
-        # Anchored turn pays full reward; 6 cm world excursion turns strongly negative even at zero body drift.
-        self.assertGreater(float(reward[0]),2.0)
-        self.assertLess(float(reward[1]),-1.0)
+        # Anchored turn pays full positive reward; 6 cm world excursion loses >2.5 reward even at zero body drift
+        # while remaining gently bounded to avoid episode-termination incentives.
+        self.assertGreater(float(reward[0]),3.0)
+        self.assertGreater(float(reward[0]-reward[1]),2.5)
+        self.assertGreater(float(reward[1]),-1.0)
         # Restoring velocity toward pivot beats stationary excursion, which beats outward drift.
         self.assertGreater(float(reward[2]),float(reward[1])+0.25)
         self.assertLess(float(reward[3]),float(reward[1])-0.25)
