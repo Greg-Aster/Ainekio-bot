@@ -44,6 +44,7 @@ export class SimulatorViewport {
 	#cameraMode: SimulatorCameraMode = "follow";
 	#activeModelId: RobotModelId = "v2";
 	#activeLevelId: SimulatorLevelId = "v2_lab";
+	#levelLoaded = false;
 	#planetaryScale = false;
 	#orbitTarget = new THREE.Vector3(0, 0.14, 0.12);
 	#orbitYaw = 0.72;
@@ -151,6 +152,7 @@ export class SimulatorViewport {
 		this.#camera.far = this.#planetaryScale ? 1800 : 520;
 		this.#camera.updateProjectionMatrix();
 		await this.#levelBuilder.loadLevel(level);
+		this.#levelLoaded = true;
 		this.#followUserZoomed = false;
 		this.#followYawOffset = 0;
 		this.#followPitchOffset = 0;
@@ -383,8 +385,8 @@ export class SimulatorViewport {
 				);
 				desiredPos.y = Math.min(inTransitAnnex ? 3.45 : 4.6, desiredPos.y);
 			} else if (this.#activeLevelId === "sci-fi-room") {
-				desiredPos.x = Math.max(-7.2, Math.min(7.2, desiredPos.x));
-				desiredPos.z = Math.max(-14.2, Math.min(11.6, desiredPos.z));
+				desiredPos.x = Math.max(-6.4, Math.min(6.4, desiredPos.x));
+				desiredPos.z = Math.max(-6.8, Math.min(11.6, desiredPos.z));
 				desiredPos.y = Math.min(4.2, desiredPos.y);
 			}
 			if (this.#followNeedsSnap) {
@@ -447,6 +449,14 @@ export class SimulatorViewport {
 	#startRenderLoop(): void {
 		const tick = (now: number) => {
 			if (this.#disposed) {
+				return;
+			}
+			if (
+				(typeof document !== "undefined" && document.hidden) ||
+				(!this.#robotRig.loaded && !this.#levelLoaded)
+			) {
+				this.#lastFrameTime = now;
+				this.#rafId = requestAnimationFrame(tick);
 				return;
 			}
 			const dt = Math.min(

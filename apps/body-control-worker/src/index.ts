@@ -8,10 +8,9 @@ export default {
 		if (
 			url.pathname.startsWith("/api/") ||
 			url.pathname === "/robot" ||
-			url.pathname === "/environment" ||
-			url.pathname === "/uplink"
+			url.pathname === "/environment"
 		) {
-			const id = env.BODY_CONTROL_HUB.idFromName("primary");
+			const id = env.BODY_CONTROL_HUB.idFromName("hub");
 			const stub = env.BODY_CONTROL_HUB.get(id);
 			return stub.fetch(request);
 		}

@@ -21,6 +21,7 @@ import {
 } from "../multiplayer/index.js";
 import { SimulatorViewport } from "../viewport/simulatorViewport";
 import { WorldAudioEngine } from "../viewport/worldAudio";
+import { isBodyControlOperatorEntrypoint } from "./bodyControlClient";
 import {
 	type BodyControlLaunchBundle,
 	type LocomotionEngineMode,
@@ -222,7 +223,7 @@ export class AinekioSimulatorController {
 	#levelId: SimulatorLevelId = "v2_lab";
 	#cameraMode: SimulatorCameraMode = "follow";
 	#engineMode: LocomotionEngineMode = "neural";
-	#neuralGaitModelId = "microduck-v21-turn-p4";
+	#neuralGaitModelId = "microduck-v22-pure-turn-p4";
 	#neuralPoseModelId = "neural-pose-v9-studya";
 	#neuralMotions: readonly NeuralMotionCatalogItem[] = [];
 	#controlMode: "standalone" | "body-control" = "standalone";
@@ -567,7 +568,13 @@ export class AinekioSimulatorController {
 		this.#emitSnapshot();
 	}
 
-	async setLevel(levelId: SimulatorLevelId): Promise<void> {
+	async setLevel(
+		levelId: SimulatorLevelId,
+		arrivalOverride?: {
+			readonly posThree: readonly [number, number, number];
+			readonly yawRad?: number | undefined;
+		},
+	): Promise<void> {
 		this.#levelLoadInFlight += 1;
 		try {
 			const summary = getSimulatorLevel(levelId);
@@ -590,6 +597,14 @@ export class AinekioSimulatorController {
 			}
 			this.#interactions.setPortals(level.portals);
 
+			const baseSpawnMj: readonly [number, number, number] = arrivalOverride
+				? [
+						arrivalOverride.posThree[2],
+						arrivalOverride.posThree[0],
+						arrivalOverride.posThree[1] + level.robotSpawnMj[2],
+					]
+				: level.robotSpawnMj;
+
 			// Load MuJoCo physics colliders/heightfield/props immediately while Three.js streams visuals
 			this.#postWorker({
 				type: "set-level",
@@ -600,7 +615,8 @@ export class AinekioSimulatorController {
 				useDefaultFloorPlane: level.useDefaultFloorPlane,
 				gravityMps2: level.gravityMps2,
 				airDensityKgM3: level.airDensityKgM3,
-				spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
+				spawnMj: this.#robotSpawnForLevel(baseSpawnMj),
+				spawnYawRad: arrivalOverride?.yawRad ?? 0,
 			});
 			await this.#viewport.loadLevel(level);
 			if (this.#levelId !== level.id) {
@@ -1135,6 +1151,7 @@ export class AinekioSimulatorController {
 		this.#postWorker({
 			type: "reset-pose",
 			spawnMj: this.#robotSpawnForLevel(level.robotSpawnMj),
+			spawnYawRad: 0,
 		});
 		this.#lastCommandLog = "Reset robot & level props";
 		this.#emitSnapshot();
@@ -1243,6 +1260,7 @@ export class AinekioSimulatorController {
 		token: string,
 		autoReconnect = this.#bcAutoReconnect,
 	): void {
+		this.#launchAutoConnected = true;
 		this.#clearBcReconnectTimer();
 		this.#bcAutoReconnect = autoReconnect;
 		this.#bcReconnectAttempts = 0;
@@ -1327,6 +1345,9 @@ export class AinekioSimulatorController {
 			);
 			return;
 		}
+		if (isBodyControlOperatorEntrypoint()) {
+			return;
+		}
 		if (this.#bcAutoReconnect && this.#bcUrl && this.#bcToken) {
 			this.connectBodyControl(
 				this.#bcUrl,
@@ -1334,6 +1355,26 @@ export class AinekioSimulatorController {
 				this.#bcToken,
 				this.#bcAutoReconnect,
 			);
+		}
+	}
+
+	#resumeDeferredBodyControlSocket(): void {
+		if (
+			!this.#ready ||
+			this.#controlMode !== "body-control" ||
+			!this.#bcUrl ||
+			!this.#bcToken
+		) {
+			return;
+		}
+		if (!this.#bcWs) {
+			this.#openBodyControlSocket();
+		} else if (this.#bcWs.readyState === WebSocket.OPEN && !this.#bcConnected) {
+			this.#postWorker({
+				type: "request-hello",
+				robotId: this.#bcRobotId,
+				token: this.#bcToken,
+			});
 		}
 	}
 
@@ -1353,6 +1394,12 @@ export class AinekioSimulatorController {
 		this.#bcEpoch = null;
 		this.#controlMode = "body-control";
 		this.#clearActiveWalk();
+		if (!this.#ready) {
+			this.#lastCommandLog =
+				"Waiting for firmware WASM before linking Body Control...";
+			this.#emitSnapshot();
+			return;
+		}
 		this.#lastCommandLog = this.#bcReconnecting
 			? `Reconnecting to Body Control (${this.#bcUrl})...`
 			: `Connecting to Body Control (${this.#bcUrl})...`;
@@ -1416,8 +1463,17 @@ export class AinekioSimulatorController {
 				return;
 			}
 			const sessionReplaced = event.code === 4000;
+			const yieldedToPhysical = event.reason === "physical_robot_connected";
 			if (event.code === 4001) {
 				clearBodyControlSessionToken();
+			}
+			if (yieldedToPhysical) {
+				this.#bcReconnecting = false;
+				this.#bcError = undefined;
+				this.#lastCommandLog = "Handed Body Control over to physical robot";
+				this.#restoreStandaloneSession();
+				this.#emitSnapshot();
+				return;
 			}
 			const fatalHandshake = isNonRetryableBodyControlCloseCode(event.code);
 			this.#bcError =
@@ -1524,21 +1580,31 @@ export class AinekioSimulatorController {
 		if (msgType === "event" && parsed.name === "assistant_text") {
 			const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
 			if (text) {
-				const desc = getRobotModelDescriptor(this.#robotModel);
-				const robotLabel = desc.isOpenRobot
-					? desc.shortName
-					: `Ainekio ${desc.shortName}`;
-				this.#appendCommsMessage({
-					sender: robotLabel,
-					role: "robot",
-					channel:
-						this.#multiplayerSnapshot.status === "connected"
-							? "room"
-							: "direct",
-					text,
-				});
-				if (this.#multiplayerSnapshot.status === "connected") {
-					this.#multiplayer.sendChat(text);
+				if (parsed.source === "system") {
+					this.#appendCommsMessage({
+						sender: "System",
+						role: "system",
+						channel: "direct",
+						text,
+					});
+					this.#lastCommandLog = text;
+				} else {
+					const desc = getRobotModelDescriptor(this.#robotModel);
+					const robotLabel = desc.isOpenRobot
+						? desc.shortName
+						: `Ainekio ${desc.shortName}`;
+					this.#appendCommsMessage({
+						sender: robotLabel,
+						role: "robot",
+						channel:
+							this.#multiplayerSnapshot.status === "connected"
+								? "room"
+								: "direct",
+						text,
+					});
+					if (this.#multiplayerSnapshot.status === "connected") {
+						this.#multiplayer.sendChat(text);
+					}
 				}
 				this.#emitSnapshot();
 			}
@@ -1658,6 +1724,7 @@ export class AinekioSimulatorController {
 					});
 				} else {
 					this.#maybeCompleteLaunchAutoConnect();
+					this.#resumeDeferredBodyControlSocket();
 				}
 				break;
 			}
@@ -1678,6 +1745,8 @@ export class AinekioSimulatorController {
 				) {
 					this.#bcRehandshakeOnRobotReady = false;
 					this.#openBodyControlSocket();
+				} else {
+					this.#resumeDeferredBodyControlSocket();
 				}
 				break;
 			}
@@ -1716,7 +1785,15 @@ export class AinekioSimulatorController {
 							}
 							this.sendStop(false);
 							this.#lastCommandLog = `Waypoint doorway -> ${portal.label}`;
-							void this.setLevel(portal.targetLevelId);
+							void this.setLevel(
+								portal.targetLevelId,
+								portal.arrivalPosThree
+									? {
+											posThree: portal.arrivalPosThree,
+											yawRad: portal.arrivalYawRad,
+										}
+									: undefined,
+							);
 						},
 						onShortCircuitHazard: (reason) => {
 							this.#worldAudio.playSystemSfx("short-circuit");
@@ -1875,9 +1952,15 @@ export class AinekioSimulatorController {
 					: "QVGA";
 			void this.#captureAndPublishCameraFrame(res, "stream", 0);
 		} else if (kind === "speaker") {
-			const vol = Number(action.volume ?? 85);
+			const vol = Number(action.volume_percent ?? action.volume ?? 85);
 			if (Number.isFinite(vol)) {
 				this.#speakerVolume = vol;
+			}
+		} else if (kind === "tts") {
+			if (String(action.op ?? "") === "cancel") {
+				this.#audio.stopSpeaker();
+				this.#worldAudio.setRobotSpeechDucking(false);
+				this.#postWorker({ type: "set-media", talking: false });
 			}
 		} else if (kind === "stop_media") {
 			this.#audio.stopSpeaker();

@@ -104,10 +104,9 @@ def terrain_height(x: float, z: float) -> float:
         # Keep a lower scenic view gap in the far South-West so twilight stars shine low
         h += (t * t) * 1.85 * ridge_var
 
-    # Smooth level meadow clearing behind spawn for the Open-Air Stone Arch Circle
-    wp_dx = max(0.0, abs(x) - 7.2)
-    wp_dz = max(0.0, -14.6 - z, z - 0.1)
-    wp_keep = 1.0 - math.exp(-((math.hypot(wp_dx, wp_dz) / 1.45) ** 2))
+    # Tiny natural grass pocket at (0, -3.85) so the solitary outlying stone arch rests level
+    d_arch = math.hypot(x - 0.0, z - (-3.85))
+    wp_keep = 1.0 - math.exp(-((max(0.0, d_arch - 1.15) / 1.10) ** 2))
     h *= wp_keep
 
     return float(h)

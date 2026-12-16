@@ -545,9 +545,10 @@ class EnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_after_switch_stays_addressed_to_original_robot(self) -> None:
         class PendingSpeechGateway(FakeGateway):
             async def wait_terminal(self, sequence, **kwargs):
+                self.calls.append(("wait", (sequence, kwargs)))
                 if kwargs.get("timeout") == 0:
                     raise TimeoutError
-                return await super().wait_terminal(sequence, **kwargs)
+                return {"t": "done", "seq": sequence}
 
         gateway = PendingSpeechGateway()
         adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(
@@ -558,9 +559,11 @@ class EnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
         adapter.receipts.begin("old-speech", {"robotId": "previous-body", "epoch": 1,
             "sequence": 4, "gatewayInstance": gateway.instance_id})
         await adapter._cancel_action({"actionId": "old-speech", "cancellationId": "cancel-old"})
-        self.assertEqual(gateway.calls[0][0], "cancel_speech")
-        self.assertEqual(gateway.calls[0][1]["robot_id"], "previous-body")
-        self.assertEqual(gateway.calls[1][1][1]["robot_id"], "previous-body")
+        self.assertEqual(gateway.calls[0][0], "wait")
+        self.assertEqual(gateway.calls[0][1][1]["robot_id"], "previous-body")
+        self.assertEqual(gateway.calls[1][0], "cancel_speech")
+        self.assertEqual(gateway.calls[1][1]["robot_id"], "previous-body")
+        self.assertEqual(json.loads(adapter.receipts.action("old-speech")["result"])["type"], "cancelled")
 
     async def test_automatic_selection_switches_v1_v2_v1_with_audio_and_commands(self) -> None:
         gateway = FakeGateway()

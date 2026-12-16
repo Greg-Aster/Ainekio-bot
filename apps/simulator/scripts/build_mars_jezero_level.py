@@ -84,23 +84,6 @@ def inject_mars_waypoint_bay(bundle: dict[str, Any]) -> dict[str, Any]:
     base_lights = [lt for lt in (bundle.get("lights") or []) if not str(lt.get("id", "")).startswith("light_portal_")]
 
     wp = _SceneBuilder()
-    # Regolith rover wheel-track markers leading south from Octavia E. Butler Touchdown Pad into the Airlock Bay
-    for ti, tz in enumerate((-1.55, -2.80)):
-        for side, tx in (("w", -1.05), ("e", 1.05)):
-            wp.add_cylinder(
-                f"portal_mars_marker_{ti}_{side}",
-                [tx, 0.14, tz],
-                0.08,
-                0.12,
-                0.28,
-                segments=8,
-                color="#f59e0b",
-                emissive="#d97706",
-                emissive_intensity=0.72,
-                metalness=0.55,
-                roughness=0.35,
-                solid=True,
-            )
     portals = build_level_waypoint_system(wp, "mars_jezero")
     return {
         **bundle,

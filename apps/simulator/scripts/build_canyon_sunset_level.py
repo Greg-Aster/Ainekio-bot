@@ -51,11 +51,10 @@ ABYSS_FLOOR_Y = -9.5
 
 # Each node is (x, z, half_width_m, target_height_m)
 BADLANDS_SPLINES: list[list[tuple[float, float, float, float]]] = [
-    # Central organic hub & South Natural Sandstone Arch / Mine Amphitheater around (0, 0) -> (0, -15.4)
+    # Central organic hub & compact South Sandstone Arch Bluff around (0, 0) -> (0, -4.6)
     [
-        (0.0, -15.4, 7.6, 0.0),
-        (0.0, -9.2, 7.8, 0.0),
-        (0.0, -3.4, 4.8, 0.0),
+        (0.0, -4.6, 2.6, 0.0),
+        (0.0, -2.4, 3.6, 0.0),
         (0.0, 0.0, 4.4, 0.0),
         (0.3, 3.8, 3.5, 0.04),
     ],
@@ -190,15 +189,13 @@ def canyon_terrain_height(x: float, z: float) -> float:
 
     surface_h = weighted_h / max(1e-6, weight_sum)
 
-    # Keep spawn circle (0, 0), south sandstone waypoint amphitheater (0, -9.15), and boulder rest pad (-1.85, 2.35) crisp & level
+    # Keep spawn circle (0, 0), single south sandstone arch footing (0, -3.85), and boulder rest pad (-1.85, 2.35) level
     d_spawn = math.hypot(x, z)
     spawn_keep = min(1.0, max(0.0, (d_spawn - 1.15) / 1.15))
-    d_wp_amp = math.hypot(x - 0.0, z - (-9.15))
-    wp_amp_flat = math.exp(-((max(0.0, d_wp_amp - 5.65) / 0.85) ** 2)) if z < -3.3 else 0.0
+    d_wp_arch = math.hypot(x - 0.0, z - (-3.85))
+    wp_amp_flat = math.exp(-((max(0.0, d_wp_arch - 1.10) / 0.65) ** 2))
     surface_h *= 1.0 - wp_amp_flat
-    wp_dx = max(0.0, abs(x) - 7.0)
-    wp_dz = max(0.0, -15.4 - z, z - (-3.2))
-    wp_keep = min(1.0, math.hypot(wp_dx, wp_dz) / 1.1)
+    wp_keep = min(1.0, max(0.0, (d_wp_arch - 1.10) / 0.85))
     d_boulder_pad = math.hypot(x - (-1.85), z - 2.35)
     boulder_keep = min(1.0, max(0.0, (d_boulder_pad - 0.52) / 0.35))
 

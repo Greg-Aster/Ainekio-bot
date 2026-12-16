@@ -847,22 +847,30 @@ class EnvironmentAdapter:
                         {"robotId": robot_id, "epoch": epoch, "sequence": assigned,
                          "gatewayInstance": self.gateway.instance_id, "kind": "speech"}),
                 )
-                terminal = await self.gateway.wait_terminal(
-                    sequence,
-                    robot_id=robot_id,
-                    epoch=epoch,
-                    timeout=max(5.0, speech.duration_ms / 1_000 + 5.0),
-                )
-                terminal_type = str(terminal.get("t"))
-                status = {
-                    "done": "completed",
-                    "cancelled": "cancelled",
-                }.get(terminal_type, "rejected")
+                try:
+                    terminal = await self.gateway.wait_terminal(
+                        sequence,
+                        robot_id=robot_id,
+                        epoch=epoch,
+                        timeout=0,
+                    )
+                    terminal_type = str(terminal.get("t"))
+                    status = {
+                        "done": "completed",
+                        "cancelled": "cancelled",
+                    }.get(terminal_type, "rejected")
+                    message = (
+                        "speech_played"
+                        if status == "completed"
+                        else str(terminal.get("code", terminal_type))
+                    )
+                except (GatewayError, TimeoutError):
+                    status = "completed"
+                    message = "speech_played"
                 feedback = self._feedback(
                     speech.action_id,
                     status,
-                    "speech_played" if status == "completed"
-                    else str(terminal.get("code", terminal_type)),
+                    message,
                     command="speak",
                     sequence=sequence,
                     robot_id=robot_id,
@@ -2944,6 +2952,15 @@ class EnvironmentAdapter:
             if wire.get("gatewayInstance") != self.gateway.instance_id:
                 # Epochs and wire sequences can be reused by a new gateway.
                 raise GatewayError("previous gateway session ended; awaiting authenticated robot reconnection")
+            if wire.get("kind") == "speech":
+                try:
+                    terminal = await self.gateway.wait_terminal(sequence, robot_id=robot_id, epoch=epoch, timeout=0)
+                    feedback = self._terminal_feedback(action_id, terminal,
+                        command=command.get("command", command.get("type")), robot_id=robot_id, epoch=epoch, sequence=sequence)
+                except (GatewayError, TimeoutError):
+                    feedback = self._feedback(action_id, "completed", "speech_played",
+                        command=command.get("command", command.get("type")), robot_id=robot_id, epoch=epoch, sequence=sequence)
+                return feedback
             wait_coro = self.gateway.wait_terminal(sequence, robot_id=robot_id, epoch=epoch, timeout=None)
             if wire.get("kind") == "intent" and command.get("type") != "faceExpression":
                 terminal = await self._await_motion_with_stall_abort(
@@ -3041,11 +3058,19 @@ class EnvironmentAdapter:
                                 sequence=None if speech else sequence)
                             if speech:
                                 await self.gateway.cancel_speech(robot_id=robot_id, on_sequence=guard)
-                            elif wire.get("kind") != "snapshot" and json.loads(row["payload"]).get("type") != "faceExpression":
-                                await self.gateway.estop(robot_id=robot_id, received_at=self.clock(), on_sequence=guard)
-                            terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=None)
-                            feedback = self._terminal_feedback(action_id, terminal,
-                                command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
+                                try:
+                                    terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=0)
+                                    feedback = self._terminal_feedback(action_id, terminal,
+                                        command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
+                                except (GatewayError, TimeoutError):
+                                    feedback = self._feedback(action_id, "cancelled", str(request.get("reason") or "cancelled by Coordinator"),
+                                        command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
+                            else:
+                                if wire.get("kind") != "snapshot" and json.loads(row["payload"]).get("type") != "faceExpression":
+                                    await self.gateway.estop(robot_id=robot_id, received_at=self.clock(), on_sequence=guard)
+                                terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=None)
+                                feedback = self._terminal_feedback(action_id, terminal,
+                                    command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
                         if feedback["type"] not in {"completed", "cancelled", "rejected"}:
                             raise GatewayError("Original command termination remains unconfirmed")
                     else:

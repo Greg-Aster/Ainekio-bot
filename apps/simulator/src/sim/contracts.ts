@@ -10,10 +10,11 @@ export const SIM_FACE_HEIGHT = 170;
 export const SIM_AUDIO_SAMPLE_RATE = 16000;
 export const SIM_AUDIO_FRAME_BYTES = 640; // 20 ms mono 16-bit PCM
 
-// protocol-v1 binary frame types matching Ainekio/Slave/software/protocol/binary_helpers.py
-export const PROTOCOL_BIN_MIC_PCM = 1;
-export const PROTOCOL_BIN_CAMERA_JPEG = 2;
-export const PROTOCOL_BIN_SPEAKER_PCM = 3;
+// protocol-v1 binary frame types matching Ainekio/Slave/software/protocol/binary_helpers/frame_v1.py
+export const PROTOCOL_BIN_MIC_PCM = 0x01;
+export const PROTOCOL_BIN_CAMERA_JPEG = 0x02;
+export const PROTOCOL_BIN_CAMERA_CHUNK = 0x03;
+export const PROTOCOL_BIN_SPEAKER_PCM = 0x10;
 
 export const V2_JOINT_LABELS = [
 	"RL Hip",
@@ -686,6 +687,10 @@ export type LevelPortalSpec = {
 	readonly yawRad: number;
 	/** Oriented trigger half-extents [halfWidth, halfHeight, halfDepth] in doorway local frame */
 	readonly triggerHalfSizeThree: readonly [number, number, number];
+	/** Optional destination arrival [x, y, z] in Three.js world coordinates (e.g. inside the World Transit Room) */
+	readonly arrivalPosThree?: readonly [number, number, number] | undefined;
+	/** Optional destination arrival heading yaw in radians around Three +Y (0 = +Z, Math.PI = -Z) */
+	readonly arrivalYawRad?: number | undefined;
 };
 
 export type WorldSfxId =
@@ -1008,6 +1013,7 @@ export type WorkerInboundMessage =
 			readonly gravityMps2?: number | undefined;
 			readonly airDensityKgM3?: number | undefined;
 			readonly spawnMj: readonly [number, number, number];
+			readonly spawnYawRad?: number | undefined;
 	  }
 	| {
 			readonly type: "session-reset";
@@ -1052,6 +1058,7 @@ export type WorkerInboundMessage =
 	| {
 			readonly type: "reset-pose";
 			readonly spawnMj?: readonly [number, number, number];
+			readonly spawnYawRad?: number | undefined;
 	  }
 	| { readonly type: "record-start"; readonly label: string }
 	| { readonly type: "record-stop" }

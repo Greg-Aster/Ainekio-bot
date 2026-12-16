@@ -1482,7 +1482,11 @@ class SimulationManager:
                 raise GatewayError("No Chrome or Chromium binary found on this host for background simulation")
             cloud_robot_ws = self._cloud_robot_ws_url
             cloud_sim_base = self._cloud_simulator_url
-            sim_port = None if (cloud_robot_ws and cloud_sim_base) else self.ensure_local_server()
+            sim_port = (
+                self.ensure_local_server()
+                if (self.dist_available() or not (cloud_robot_ws and cloud_sim_base))
+                else None
+            )
             self.stop_headless_locked()
 
             token = self._ensure_token(cfg["robot_id"], rotate=False)
@@ -1500,10 +1504,15 @@ class SimulationManager:
                 **({"name": cfg["display_name"]} if cfg["display_name"] else {}),
             }
             launch_url = build_launch_url(
-                cloud_sim_base if (cloud_robot_ws and cloud_sim_base) else f"http://127.0.0.1:{sim_port}",
+                f"http://127.0.0.1:{sim_port}" if sim_port is not None else cloud_sim_base,
                 bundle,
             )
             profile_dir = Path(tempfile.mkdtemp(prefix="ainekio-headless-sim-"))
+            gpu_flags = (
+                ["--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan"]
+                if Path("/dev/nvidiactl").exists()
+                else ["--enable-unsafe-swiftshader"]
+            )
             cmd = [
                 self._chrome_bin,
                 "--headless=new",
@@ -1511,8 +1520,9 @@ class SimulationManager:
                 "--no-default-browser-check",
                 "--disable-gpu-sandbox",
                 "--enable-webgl",
+                *gpu_flags,
                 "--ignore-gpu-blocklist",
-                "--enable-unsafe-swiftshader",
+                "--mute-audio",
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",

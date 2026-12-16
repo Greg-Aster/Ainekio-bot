@@ -92,10 +92,9 @@ def graveyard_terrain_height(x: float, z: float) -> float:
         moon_gap = 1.0 - 0.58 * math.exp(-((ang / 0.55) ** 2))
         h += (t * t) * 1.65 * moon_gap
 
-    # Smooth level moonlit moor clearing south-west of the Misty Fen Pond (+6.4, -3.4)
-    # for the Gothic Crypt & 8 Open Graves (`x in [-7.8, +4.9], z in [-14.8, -3.75]`)
-    cloister_pad = _smooth_box(x, z, -7.8, 4.9, -14.8, -3.75, 0.78)
-    approach_pad = _smooth_box(x, z, -2.4, 1.4, -4.0, 0.1, 0.75)
+    # Small level turf pocket just outside the entrance gate for the single Sunken Crypt (-0.95, -3.65)
+    cloister_pad = _smooth_box(x, z, -2.05, 0.25, -4.65, -2.65, 0.75)
+    approach_pad = _smooth_box(x, z, -1.45, 0.65, -2.95, 0.1, 0.65)
     h *= (1.0 - max(cloister_pad, approach_pad))
 
     return float(h)
@@ -744,20 +743,17 @@ def build_graveyard_level() -> tuple[dict[str, Any], bytes]:
         solid=False,
     )
 
-    # South Gothic Catacomb Waypoint Cloister (behind spawn, clear of SE Misty Fen Pond at (+6.4, -3.4)!)
-    for sc_i, (scx, scz) in enumerate(((0.0, -1.05), (-0.35, -1.95), (-0.80, -2.85), (-1.20, -3.55))):
+    # Discreet single Sunken Crypt / Open Tomb tucked just behind the cemetery entrance
+    for sc_i, (scx, scz) in enumerate(((0.0, -1.05), (-0.42, -1.95), (-0.82, -2.75))):
         b.add_box(
             f"portal_cloister_cobble_{sc_i}",
             [scx, gy(scx, scz) - 0.004, scz],
-            [0.92, 0.014, 0.58],
+            [0.64, 0.012, 0.44],
             color="#475569" if sc_i % 2 == 0 else "#3f4a59",
             roughness=0.92,
             flat_shading=True,
             solid=False,
         )
-    _add_iron_lantern(b, "cloister_w", -3.05, 0.0, -3.70, with_light=False)
-    _add_iron_lantern(b, "cloister_e", 0.65, 0.0, -3.70, with_light=False)
-    _add_wisp(b, "cloister_teal", -1.25, 0.85, -8.35, cyan=True)
     portals = build_level_waypoint_system(b, "graveyard")
 
     payload: dict[str, Any] = {

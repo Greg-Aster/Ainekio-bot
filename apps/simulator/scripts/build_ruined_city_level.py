@@ -69,7 +69,7 @@ def ruined_city_terrain_height(x: float, z: float) -> float:
     ang = math.atan2(x - 0.0, z - 7.0)
     perim_r = 12.6 + 1.65 * math.sin(ang * 3.0 - 0.4) + 0.85 * math.cos(ang * 5.0 + 0.7)
     d_center = math.hypot(x - 0.0, z - 7.0)
-    in_south_concourse = abs(x) < 8.0 and -16.8 <= z <= -5.2
+    in_south_concourse = abs(x) < 2.6 and -6.8 <= z <= -4.4
     if d_center > perim_r and not in_south_concourse:
         t = (d_center - perim_r) / 3.2
         h += (t * t) * (1.15 + 0.35 * math.sin(ang * 4.0))
@@ -1067,20 +1067,7 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
     _add_fire_plume(b, "south_ruin_w", -4.6, 0.0, -4.4, scale=1.05)
     _add_fire_plume(b, "south_ruin_e", 4.8, 0.0, -4.4, scale=1.05, with_light=False)
 
-    # Auxiliary East/West approach ramps onto the +0.22 m USAR Metro Evacuation Concourse
-    for side, rx in (("w", -2.95), ("e", 2.95)):
-        b.add_ramp(
-            f"portal_metro_side_ramp_{side}",
-            rx,
-            0.0,
-            -3.55,
-            rx,
-            0.22,
-            -5.85,
-            width=1.15,
-            thickness=0.08,
-            color="#3f4756",
-        )
+    # Single Breached Metro Tunnel directly on the back of `south_utility_deck` (`z = -5.75`)
     portals = build_level_waypoint_system(b, "ruined_city")
 
     # =========================================================================
@@ -1096,8 +1083,8 @@ def build_ruined_city_level() -> tuple[dict[str, Any], bytes]:
         ("w_north", -21.5, 16.8, 7.4, 16.0, 5.6, 1.18, 1),
         ("w_mid", -22.5, 4.8, 8.2, 19.0, 6.0, 1.58, 3),
         ("w_south", -20.0, -6.8, 6.8, 13.8, 5.4, 2.10, 1),
-        ("s_east", 10.2, -21.5, 7.8, 16.2, 5.8, 2.85, 2),
-        ("s_west", -10.2, -21.8, 7.6, 15.4, 5.8, -2.85, 1),
+        ("s_east", 9.5, -16.5, 7.8, 16.2, 5.8, 2.85, 2),
+        ("s_west", -9.5, -16.8, 7.6, 15.4, 5.8, -2.85, 1),
     ]
     for spec in skyline_specs:
         _add_skyline_ruin(b, *spec)

@@ -2227,81 +2227,93 @@ function testWorldTransitPortalsAndWaypoints(): void {
 			readonly portals?: readonly LevelPortalSpec[];
 		};
 		assert.ok(parsed.portals, `${id} must export in-world portals`);
-		assert.equal(
-			parsed.portals.length,
-			9,
-			`${id} must export 9 labeled portals to all other levels`,
-		);
 		portalsByLevel.set(id, parsed.portals);
 
-		// Every other level must be reachable via an in-world doorway
-		const expectedTargets = allIds.filter((other) => other !== id).sort();
-		const actualTargets = parsed.portals
-			.map((p) => p.targetLevelId)
-			.slice()
-			.sort();
-		assert.deepEqual(
-			actualTargets,
-			expectedTargets,
-			`${id} portals must cover all 9 other levels`,
-		);
+		const primIds = new Set(parsed.primitives.map((p) => p.id));
+		const colIds = new Set(parsed.colliders.map((c) => c.id));
 
-		// In every non-lab level, the central back-wall doorway (index 4) returns home to Robotics Lab!
-		if (id !== "v2_lab") {
+		if (id === "v2_lab") {
+			// Robotics Lab houses the enclosed World Transit Room with all 9 world doorways
 			assert.equal(
-				parsed.portals[4]?.targetLevelId,
-				"v2_lab",
-				`${id} central waypoint doorway must return to v2_lab`,
+				parsed.portals.length,
+				9,
+				"v2_lab World Transit Room must export 9 labeled portals to all enrichment worlds",
+			);
+			const expectedTargets = allIds.filter((other) => other !== id).sort();
+			const actualTargets = parsed.portals
+				.map((p) => p.targetLevelId)
+				.slice()
+				.sort();
+			assert.deepEqual(actualTargets, expectedTargets);
+
+			const hubSign = parsed.primitives.find(
+				(p) => p.id === "portal_hub_sign_v2_lab",
+			);
+			assert.ok(hubSign, "v2_lab missing World Transit Room entrance sign");
+			assert.ok(hubSign.pos[2] <= -3.0);
+			assert.ok(
+				primIds.has("portal_hub_sign_v2_lab_back"),
+				"v2_lab World Transit Room must include interior EXIT TO ROBOTICS LAB sign",
+			);
+			assert.equal(
+				findTriggeredLevelPortal(0, 0.066, -5.65, parsed.portals),
+				undefined,
+				"Transit Room arrival [0, 0, -5.65] must not overlap any doorway trigger",
+			);
+		} else {
+			// Scenic worlds have ONLY ONE subtle, deeply integrated return portal to the World Transit Room
+			assert.equal(
+				parsed.portals.length,
+				1,
+				`${id} must export a single unobtrusive Transit Portal (got ${parsed.portals.length})`,
+			);
+			const returnPortal = parsed.portals[0];
+			assert.ok(returnPortal);
+			assert.equal(returnPortal.targetLevelId, "v2_lab");
+			assert.deepEqual(returnPortal.arrivalPosThree, [0, 0, -5.65]);
+			assert.ok(
+				Math.abs((returnPortal.arrivalYawRad ?? 0) - Math.PI) < 1e-3,
+				`${id} return portal must orient robot facing South into the World Transit Room`,
+			);
+			assert.ok(
+				!primIds.has(`portal_hub_sign_${id}`),
+				`${id} must not clutter scenic vista with an extra hub gateway billboard`,
+			);
+			assert.ok(
+				!primIds.has(`portal_side_wall_${id}_w`),
+				`${id} must not use generic rectangular side walls`,
 			);
 		}
 
-		// Verify labeled entrance header sign behind spawn (z < -3.0)
-		const primIds = new Set(parsed.primitives.map((p) => p.id));
-		const colIds = new Set(parsed.colliders.map((c) => c.id));
-		const hubSign = parsed.primitives.find(
-			(p) => p.id === `portal_hub_sign_${id}`,
-		);
-		assert.ok(hubSign, `${id} missing entrance label portal_hub_sign_${id}`);
-		assert.ok(
-			hubSign.pos[2] <= -3.0,
-			`${id} entrance sign must sit behind robot spawn FOV (got z=${hubSign.pos[2]})`,
-		);
-
-		// Verify each level owns its own bespoke thematic portal architecture (no shared generic boxy room walls!)
+		// Verify each level owns its bespoke thematic portal landmark
 		const bespokeLandmarkByLevel: Record<SimulatorLevelId, string> = {
 			v2_lab: "portal_side_wall_v2_lab_w",
-			solitude: "portal_sol_arch_stone_v2_lab_3",
+			solitude: "portal_sol_arch_stone_v2_lab_2",
 			graveyard: "portal_crypt_gable_roof",
 			yggdrasil: "portal_ygg_moss_island",
 			mars_jezero: "portal_mars_lander_deck",
 			observatory: "portal_obs_rotunda_plaza",
 			miranda: "portal_mir_carousel_deck",
 			"sci-fi-room": "portal_scifi_stargate_v2_lab",
-			canyon_sunset: "portal_cyn_rockspan_mars_jezero_2",
-			ruined_city: "portal_ruins_culvert_mars_jezero",
+			canyon_sunset: "portal_cyn_rockspan_v2_lab_2",
+			ruined_city: "portal_ruins_culvert_v2_lab",
 		};
 		assert.ok(
 			primIds.has(bespokeLandmarkByLevel[id]),
 			`${id} missing bespoke portal landmark ${bespokeLandmarkByLevel[id]}`,
 		);
-		if (id !== "v2_lab") {
-			assert.ok(
-				!primIds.has(`portal_side_wall_${id}_w`),
-				`${id} must not use generic rectangular side walls`,
-			);
-		}
 		if (id === "graveyard") {
 			assert.ok(
-				primIds.has("portal_grave_pit_mouth_mars_jezero") &&
-					primIds.has("portal_grave_coffin_lid_mars_jezero"),
-				"graveyard must feature sunken open graves & askew coffin lids alongside the Gothic Crypt",
+				primIds.has("portal_grave_pit_mouth_v2_lab") &&
+					primIds.has("portal_grave_coffin_lid_v2_lab"),
+				"graveyard single portal must feature a sunken open tomb & askew coffin lid",
 			);
 		}
 
 		// Verify each doorway has overhead sign, chin-camera eye-level sign, shimmer curtain, and solid jambs
 		for (const portal of parsed.portals) {
 			assert.ok(
-				portal.posThree[2] <= -4.5,
+				portal.posThree[2] <= -3.3,
 				`${id}->${portal.targetLevelId} portal must sit safely behind spawn (z=${portal.posThree[2]})`,
 			);
 			assert.equal(

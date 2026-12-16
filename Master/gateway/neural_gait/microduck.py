@@ -371,8 +371,15 @@ class FootAction(ActionTerm):
     def observations(self):
         pending=self.pending_reset
         if pending is not None:
-            self.sensors.imu(self._env.scene["robot/accel"].data[pending],
-                             self._env.scene["robot/gyro"].data[pending],0.,ids=pending)
+            if self.config.imu_prehistory_s>0 and hasattr(self._entity.data,"projected_gravity_b"):
+                # Match GaitEnvironment._initialize_imu_prehistory: initialize the converged
+                # stationary inclination from body-frame gravity rather than the transient
+                # contact acceleration spike from mj_forward at reset.
+                gravity_b=-self._entity.data.projected_gravity_b[pending]*9.80665
+                self.sensors.imu(gravity_b,torch.zeros_like(gravity_b),0.,ids=pending)
+            else:
+                self.sensors.imu(self._env.scene["robot/accel"].data[pending],
+                                 self._env.scene["robot/gyro"].data[pending],0.,ids=pending)
             self.pending_reset=None
         command=self._env.command_manager.get_command("twist")
         features=self.sensors.features(command,self._raw)
@@ -494,7 +501,7 @@ def make_config(config, num_envs=64, *, play=False, include_assembly=True, snag_
             math.log(1-config.randomization)/2, math.log(1+config.randomization)/2)
         cfg.events["randomize_mass_inertia"] = mass_randomization
         com_randomization.params["asset_cfg"].body_names = ("torso",)
-        com_randomization.params["ranges"] = {0: (-0.020, 0.012), 1: (-0.012, 0.012), 2: (-0.006, 0.006)}
+        com_randomization.params["ranges"] = {0: (-0.014, 0.014), 1: (-0.012, 0.012), 2: (-0.006, 0.006)}
         cfg.events["randomize_com"] = com_randomization
         cfg.events["randomize_actuators"] = EventTermCfg(func=ainekio_mdp.randomize_actuators, mode="reset")
     cfg.events["reset_base"]=EventTermCfg(func=ainekio_mdp.reset_base,mode="reset")
@@ -680,7 +687,7 @@ def train(directory, config, *, iterations, num_envs=1024, device="cuda:0", seed
         agent.algorithm.symmetry_cfg={
             "use_data_augmentation":False,
             "use_mirror_loss":True,
-            "mirror_loss_coeff":1.5,
+            "mirror_loss_coeff":0.06,
             "data_augmentation_func":"gateway.neural_gait.microduck:mirror_symmetry_augmentation",
         }
         if resume:

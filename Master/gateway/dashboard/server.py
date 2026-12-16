@@ -489,6 +489,31 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.control_settings = saved
         return {"ok": True, "seq": sequence, "saved": True}
 
+    async def _retry_restore_camera(
+        self,
+        robot_id: str,
+        expected_epoch: object,
+        settings: dict[str, object],
+    ) -> None:
+        for _ in range(2):
+            await asyncio.sleep(1.5)
+            if self._closing:
+                return
+            robot_info = (self.gateway.status().get("robots") or {}).get(robot_id)
+            if not isinstance(robot_info, dict) or not robot_info.get("connected"):
+                return
+            if expected_epoch is not None and robot_info.get("epoch") != expected_epoch:
+                return
+            try:
+                await self.gateway.set_camera(robot_id=robot_id, wait_for_ack=True, **settings)
+                return
+            except (GatewayError, ValueError) as error:
+                if "stale" not in str(error).lower() and "timed out" not in str(error).lower():
+                    self.audit_log.record("camera_settings_restore_failed", robot_id=robot_id, error=str(error))
+                    return
+                last_error = error
+        self.audit_log.record("camera_settings_restore_failed", robot_id=robot_id, error=str(last_error))
+
     async def restore_camera(self, event: dict[str, object]) -> None:
         if event.get("t") != "connection" or event.get("status") != "connected":
             return
@@ -504,7 +529,11 @@ class DashboardHttpServer(ThreadingHTTPServer):
             try:
                 await self.gateway.set_camera(robot_id=robot_id, wait_for_ack=True, **settings)
             except (GatewayError, ValueError) as error:
-                self.audit_log.record("camera_settings_restore_failed", robot_id=robot_id, error=str(error))
+                err_lower = str(error).lower()
+                if not self._closing and ("stale" in err_lower or "timed out" in err_lower):
+                    asyncio.create_task(self._retry_restore_camera(robot_id, event.get("epoch"), dict(settings)))
+                else:
+                    self.audit_log.record("camera_settings_restore_failed", robot_id=robot_id, error=str(error))
 
     def _record_camera_frame(self, frame: dict[str, object]) -> None:
         if frame.get("frame_type") != CAMERA_JPEG_FRAME_TYPE:

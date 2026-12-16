@@ -180,7 +180,11 @@ export class OpenRobotInstance {
 		}));
 	}
 
-	reset(mjData: MjDataLike, spawnMj: readonly [number, number, number]): void {
+	reset(
+		mjData: MjDataLike,
+		spawnMj: readonly [number, number, number],
+		spawnYawRad = 0,
+	): void {
 		const cfg = this.config;
 		this.armed = true;
 		this.activeRole = "idle";
@@ -212,10 +216,11 @@ export class OpenRobotInstance {
 			this.flightMode = "landed";
 			mjData.qpos[2] = baseFloorZ + cfg.standingRootHeightM;
 		}
-		mjData.qpos[3] = 1;
+		const halfYaw = spawnYawRad * 0.5;
+		mjData.qpos[3] = Math.cos(halfYaw);
 		mjData.qpos[4] = 0;
 		mjData.qpos[5] = 0;
-		mjData.qpos[6] = 0;
+		mjData.qpos[6] = Math.sin(halfYaw);
 
 		for (let j = 0; j < cfg.jointNames.length; j += 1) {
 			const ref = cfg.referenceJointDeg[j] ?? 0;

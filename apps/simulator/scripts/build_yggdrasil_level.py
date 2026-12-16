@@ -1336,22 +1336,9 @@ def build_yggdrasil_level() -> dict[str, Any]:
     b.add_light("light_jotunheim", [-4.8, 1.3, 12.2], "#22d3ee", 2.0, 9.0)
     b.add_light("light_valhalla", [vx, 1.2, vz], "#fb923c", 2.0, 9.0)
 
-    # South Bifrost Nine-Realms Living Root-Arch Island (behind spawn along the Bifrost!)
+    # Single Living World-Tree Root Arch crowning the south tip of the Bifrost (`z = -5.15`)
     from portal_waypoints import build_level_waypoint_system
 
-    for pier_x in (-4.4, 4.4):
-        for pier_z in (-5.6, -10.6):
-            b.add_cylinder(
-                f"portal_sea_pier_{int(abs(pier_x))}_{int(abs(pier_z))}",
-                [pier_x, -0.62, pier_z],
-                0.55,
-                0.78,
-                0.95,
-                segments=8,
-                color="#3b4553",
-                roughness=0.92,
-                solid=False,
-            )
     portals = build_level_waypoint_system(b, "yggdrasil")
 
     return {

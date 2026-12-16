@@ -136,7 +136,7 @@ const ui = $state<{
 		levelId: "v2_lab",
 		cameraMode: "follow",
 		engineMode: "neural",
-		neuralGaitModelId: "microduck-v21-turn-p4",
+		neuralGaitModelId: "microduck-v22-pure-turn-p4",
 		neuralPoseModelId: "neural-pose-v9-studya",
 		neuralMotions: [],
 		control: {
@@ -239,7 +239,9 @@ const bcClient = new BodyControlWebClient();
 ui.gateApiUrl = bcClient.apiUrl;
 let prevPhysicalOnline = false;
 let simulatorStarted = false;
+let simulatorEngineReady = false;
 let autoJoinedStandbyOnce = false;
+let autoPairingInFlight = false;
 
 let viewportEl: HTMLDivElement | undefined;
 let faceCanvasEl: HTMLCanvasElement | undefined;
@@ -412,6 +414,18 @@ function releaseAllKeyboardDrive(sendStop = true): void {
 	}
 }
 
+function startEngineOnce(): void {
+	if (simulatorStarted || !controller) return;
+	simulatorStarted = true;
+	const activeCtrl = controller;
+	void activeCtrl.start().then(() => {
+		simulatorEngineReady = true;
+		activeCtrl.setCameraMode("follow");
+		activeCtrl.focusRobot();
+		void ensureOnlineSimulatedBody();
+	});
+}
+
 function paintFaceToHud(width: number, height: number, rgba: Uint8Array): void {
 	if (!faceCanvasEl || width !== SIM_FACE_WIDTH || height !== SIM_FACE_HEIGHT) {
 		return;
@@ -535,41 +549,6 @@ onMount(() => {
 		getHudSnapshot: () => $state.snapshot(ui.hud),
 		controller: ctrl,
 		hud: workspace,
-	};
-
-	const startEngineOnce = () => {
-		if (simulatorStarted) return;
-		simulatorStarted = true;
-		void ctrl.start().then(() => {
-			maybeAutoJoinPasscodeRoom();
-		});
-	};
-
-	const maybeAutoJoinPasscodeRoom = () => {
-		if (
-			!isOperatorMode ||
-			!ui.bcAuthenticated ||
-			!simulatorStarted ||
-			autoJoinedStandbyOnce ||
-			prevPhysicalOnline
-		) {
-			return;
-		}
-		if (
-			ui.bcStatus?.simulation?.headless?.running &&
-			ui.bcStandbyRoomKey &&
-			ui.snapshot.multiplayer.status === "idle"
-		) {
-			autoJoinedStandbyOnce = true;
-			const room =
-				ui.bcStatus.simulation.headless.config?.room ||
-				ui.bcStatus.simulation.settings?.room ||
-				"ainekio-world";
-			const level =
-				ui.bcStatus.simulation.headless.config?.level ||
-				ui.bcStatus.simulation.settings?.level;
-			joinStandbyWorldRoom(room, level, ui.bcStandbyRoomKey);
-		}
 	};
 
 	if (!isOperatorMode) {
@@ -899,22 +878,16 @@ onMount(() => {
 			if (isPhys && !prevPhysicalOnline) {
 				ui.pinPhysicalCamera = true;
 				ui.drivePhysicalFromCockpit = true;
+				if (ui.snapshot.control.connected || ui.snapshot.control.reconnecting) {
+					ctrl.disconnectBodyControl(true);
+				}
 			} else if (!isPhys && prevPhysicalOnline) {
 				ui.pinPhysicalCamera = false;
 				ui.drivePhysicalFromCockpit = false;
+				autoJoinedStandbyOnce = false;
 			}
 			prevPhysicalOnline = isPhys;
-			if (!ui.bcStandbyRoomKey) {
-				try {
-					const simSec = await bcClient.getSimulationSecrets();
-					if (!bcDisposed && simSec.launch?.room_key) {
-						ui.bcStandbyRoomKey = simSec.launch.room_key;
-					}
-				} catch {
-					// Ignore transient simulation query error
-				}
-			}
-			maybeAutoJoinPasscodeRoom();
+			void ensureOnlineSimulatedBody();
 		} catch {
 			if (!bcClient.isAuthenticated) {
 				ui.bcAuthenticated = false;
@@ -1320,6 +1293,96 @@ function joinStandbyWorldRoom(
 	hudWorkspace?.setMenuOpen(false);
 }
 
+async function ensureOnlineSimulatedBody(): Promise<void> {
+	if (
+		!isOperatorMode ||
+		!ui.bcAuthenticated ||
+		!simulatorEngineReady ||
+		autoJoinedStandbyOnce ||
+		autoPairingInFlight ||
+		prevPhysicalOnline ||
+		!controller
+	) {
+		return;
+	}
+	if (ui.bcStatus?.simulation?.settings?.auto_standby === false) {
+		return;
+	}
+	autoPairingInFlight = true;
+	try {
+		const simSec = await bcClient.getSimulationSecrets();
+		if (simSec.launch?.room_key) {
+			ui.bcStandbyRoomKey = simSec.launch.room_key;
+		}
+		if (!ui.bcAuthenticated || prevPhysicalOnline || !controller) {
+			return;
+		}
+		const room =
+			simSec.headless?.config?.room || simSec.settings?.room || "ainekio-world";
+		const rawLevel =
+			simSec.headless?.config?.level || simSec.settings?.level || "";
+		const validLevel = SIMULATOR_LEVELS.some((l) => l.id === rawLevel)
+			? (rawLevel as SimulatorLevelId)
+			: undefined;
+		const rawModel = simSec.settings?.model || "";
+		const validModel = ROBOT_MODEL_CATALOG.some((m) => m.id === rawModel)
+			? (rawModel as RobotModelId)
+			: undefined;
+
+		if (
+			!simSec.robot_connected &&
+			!simSec.headless?.running &&
+			simSec.launch?.robot_token &&
+			ui.snapshot.control.mode !== "body-control" &&
+			!ui.snapshot.control.connected &&
+			!ui.snapshot.control.reconnecting
+		) {
+			const wsUrl = normalizeBodyControlUrl(
+				simSec.links?.remote_ws_url || "wss://body.ainek.io/robot",
+			);
+			const robotId =
+				simSec.launch.robot_id || simSec.robot_id || "ainekio-v2-sim";
+			const robotToken = simSec.launch.robot_token;
+			ui.bcUrl = wsUrl;
+			ui.bcRobotId = robotId;
+			ui.bcToken = robotToken;
+			await controller.applyPairingBundle(
+				{
+					bc: wsUrl,
+					robotId,
+					token: robotToken,
+					...(validLevel ? { level: validLevel } : {}),
+					...(validModel ? { model: validModel } : {}),
+					mp: "host",
+					room,
+					...(simSec.launch.room_key
+						? { roomKey: simSec.launch.room_key }
+						: {}),
+					name: "Operator",
+				},
+				true,
+			);
+			autoJoinedStandbyOnce = true;
+			controller.setCameraMode("follow");
+			controller.focusRobot();
+			return;
+		}
+
+		if (
+			(simSec.robot_connected || simSec.headless?.running) &&
+			!ui.snapshot.control.connected &&
+			ui.snapshot.multiplayer.status === "idle"
+		) {
+			autoJoinedStandbyOnce = true;
+			joinStandbyWorldRoom(room, validLevel, simSec.launch?.room_key);
+		}
+	} catch {
+		// Ignore transient simulation query error; next status poll will retry
+	} finally {
+		autoPairingInFlight = false;
+	}
+}
+
 async function handleOperatorGateLogin(e: SubmitEvent): Promise<void> {
 	e.preventDefault();
 	if (ui.gateBusy) return;
@@ -1331,29 +1394,9 @@ async function handleOperatorGateLogin(e: SubmitEvent): Promise<void> {
 		await bcClient.login(ui.gatePassword);
 		ui.gatePassword = "";
 		ui.bcAuthenticated = true;
-		if (!simulatorStarted && controller) {
-			simulatorStarted = true;
-			void controller.start();
-		}
+		startEngineOnce();
 		await refreshBodyControlNow();
-		try {
-			const simSec = await bcClient.getSimulationSecrets();
-			if (simSec.launch?.room_key) {
-				ui.bcStandbyRoomKey = simSec.launch.room_key;
-				if (!bcPhysicalOnline && simSec.headless?.running) {
-					autoJoinedStandbyOnce = true;
-					joinStandbyWorldRoom(
-						simSec.headless.config?.room ||
-							simSec.settings?.room ||
-							"ainekio-world",
-						simSec.headless.config?.level || simSec.settings?.level,
-						simSec.launch.room_key,
-					);
-				}
-			}
-		} catch {
-			// Ignore optional room key fetch failure
-		}
+		void ensureOnlineSimulatedBody();
 	} catch (err) {
 		ui.gateError = err instanceof Error ? err.message : String(err);
 		ui.bcAuthenticated = false;
@@ -2791,7 +2834,12 @@ const bcStandbyLevel = $derived(
 			onRefreshStatus={refreshBodyControlNow}
 			onAuthChanged={(auth) => {
 				ui.bcAuthenticated = auth;
-				if (!auth) ui.bcStatus = null;
+				if (auth) {
+					startEngineOnce();
+					void refreshBodyControlNow().then(() => ensureOnlineSimulatedBody());
+				} else {
+					ui.bcStatus = null;
+				}
 			}}
 			onClose={() => (ui.showBodyControlDrawer = false)}
 		/>

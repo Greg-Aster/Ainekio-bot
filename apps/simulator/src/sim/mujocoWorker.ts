@@ -587,6 +587,7 @@ const activeWrench = new Float64Array(6);
 let wrenchUntilMs = 0;
 const pinnedJoints = new Map<number, number>();
 let currentSpawnMj: readonly [number, number, number] = [0, 0, 0.066];
+let currentSpawnYawRad = 0;
 const actuatorQueue: Array<{ readonly t: number; readonly q: Float64Array }> =
 	[];
 
@@ -802,6 +803,7 @@ async function loadMujocoModel(
 	dynamicProps: readonly DynamicPropSpec[] = [],
 	gravityMps2 = 9.80665,
 	airDensityKgM3 = 1.225,
+	spawnYawRad = 0,
 ): Promise<void> {
 	if (!mujoco || !config) {
 		return;
@@ -809,6 +811,7 @@ async function loadMujocoModel(
 	activeGravityMps2 = gravityMps2;
 	activeAirDensityKgM3 = airDensityKgM3;
 	currentSpawnMj = spawnMj;
+	currentSpawnYawRad = spawnYawRad;
 	activeDynamicProps = dynamicProps;
 	try {
 		mujoco.FS.mkdir("/working");
@@ -854,7 +857,7 @@ async function loadMujocoModel(
 	mujoco.FS.writeFile(xmlPath, xml);
 	mjModel = mujoco.MjModel.loadFromXML(xmlPath);
 	mjData = new mujoco.MjData(mjModel);
-	resetRobotPose(spawnMj);
+	resetRobotPose(spawnMj, spawnYawRad);
 	if (emitProtocolTx && fw && activeConnectionId > 0n) {
 		const postHbLen = fw._virtual_body_heartbeat(
 			nowDeviceUs(),
@@ -1206,11 +1209,11 @@ async function handleSetRobot(
 		type: "robot-ready",
 		robotModel: "v2",
 		neuralGaitModelId:
-			gaitPolicy?.manifest.modelId ?? "microduck-v20-studya-p4",
+			gaitPolicy?.manifest.modelId ?? "microduck-v22-pure-turn-p4",
 		neuralPoseModelId:
 			posePolicy?.manifest.modelId ??
 			poseManifest?.modelId ??
-			"neural-pose-v7-hysteresis",
+			"neural-pose-v9-studya",
 		neuralMotions: v2Motions,
 		availableClips: V2_CLIP_ACTIONS,
 	});
@@ -1934,11 +1937,18 @@ function readDynamicPropPoses(): readonly DynamicPropPose[] | undefined {
 	return out;
 }
 
-function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
+function resetRobotPose(
+	spawnMj?: readonly [number, number, number],
+	spawnYawRad?: number,
+): void {
 	if (!mujoco || !mjModel || !mjData) {
 		return;
 	}
 	const spawn = spawnMj ?? currentSpawnMj;
+	const yawRad = spawnYawRad ?? currentSpawnYawRad;
+	const halfYaw = yawRad * 0.5;
+	const qwYaw = Math.cos(halfYaw);
+	const qzYaw = Math.sin(halfYaw);
 	if (!isAinekioOriginalModel(activeRobotModel)) {
 		const openInst = openRobotInstances.get(activeRobotModel);
 		if (!openInst) {
@@ -1947,7 +1957,7 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		pinnedJoints.clear();
 		activeWrench.fill(0);
 		wrenchUntilMs = 0;
-		openInst.reset(mjData, spawn);
+		openInst.reset(mjData, spawn, yawRad);
 		resetDynamicPropsInQpos();
 		mujoco.mj_forward(mjModel, mjData);
 		return;
@@ -1985,10 +1995,10 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		mjData.qpos[0] = spawn[0];
 		mjData.qpos[1] = spawn[1];
 		mjData.qpos[2] = Math.max(spawn[2], v1Config.standingRootHeightM);
-		mjData.qpos[3] = 1;
+		mjData.qpos[3] = qwYaw;
 		mjData.qpos[4] = 0;
 		mjData.qpos[5] = 0;
-		mjData.qpos[6] = 0;
+		mjData.qpos[6] = qzYaw;
 		for (let j = 0; j < 8; j += 1) {
 			const refDeg = v1Config.referenceJointDeg[j] ?? 0;
 			mjData.ctrl[j] = refDeg * DEG2RAD;
@@ -2031,10 +2041,10 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 		mjData.qpos[0] = spawn[0];
 		mjData.qpos[1] = spawn[1];
 		mjData.qpos[2] = Math.max(spawn[2], v3Config.standingRootHeightM);
-		mjData.qpos[3] = 1;
+		mjData.qpos[3] = qwYaw;
 		mjData.qpos[4] = 0;
 		mjData.qpos[5] = 0;
-		mjData.qpos[6] = 0;
+		mjData.qpos[6] = qzYaw;
 		for (let j = 0; j < 12; j += 1) {
 			const refDeg = v3Config.referenceJointDeg[j] ?? 0;
 			const refRad = refDeg * DEG2RAD;
@@ -2068,10 +2078,10 @@ function resetRobotPose(spawnMj?: readonly [number, number, number]): void {
 	mjData.qpos[0] = spawn[0];
 	mjData.qpos[1] = spawn[1];
 	mjData.qpos[2] = Math.max(spawn[2], config.initQpos[2] ?? 0.066);
-	mjData.qpos[3] = 1;
+	mjData.qpos[3] = qwYaw;
 	mjData.qpos[4] = 0;
 	mjData.qpos[5] = 0;
-	mjData.qpos[6] = 0;
+	mjData.qpos[6] = qzYaw;
 	for (let j = 0; j < 12; j += 1) {
 		const refDeg = config.referenceJointDeg[j] ?? 0;
 		mjData.ctrl[j] = refDeg * DEG2RAD;
@@ -4491,6 +4501,7 @@ self.addEventListener(
 					msg.dynamicProps ?? [],
 					msg.gravityMps2 ?? 9.80665,
 					msg.airDensityKgM3 ?? 1.225,
+					msg.spawnYawRad ?? 0,
 				).catch((error) => {
 					post({
 						type: "error",
@@ -5068,7 +5079,13 @@ self.addEventListener(
 				pinnedJoints.clear();
 				return;
 			case "reset-pose":
-				resetRobotPose(msg.spawnMj);
+				if (msg.spawnMj !== undefined) {
+					currentSpawnMj = msg.spawnMj;
+				}
+				if (msg.spawnYawRad !== undefined) {
+					currentSpawnYawRad = msg.spawnYawRad;
+				}
+				resetRobotPose(msg.spawnMj, msg.spawnYawRad);
 				return;
 			case "record-start":
 				recordingActive = true;

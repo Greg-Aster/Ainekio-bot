@@ -611,6 +611,36 @@ class MicroduckTaskTests(unittest.TestCase):
         _,custom=BuiltinActuatorGroup.process([actuator])
         self.assertEqual(custom,(actuator,))
 
+    def test_foot_action_reset_imu_prehistory_ignores_reset_accel_spike(self):
+        import torch
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from gateway.neural_gait.contract import PROPRIO_FEATURES, PROPRIO_SAMPLES
+        from gateway.neural_gait.microduck import FootAction
+        from gateway.neural_gait.tensor_sensors import TensorSensors
+        config=replace(config_fixture(),imu_prehistory_s=4.0,imu_accel_noise_std=0.,imu_gyro_noise_std=0.)
+        sensors=TensorSensors(config,2,"cpu")
+        action=object.__new__(FootAction)
+        action.config=config
+        action.sensors=sensors
+        action._raw=torch.zeros((2,12))
+        action.history=torch.zeros((2,PROPRIO_SAMPLES,PROPRIO_FEATURES))
+        action.history_step=-1
+        action.coverage=torch.zeros(2)
+        action.pending_reset=slice(None)
+        action._entity=SimpleNamespace(data=SimpleNamespace(
+            projected_gravity_b=torch.tensor([[0.,0.,-1.],[0.,0.,-1.]])))
+        action._env=SimpleNamespace(
+            common_step_counter=0,
+            command_manager=SimpleNamespace(get_command=lambda name:torch.tensor([[0.,0.,1.],[0.,0.,-1.]])),
+            scene={
+                "robot/accel":SimpleNamespace(data=torch.tensor([[-27.,1.5,-20.],[-25.,2.0,-21.]])),
+                "robot/gyro":SimpleNamespace(data=torch.zeros((2,3))),
+            })
+        obs=action.observations().reshape(2,PROPRIO_SAMPLES,PROPRIO_FEATURES)
+        # Level upright robot must report up_b = [0, 0, -1], not an upside-down spike inclination.
+        torch.testing.assert_close(obs[:,0,30:33],torch.tensor([[0.,0.,-1.],[0.,0.,-1.]]),atol=1e-3,rtol=0.)
+
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "Install optional tensor dependencies")
 class TensorHardwareTests(unittest.TestCase):

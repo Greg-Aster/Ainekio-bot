@@ -59,6 +59,7 @@ def tracking_twist(env):
     anchor_disp_m=torch.zeros_like(raw_lin_cmd_sq)
     anchor_disp_sq=torch.zeros_like(raw_lin_cmd_sq)
     anchor_gate=torch.ones_like(raw_lin_cmd_sq)
+    anchor_tight=torch.ones_like(raw_lin_cmd_sq)
     restore_bonus=torch.zeros_like(raw_lin_cmd_sq)
     if hasattr(env,"action_manager"):
         feet=env.action_manager.get_term("feet")
@@ -73,25 +74,21 @@ def tracking_twist(env):
             feet.in_pure_turn.copy_(pure_turn)
             anchor_vec_w=robot.root_link_pos_w[:,:2]-feet.turn_anchor_xy_w.to(actual.dtype)
             anchor_disp_m=torch.norm(anchor_vec_w,dim=-1)
-            anchor_disp_sq=(anchor_vec_w/0.030).square().sum(-1)
-            anchor_gate=torch.where(
-                pure_turn,
-                0.80*torch.exp(-0.5*anchor_disp_sq)+0.20/(1.0+(anchor_disp_m/0.055).square()),
-                torch.ones_like(anchor_disp_sq),
-            )
+            anchor_disp_sq=(anchor_vec_w/0.042).square().sum(-1)
+            anchor_tight_sq=(anchor_vec_w/0.022).square().sum(-1)
+            anchor_gate=torch.where(pure_turn,torch.exp(-0.5*anchor_disp_sq),torch.ones_like(anchor_disp_sq))
+            anchor_tight=torch.where(pure_turn,torch.exp(-0.5*anchor_tight_sq),torch.ones_like(anchor_tight_sq))
             if hasattr(robot,"root_link_lin_vel_w"):
                 to_anchor=-anchor_vec_w/anchor_disp_m.clamp_min(1e-4).unsqueeze(-1)
                 restore_vel=(robot.root_link_lin_vel_w[:,:2]*to_anchor).sum(-1)
                 restore_active=(pure_turn&(anchor_disp_m>0.015)).to(actual.dtype)
-                restore_bonus=0.40*restore_active*(restore_vel/0.06).clamp(-1.0,1.0)
-    turn_drift_sq=(drift_xy[:,0]/0.015).square()+(drift_xy[:,1]/0.018).square()
-    turn_drift_norm=torch.sqrt(turn_drift_sq.clamp_min(0.))
-    vel_place_gate=torch.where(
-        pure_turn,
-        0.85*torch.exp(-0.5*turn_drift_sq)+0.15/(1.0+0.5*turn_drift_sq),
-        torch.ones_like(turn_drift_sq),
-    )
+                restore_bonus=0.55*restore_active*(restore_vel/0.06).clamp(-1.0,1.0)
+    turn_drift_sq=(drift_xy[:,0]/0.020).square()+(drift_xy[:,1]/0.022).square()
+    turn_tight_sq=(drift_xy[:,0]/0.012).square()+(drift_xy[:,1]/0.014).square()
+    vel_place_gate=torch.where(pure_turn,torch.exp(-0.5*turn_drift_sq),torch.ones_like(turn_drift_sq))
+    vel_tight_gate=torch.where(pure_turn,torch.exp(-0.5*turn_tight_sq),torch.ones_like(turn_tight_sq))
     turn_place_gate=vel_place_gate*anchor_gate
+    turn_precision_gate=vel_tight_gate*anchor_tight
     if hasattr(env,"action_manager"):
         _feet_term=env.action_manager.get_term("feet")
         if hasattr(_feet_term,"last_turn_place_gate"):
@@ -109,10 +106,10 @@ def tracking_twist(env):
     wrong_way=torch.stack(((lin_ratio<0.)|(lin_ratio>2.),(ang_ratio<0.)|(ang_ratio>2.)),-1)
     comp=torch.where((wrong_way|(~component_moving))&(delta<0),negative,positive)
     rev_turn_bonus=(
-        0.95*torch.where(wrong_way[:,0],0.,lin_prog)*(command[:,0]<-0.02).to(lin_prog.dtype)
+        1.65*torch.where(wrong_way[:,0],0.,lin_prog)*(command[:,0]<-0.02).to(lin_prog.dtype)
         +0.45*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)*(command[:,2].abs()>0.15).to(ang_prog.dtype)
     )
-    in_place_bonus=2.60*pure_turn.to(ang_prog.dtype)*turn_place_gate*torch.where(wrong_way[:,1],0.,ang_prog)
+    in_place_bonus=pure_turn.to(ang_prog.dtype)*(2.40*turn_place_gate+2.20*turn_precision_gate)*torch.where(wrong_way[:,1],0.,ang_prog)
     ang_gate=.35+.65*quality[:,1].clamp(0.,1.)
     widths=state(env).widths
     ema_lin_err=(drift_xy/widths[:2]).square().sum(-1)
@@ -121,8 +118,8 @@ def tracking_twist(env):
     lin_coupled=torch.where(lin_comp>0,lin_comp*ang_gate,lin_comp)
     ang_comp=torch.where(comp[:,1]>0,comp[:,1]*turn_place_gate,comp[:,1])
     ang_authority=torch.where((command[:,2].abs()>0.15)&(comp[:,1]>0),1.25,1.0)
-    vel_drift_pen=0.25*(1.0-torch.exp(-0.5*turn_drift_sq))+0.25*(turn_drift_norm/(1.0+turn_drift_norm))
-    anchor_disp_pen=0.45*(1.0-torch.exp(-0.5*anchor_disp_sq))+0.45*(anchor_disp_m/(0.055+anchor_disp_m))
+    vel_drift_pen=0.25*(torch.norm(drift_xy,dim=-1)/0.045).clamp(0.,1.6)+0.12*(torch.norm(actual[:,:2],dim=-1)/0.050).clamp(0.,1.5)
+    anchor_disp_pen=0.45*(anchor_disp_m/0.055).clamp(0.,1.8)
     improvement=(
         lin_coupled
         +ang_authority*ang_comp
@@ -282,7 +279,7 @@ def alternating_stride(env):
                           +(rot_q[:,1]*rot_q[:,2]+0.35*rot_vq[:,1]*rot_vq[:,2])).clamp(-0.2,1.6)
         stride_q=(lin_frac*(rear_anti_lin+front_anti_lin+diag_sync_lin)
                  +turn_frac*(rear_anti_rot+front_anti_rot+diag_sync_rot))
-        anchor_xy_gate=torch.where((command[:,0]<-0.02)|((lin_cmd_sq>1e-4)&(command[:,2].abs()>0.15)),0.25,1.0)
+        anchor_xy_gate=torch.where((command[:,0]<-0.02)|(command[:,2].abs()>0.15),0.25,1.0)
         thigh_over=(q[:,1::3]-0.90).clamp_min(0.).square().sum(-1)
         rew=rew+0.40*stride_q*dir_gate-0.15*anchor_xy_gate*feet.mean_dq.square().sum(-1)-1.80*thigh_over
         foot_pos_mm,_=feet.body.forward(q.to(feet.body.O.dtype).reshape(-1,4,3))
@@ -337,8 +334,6 @@ def alternating_stride(env):
             rew=rew+dir_gate*sym_lift+rev_rear_lift-0.18*(straight_cmd+pure_turn_cmd)*dir_gate*roll_lean-0.25*stance_sym_gate*stance_sym_err.clamp(0.,2.0)
             rew=rew+sym_gate*(-0.30*q_sym_err-0.30*z_sym_err.clamp(0.,2.5))
             rew=rew+turn_z_gate*(-0.25*z_sym_err.clamp(0.,2.5))
-            turn_centroid_xy_err=(mean_offset_m[...,:2].mean(dim=1)/0.010).square().sum(-1).clamp(0.,2.5)
-            rew=rew-0.35*flat_terrain*pure_turn_cmd*dir_gate*turn_centroid_xy_err
     return rew*moving*upright
 
 
@@ -367,7 +362,10 @@ def standing_pose(env):
     pose_error=(measured-feet.body.q0.reshape(1,12).to(measured.dtype)).square().mean(-1)
     act=env.action_manager.action
     prev1=getattr(feet,"prev_raw",env.action_manager.prev_action)
-    still_cost=pose_error+0.05*vel.square().mean(-1)+2.50*(act-prev1).square().mean(-1)+1.20*act.square().mean(-1)
+    robot=env.scene["robot"].data
+    still_lin=(robot.root_link_lin_vel_b[:,:2]/0.04).square().sum(-1).clamp(0.,6.0)
+    still_ang=(robot.root_link_ang_vel_b[:,2]/0.15).square().clamp(0.,6.0)
+    still_cost=pose_error+0.05*vel.square().mean(-1)+2.50*(act-prev1).square().mean(-1)+1.20*act.square().mean(-1)+0.80*still_lin+0.80*still_ang
     contact=env.scene["feet_ground_contact"].data
     air_hang=(contact.current_air_time-.40).clamp(0.,1.).mean(-1)
     drag_over=(contact.current_contact_time-.70).clamp(0.,1.6)
@@ -615,7 +613,7 @@ def snag_clearance(env):
 
 @requires_model_fields("geom_friction")
 def randomize_multisurface_friction(env, env_ids=None, asset_cfg=None, ranges=(0.14, 1.45)):
-    """Sample multi-surface friction across the 4 feet: 45% slick wood, 35% split wood/carpet, 20% carpet."""
+    """Sample multi-surface friction across the 4 feet: 35% slick wood, 25% split wood/carpet, 40% normal/carpet."""
     if hasattr(asset_cfg,"resolve"):
         asset_cfg.resolve(env.scene)
     ids=torch.arange(env.num_envs,device=env.device) if env_ids is None else env_ids
@@ -625,7 +623,7 @@ def randomize_multisurface_friction(env, env_ids=None, asset_cfg=None, ranges=(0
     f_min,f_max=float(ranges[0]),float(ranges[1])
     slick_hi=0.35
     grip_lo=0.69
-    med_lo=0.47
+    med_lo=0.50
     # Pin world/terrain geoms to f_min so MuJoCo's contact friction resolves to each foot's local surface value.
     mj_m=env.sim.mj_model
     world_geom_ids=torch.tensor([i for i in range(mj_m.ngeom) if mj_m.geom_bodyid[i]<=1],
@@ -637,7 +635,7 @@ def randomize_multisurface_friction(env, env_ids=None, asset_cfg=None, ranges=(0
     grip=grip_lo+(f_max-grip_lo)*torch.rand((n,4),device=env.device)
     split=torch.where(torch.rand((n,4),device=env.device)<0.5,slick,grip)
     carpet=med_lo+(f_max-med_lo)*torch.rand((n,4),device=env.device)
-    foot_mu=torch.where(u_mode<0.45,slick,torch.where(u_mode<0.80,split,carpet))
+    foot_mu=torch.where(u_mode<0.35,slick,torch.where(u_mode<0.60,split,carpet))
     geom_ids=torch.as_tensor(asset_cfg.geom_ids,dtype=torch.long,device=env.device)
     if len(geom_ids)==8:
         foot_mu_geoms=foot_mu.repeat_interleave(2,dim=1)
@@ -670,15 +668,15 @@ def randomize_actuators(env, env_ids=None, kp_range=(0.72, 1.15), kd_range=(0.80
     kp_mult[:,[0,3,6,9]]=torch.where(sh_mask,sh_kp,kp_mult[:,[0,3,6,9]])
     effort_mult[:,[0,3,6,9]]=torch.where(sh_mask,sh_eff,effort_mult[:,[0,3,6,9]])
     u_mode=torch.rand(n,device=env.device)
-    # 25% symmetric rear-load compliance, 32% single-corner weak leg (45% RL, 25% RR, 15% FL, 15% FR), 43% nominal spread.
-    rear_load_mask=(u_mode<0.25).unsqueeze(-1)
+    # 20% symmetric rear-load compliance, 28% single-corner weak leg (30% RL, 30% RR, 20% FL, 20% FR), 52% nominal spread.
+    rear_load_mask=(u_mode<0.20).unsqueeze(-1)
     rear_kp=rear_kp_range[0]+(rear_kp_range[1]-rear_kp_range[0])*torch.rand((n,4),device=env.device)
     rear_eff=rear_effort_range[0]+(rear_effort_range[1]-rear_effort_range[0])*torch.rand((n,4),device=env.device)
     kp_mult[:,[1,2,4,5]]=torch.where(rear_load_mask,rear_kp,kp_mult[:,[1,2,4,5]])
     effort_mult[:,[1,2,4,5]]=torch.where(rear_load_mask,rear_eff,effort_mult[:,[1,2,4,5]])
-    weak_mask=(u_mode>=0.25)&(u_mode<0.57)
+    weak_mask=(u_mode>=0.20)&(u_mode<0.48)
     u_leg=torch.rand(n,device=env.device)
-    weak_leg=torch.where(u_leg<0.45,0,torch.where(u_leg<0.70,1,torch.where(u_leg<0.85,2,3)))
+    weak_leg=torch.where(u_leg<0.30,0,torch.where(u_leg<0.60,1,torch.where(u_leg<0.80,2,3)))
     weak_kp=weak_corner_kp_range[0]+(weak_corner_kp_range[1]-weak_corner_kp_range[0])*torch.rand((n,2),device=env.device)
     weak_eff=weak_corner_effort_range[0]+(weak_corner_effort_range[1]-weak_corner_effort_range[0])*torch.rand((n,2),device=env.device)
     diag_sh_kp=diag_shoulder_kp_range[0]+(diag_shoulder_kp_range[1]-diag_shoulder_kp_range[0])*torch.rand((n,2),device=env.device)

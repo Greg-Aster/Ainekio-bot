@@ -511,7 +511,12 @@ export class BodyControlWebClient {
 			readonly room?: string;
 			readonly level?: string;
 			readonly mp?: string;
+			readonly model?: string;
+			readonly display_name?: string;
+			readonly auto_standby?: boolean;
 		};
+		readonly robot_id?: string;
+		readonly robot_connected?: boolean;
 		readonly headless?: {
 			readonly running?: boolean;
 			readonly config?: {
@@ -519,8 +524,15 @@ export class BodyControlWebClient {
 				readonly level?: string;
 			} | null;
 		};
+		readonly links?: {
+			readonly remote_ws_url?: string;
+			readonly local_ws_url?: string;
+			readonly room_invite_url?: string | null;
+		};
 		readonly launch?: {
 			readonly room_key?: string;
+			readonly robot_id?: string;
+			readonly robot_token?: string;
 		};
 	}> {
 		return this.requestJson("GET", "/api/simulation", undefined, signal);

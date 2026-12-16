@@ -1186,9 +1186,9 @@ function buildLabGraphicTexture(
 }
 
 const DEFAULT_PORTAL_DEST = {
-	title: "ROBOTICS LAB",
-	sub: "HOME HUB · OBSTACLE COURSE",
-	badge: "HUB 00",
+	title: "WORLD TRANSIT",
+	sub: "PORTAL ROOM & ROBOTICS LAB",
+	badge: "TRANSIT HUB",
 	accent: "#38bdf8",
 } as const;
 
@@ -1639,6 +1639,7 @@ function buildPortalWaypointTexture(
 	if (stripped.startsWith("portal_hub_sign_")) {
 		const hostKey = stripped.replace("portal_hub_sign_", "");
 		const theme = PORTAL_HOST_THEMES[hostKey] ?? DEFAULT_PORTAL_HOST_THEME;
+		const isExitToLab = primId.endsWith("_back") && hostKey === "v2_lab";
 		const w = 768;
 		const h = 256;
 		const canvas = document.createElement("canvas");
@@ -1653,11 +1654,19 @@ function buildPortalWaypointTexture(
 			theme.material === "nasa-kapton" ||
 			theme.material === "derelict-crt";
 
+		const bannerText = isExitToLab
+			? "AINEKIO PROVING LAB · MAIN ARENA EXIT"
+			: theme.hubBanner;
+		const titleText = isExitToLab ? "EXIT TO ROBOTICS LAB" : theme.hubTitle;
+		const subText = isExitToLab
+			? "OBSTACLE COURSE · WALK THROUGH ARCHWAY"
+			: theme.hubSub;
+
 		ctx.textAlign = "center";
 		ctx.fillStyle = hasSolidHeader ? "#090d16" : theme.border;
 		ctx.font = theme.serif ? "bold 20px Georgia, serif" : "bold 20px monospace";
 		ctx.fillText(
-			theme.hubBanner,
+			bannerText,
 			w / 2,
 			theme.material === "usar-stencil" ? 58 : hasSolidHeader ? 26 : 54,
 		);
@@ -1666,15 +1675,15 @@ function buildPortalWaypointTexture(
 			? "bold 50px Georgia, serif"
 			: "bold 50px sans-serif";
 		ctx.fillStyle = "#05070c";
-		ctx.fillText(theme.hubTitle, w / 2 + 2, 132 + 2);
+		ctx.fillText(titleText, w / 2 + 2, 132 + 2);
 		ctx.fillStyle = theme.textPrimary;
-		ctx.fillText(theme.hubTitle, w / 2, 132);
+		ctx.fillText(titleText, w / 2, 132);
 
 		ctx.fillStyle = theme.border;
 		ctx.font = theme.serif
 			? "italic 21px Georgia, serif"
 			: "bold 20px monospace";
-		ctx.fillText(theme.hubSub, w / 2, 184);
+		ctx.fillText(subText, w / 2, 184);
 
 		if (theme.material === "lab-led" || theme.material === "nasa-kapton") {
 			ctx.fillStyle = "#090d16";

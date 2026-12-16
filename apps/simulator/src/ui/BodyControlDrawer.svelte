@@ -241,6 +241,8 @@ onDestroy(() => {
 							PHYSICAL HARDWARE ACTIVE ({effectiveRobotId}) · 24/7 Simulator Auto-Parked
 						{:else if status?.simulation?.headless?.running}
 							24/7 UNSUPERVISED SIMULATOR ({standbyRoom}) · Auto-switches on Physical Connect
+						{:else if effectiveRobotId && connectedRobotIds.includes(effectiveRobotId)}
+							ONLINE SIMULATED BODY ACTIVE ({effectiveRobotId} · {standbyRoom}) · Auto-switches on Physical Connect
 						{:else}
 							Connected to {client.apiUrl} · Waiting for Body
 						{/if}
@@ -479,7 +481,11 @@ onDestroy(() => {
 										? "Parked (Physical Robot Online)"
 										: status?.simulation?.headless?.running
 											? `Running 24/7 (Room: ${standbyRoom})`
-											: "Stopped"}
+											: effectiveRobotId && connectedRobotIds.includes(effectiveRobotId)
+												? `Browser Simulator Active (Room: ${standbyRoom})`
+												: status?.simulation?.headless?.supported === false
+													? "On-Demand Browser Mode (Active while tab is open)"
+													: "Stopped"}
 								</strong>
 							</div>
 							<label class="bc-check-row">
@@ -565,7 +571,7 @@ onDestroy(() => {
 									>
 										Pause Runner
 									</button>
-								{:else if !physicalOnline}
+								{:else if !physicalOnline && status?.simulation?.headless?.supported !== false}
 									<button
 										type="button"
 										class="bc-accent-btn"
