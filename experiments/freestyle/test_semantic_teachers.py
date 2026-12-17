@@ -97,17 +97,28 @@ class SemanticTeacherTests(unittest.TestCase):
         self.assertEqual([a['arguments']['seconds'] for a in program if a['name']=='hold'],[1.5,1.5])
 
     def test_fresh_snapshot_has_three_natural_requests_per_reference_motion(self):
-        from collections import Counter
-        from .compact_wire import ProgramEncoding
+        from collections import Counter, defaultdict
+        from .compact_wire import COMPACT_FORMAT, ProgramEncoding
+        from .freestyle_curriculum import SUPERSEDED_LEGACY_MOTIONS, UNIQUE_LEGACY_MOTIONS
         dataset=Path(__file__).with_name('training-data')
-        rows=[json.loads(line) for line in (dataset/'train.jsonl').read_text().splitlines() if line]
-        self.assertEqual([row for row in rows if json.loads(row['query']).get('event') is not None], [])
-        rows=[row for row in rows if row.get('reference_motion')]
+        wire=json.loads((dataset/'wire.json').read_text())
+        self.assertEqual(wire['format'], COMPACT_FORMAT)
+        all_rows=[json.loads(line) for line in (dataset/'train.jsonl').read_text().splitlines() if line]
+        self.assertEqual([row for row in all_rows if json.loads(row['query']).get('event') is not None], [])
+        self.assertEqual([row for row in all_rows if row.get('family')=='freestyle_walk_locomotion'], [])
+        self.assertEqual([row for row in all_rows if row.get('family')=='recorded_input_stand'], [])
+        self.assertLess(max(len(row['query']) for row in all_rows), 350)
+        req_fams=defaultdict(set)
+        for row in all_rows:
+            req_fams[(json.loads(row['query']).get('request') or '').strip().lower()].add(row['family'])
+        self.assertEqual({k: v for k, v in req_fams.items() if len(v) > 1}, {})
+        rows=[row for row in all_rows if row.get('reference_motion')]
         counts=Counter(row['reference_motion'] for row in rows)
-        self.assertEqual(len(rows),72)
-        self.assertEqual(set(counts),set(legacy_sources()[1])|{'stand'})
-        self.assertEqual(set(counts.values()),{3})
-        self.assertEqual(len({row['query'] for row in rows}),72)
+        self.assertFalse(set(counts) & SUPERSEDED_LEGACY_MOTIONS)
+        self.assertEqual(set(counts), UNIQUE_LEGACY_MOTIONS)
+        self.assertEqual(len(rows), len(UNIQUE_LEGACY_MOTIONS) * 3)
+        self.assertEqual(set(counts.values()), {3})
+        self.assertEqual(len({row['query'] for row in rows}), len(rows))
         encoding=ProgramEncoding(json.loads((dataset/'tools.json').read_text()))
         self.assertNotIn('trajectory',encoding.tools)
         for row in rows:
@@ -118,9 +129,6 @@ class SemanticTeacherTests(unittest.TestCase):
             self.assertFalse(row['physical_qualification'])
             program=encoding.decode(row['answers'])
             self.assertLess(len(program),30)
-            if row['reference_motion']=='stand':
-                self.assertEqual(program,[{'name':'stand','arguments':{}}])
-                continue
             state={'joints':{j:{'model_deg':q,'commanded_model_deg':q,'home_deg':0}
                     for j,q in zip(JOINTS,row['reference_entry_model_deg'])},'joint_speed_limit_deg_s':180}
             planned=None
@@ -131,34 +139,28 @@ class SemanticTeacherTests(unittest.TestCase):
                 self.assertAlmostEqual(planned[joint],q,places=2)
         held_out=[json.loads(line) for line in (dataset/'evaluation.jsonl').read_text().splitlines() if line]
         self.assertTrue(held_out)
-        self.assertFalse({row['id'] for row in held_out}&{row['id'] for row in rows})
+        self.assertEqual([row for row in held_out if row.get('family')=='freestyle_walk_locomotion'], [])
+        self.assertFalse(any(row.get('reference_motion') in SUPERSEDED_LEGACY_MOTIONS for row in held_out))
+        self.assertFalse({row['id'] for row in held_out}&{row['id'] for row in all_rows})
 
     def test_crouch_training_matches_legacy_with_operating_band(self):
-        from .compact_wire import ProgramEncoding
         fixture=json.loads((ROOT/'tests/fixtures/crouch-mapping.json').read_text())
-        dataset=Path(__file__).with_name('training-data')
-        encoding=ProgramEncoding(json.loads((dataset/'tools.json').read_text()))
-        rows=[json.loads(line) for line in (dataset/'train.jsonl').read_text().splitlines() if line]
-        rows=[row for row in rows if row.get('reference_motion')=='crouch']
-        self.assertEqual(len(rows),3)
         original=source_motion('crouch')
         low,high=fixture['pulse_window_us']
-        for row in rows:
-            program=encoding.decode(row['answers'])
-            self.assertEqual(program,original['program'])
-            self.assertEqual([a['arguments']['seconds'] for a in program if a['name']=='hold'],[2])
-            observation={'joint_speed_limit_deg_s':180,'joints':{
-                joint:{'model_deg':q,'commanded_model_deg':q,'home_deg':0}
-                for joint,q in zip(JOINTS,original['entry_model_deg'])}}
-            planned=None
-            for action in program:
-                if action['name']!='pose':continue
-                self.assertEqual(action['arguments']['speed_pct'],50)
-                compiled=compile_motion(action,observation,planned);planned=compiled['end']
-                for mapping,joint in zip(fixture['joints'],JOINTS):
-                    pulse=mapping['home_us']+(-1 if mapping['invert'] else 1)*(planned[joint]-mapping['home_cd']/100)*mapping['us_per_degree']
-                    self.assertGreaterEqual(pulse,low-.1)
-                    self.assertLessEqual(pulse,high+.1)
+        program=original['program']
+        self.assertEqual([a['arguments']['seconds'] for a in program if a['name']=='hold'],[2])
+        observation={'joint_speed_limit_deg_s':180,'joints':{
+            joint:{'model_deg':q,'commanded_model_deg':q,'home_deg':0}
+            for joint,q in zip(JOINTS,original['entry_model_deg'])}}
+        planned=None
+        for action in program:
+            if action['name']!='pose':continue
+            self.assertEqual(action['arguments']['speed_pct'],50)
+            compiled=compile_motion(action,observation,planned);planned=compiled['end']
+            for mapping,joint in zip(fixture['joints'],JOINTS):
+                pulse=mapping['home_us']+(-1 if mapping['invert'] else 1)*(planned[joint]-mapping['home_cd']/100)*mapping['us_per_degree']
+                self.assertGreaterEqual(pulse,low-.1)
+                self.assertLessEqual(pulse,high+.1)
 
     def test_compact_wave_preserves_all_three_source_cycles(self):
         program=source_motion('wave')['program']

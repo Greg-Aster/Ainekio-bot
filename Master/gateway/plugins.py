@@ -28,6 +28,12 @@ AUDIO_SAMPLE_WIDTH_BYTES = 2
 DEFAULT_MAX_UTTERANCE_MS = 15000
 MAX_BINARY_COUNTER = (1 << 32) - 1
 MAX_RETAINED_CAMERA_ANALYSES = 16
+SCENE_GRID_WIDTH = 64
+SCENE_GRID_HEIGHT = 48
+SCENE_TILE_SIZE = 4
+UNCHANGED_SCENE_MEAN_DIFF_MAX = 1.5
+UNCHANGED_SCENE_TILE_DIFF_MAX = 6.0
+UNCHANGED_SCENE_REVERIFY_S = 15.0
 
 
 def virtual_default_camera_settings() -> dict[str, object]:
@@ -415,6 +421,68 @@ class _CameraInput:
     metric_result: asyncio.Future[object] | None = None
 
 
+@dataclass(frozen=True)
+class _CachedSceneInference:
+    robot_id: str
+    epoch: int
+    generation: int
+    gallery_revision: object
+    inferred_at: float
+    payload: bytes
+    thumbnail: object | None
+    raw_result: object
+
+
+def _is_jpeg_header(payload: bytes) -> bool:
+    return len(payload) >= 4 and payload[:2] == b"\xff\xd8"
+
+
+def _extract_scene_thumbnail(payload: bytes) -> object | None:
+    """Decode a compact 64x48 luminance grid for fast spatial scene-change gating."""
+    if not _is_jpeg_header(payload):
+        return None
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    buf = np.frombuffer(payload, dtype=np.uint8)
+    gray = cv2.imdecode(buf, getattr(cv2, "IMREAD_REDUCED_GRAYSCALE_8", cv2.IMREAD_GRAYSCALE))
+    if gray is None or gray.size == 0:
+        return None
+    if gray.shape[0] < SCENE_GRID_HEIGHT or gray.shape[1] < SCENE_GRID_WIDTH:
+        full_gray = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+        if full_gray is not None and full_gray.size > 0:
+            gray = full_gray
+    interp = (
+        cv2.INTER_AREA
+        if gray.shape[0] >= SCENE_GRID_HEIGHT and gray.shape[1] >= SCENE_GRID_WIDTH
+        else cv2.INTER_LINEAR
+    )
+    return cv2.resize(gray, (SCENE_GRID_WIDTH, SCENE_GRID_HEIGHT), interpolation=interp)
+
+
+def _evaluate_scene_change(payload: bytes, cached: _CachedSceneInference) -> tuple[bool, object | None]:
+    """Return (is_unchanged, current_thumbnail) using whole-frame mean and 16x12 local tile deltas."""
+    if payload == cached.payload:
+        return True, cached.thumbnail
+    thumb = _extract_scene_thumbnail(payload)
+    if thumb is None or cached.thumbnail is None:
+        return False, thumb
+    import numpy as np
+
+    diff = np.abs(thumb.astype(np.int16) - cached.thumbnail.astype(np.int16))
+    if float(diff.mean()) >= UNCHANGED_SCENE_MEAN_DIFF_MAX:
+        return False, thumb
+    tiles = diff.reshape(
+        SCENE_GRID_HEIGHT // SCENE_TILE_SIZE,
+        SCENE_TILE_SIZE,
+        SCENE_GRID_WIDTH // SCENE_TILE_SIZE,
+        SCENE_TILE_SIZE,
+    ).mean(axis=(1, 3))
+    return float(tiles.max()) < UNCHANGED_SCENE_TILE_DIFF_MAX, thumb
+
+
 CameraObserver = Callable[[CameraAnalysis], object | Awaitable[object]]
 
 
@@ -449,6 +517,7 @@ class CameraFramePlugin:
         self.errors = 0
         self.received_frames = 0
         self.processed_frames = 0
+        self.reused_frames = 0
         self.fresh_results = 0
         self._started_at: float | None = None
         self._last_received_at: float | None = None
@@ -463,6 +532,7 @@ class CameraFramePlugin:
         self._generation = 0
         self._latest_analysis: CameraAnalysis | None = None
         self._recent_analyses: deque[CameraAnalysis] = deque(maxlen=MAX_RETAINED_CAMERA_ANALYSES)
+        self._scene_cache: dict[str, _CachedSceneInference] = {}
         self._inflight: dict[tuple[str, int, int], _CameraInput] = {}
         self._metric_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ainekio-ground-plane")
         self._metric_queue = asyncio.Queue()
@@ -476,6 +546,7 @@ class CameraFramePlugin:
         self._metric_frames = {}
         self._metric_ready = {}
         self._metric_pre_demand_frame = {}
+        self._metric_expired_retries = {}
         self._camera_latest = {}
         gateway.subscribe_frames(self._handle_frame)
 
@@ -489,6 +560,7 @@ class CameraFramePlugin:
         self._last_received_at = None
         self._latest_analysis = None
         self._recent_analyses.clear()
+        self._scene_cache.clear()
         while not self._queue.empty():
             self._resolve(self._queue.get_nowait(), error="Recognition disabled")
             self._queue.task_done()
@@ -623,6 +695,7 @@ class CameraFramePlugin:
             "visionOperations": getattr(self.consume, "vision_operations", lambda: [])(),
             "visionTarget": getattr(self.consume, "vision_target", lambda: None)(),
             "receivedFrames": self.received_frames, "processedFrames": self.processed_frames,
+            "reusedFrames": self.reused_frames,
             "freshResults": self.fresh_results, "droppedFrames": self.dropped_frames,
             "staleFrames": self.stale_frames, "errors": self.errors,
             "queueDepth": self._queue.qsize(), "queueWaitMs": self._last_queue_wait_ms,
@@ -809,6 +882,7 @@ class CameraFramePlugin:
             self._metric_generation[released] = self._metric_generation.get(released, 0) + 1
             self._metric_latest.pop(released, None)
             self._metric_pre_demand_frame.pop(released, None)
+            self._metric_expired_retries.pop(released, None)
             ready = self._metric_ready.pop(released, None)
             if ready is not None and not ready.done():
                 ready.set_result({"available": False, "reason": "Depth demand released", "robotId": released})
@@ -838,6 +912,7 @@ class CameraFramePlugin:
         ready = self._metric_ready.get(robot_id)
         if ready is None or ready.done():
             ready = self._metric_ready[robot_id] = asyncio.get_running_loop().create_future()
+            self._metric_expired_retries[robot_id] = 0
             if not had_consumer and self._effective_depth_config(robot_id).get("mode") == "moge-open3d":
                 self._metric_pre_demand_frame[robot_id] = frame[0]
             self._queue_metric(*frame)
@@ -980,11 +1055,15 @@ class CameraFramePlugin:
                     else:
                         result["expiresAt"] = (datetime.fromisoformat(received_iso) + timedelta(seconds=self.max_frame_age_s)).isoformat()
                         self._metric_latest[frame.robot_id] = result
+                        retry_expired = expired_during_inference and self._metric_expired_retries.get(frame.robot_id, 0) < 1
                         if has_fresh_replacement and (
-                                expired_during_inference or (pre_demand_frame is frame and not result.get("available"))):
+                                retry_expired or (pre_demand_frame is frame and not result.get("available"))):
+                            if retry_expired:
+                                self._metric_expired_retries[frame.robot_id] = self._metric_expired_retries.get(frame.robot_id, 0) + 1
                             if not any(item is latest[0] for item, _ in self._metric_queue._queue):
                                 self._queue_metric(*latest)
                         else:
+                            self._metric_expired_retries.pop(frame.robot_id, None)
                             ready = self._metric_ready.pop(frame.robot_id, None)
                             if ready is not None and not ready.done():
                                 ready.set_result(result)
@@ -1013,7 +1092,9 @@ class CameraFramePlugin:
         enroll = getattr(self.consume, "enroll", None)
         if enroll is None:
             raise ValueError("Named-person recognition is not configured")
-        return await self._call(enroll, payload)
+        result = await self._call(enroll, payload)
+        self._scene_cache.clear()
+        return result
 
     async def configure_vision(self, request: dict[str, object]) -> object:
         configure = getattr(self.consume, "configure_vision", None)
@@ -1021,12 +1102,14 @@ class CameraFramePlugin:
             raise ValueError("The configured recognition backend does not support target configuration")
         self._generation += 1
         self._latest_analysis = None
+        self._scene_cache.clear()
         # Same executor as inference: no concurrent mutation of model prompts.
         try:
             return await self._call(configure, request)
         finally:
             self._generation += 1
             self._latest_analysis = None
+            self._scene_cache.clear()
 
     async def forget_person(self, person_id: str) -> dict[str, object]:
         gallery = getattr(self.consume, "gallery", None)
@@ -1035,6 +1118,7 @@ class CameraFramePlugin:
         await self._call(gallery.forget, person_id)
         self._latest_analysis = None
         self._recent_analyses.clear()
+        self._scene_cache.clear()
         return {"ok": True, "people": gallery.list()}
 
     async def _consume_frames(self) -> None:
@@ -1048,27 +1132,73 @@ class CameraFramePlugin:
                     continue
                 started_at = self.gateway.clock()
                 self._last_queue_wait_ms = (started_at - frame.received_at) * 1000
-                try:
-                    result = await self._call(self.consume, frame.payload)
-                except Exception as error:
-                    self.errors += 1
+                gallery_rev = getattr(getattr(self.consume, "gallery", None), "revision", None)
+                cached = self._scene_cache.get(frame.robot_id)
+                can_reuse = (
+                    not frame.requested
+                    and cached is not None
+                    and cached.epoch == frame.epoch
+                    and cached.generation == generation
+                    and cached.gallery_revision == gallery_rev
+                    and 0 <= frame.received_at - cached.inferred_at < UNCHANGED_SCENE_REVERIFY_S
+                )
+                unchanged = False
+                thumb = None
+                thumb_computed = False
+                if can_reuse:
+                    if frame.payload == cached.payload:
+                        unchanged = True
+                        thumb = cached.thumbnail
+                        thumb_computed = True
+                    elif _is_jpeg_header(frame.payload) and cached.thumbnail is not None:
+                        unchanged, thumb = await asyncio.get_running_loop().run_in_executor(
+                            self._executor, _evaluate_scene_change, frame.payload, cached
+                        )
+                        thumb_computed = True
+
+                if unchanged:
+                    result = cached.raw_result
+                    self.reused_frames += 1
+                    self._last_inference_ms = (self.gateway.clock() - started_at) * 1000
+                else:
+                    try:
+                        result = await self._call(self.consume, frame.payload)
+                    except Exception as error:
+                        self.errors += 1
+                        self.processed_frames += 1
+                        self._scene_cache.pop(frame.robot_id, None)
+                        self._last_inference_ms = (self.gateway.clock() - started_at) * 1000
+                        reason = f"{type(error).__name__}: {error}"
+                        logging.getLogger(__name__).warning("Camera processing failed (%s)", reason)
+                        analysis = self._resolve(frame, error=reason)
+                        self._latest_analysis = analysis
+                        # A timed-out frame is not a fresh observation, but its
+                        # failure still belongs to the current connected body.
+                        if generation == self._generation and self._current(frame) and self.observe is not None:
+                            await self._call(self.observe, analysis)
+                        continue
                     self.processed_frames += 1
                     self._last_inference_ms = (self.gateway.clock() - started_at) * 1000
-                    reason = f"{type(error).__name__}: {error}"
-                    logging.getLogger(__name__).warning("Camera processing failed (%s)", reason)
-                    analysis = self._resolve(frame, error=reason)
-                    self._latest_analysis = analysis
-                    # A timed-out frame is not a fresh observation, but its
-                    # failure still belongs to the current connected body.
-                    if generation == self._generation and self._current(frame) and self.observe is not None:
-                        await self._call(self.observe, analysis)
-                    continue
-                self.processed_frames += 1
-                self._last_inference_ms = (self.gateway.clock() - started_at) * 1000
+
                 if generation != self._generation or not (self._current(frame) if frame.requested else self._fresh(frame)):
                     self.stale_frames += 1
                     self._resolve(frame, error="Recognition source changed during analysis")
                     continue
+                if not unchanged:
+                    if not thumb_computed and _is_jpeg_header(frame.payload):
+                        thumb = await asyncio.get_running_loop().run_in_executor(
+                            self._executor, _extract_scene_thumbnail, frame.payload
+                        )
+                    self._scene_cache[frame.robot_id] = _CachedSceneInference(
+                        robot_id=frame.robot_id,
+                        epoch=frame.epoch,
+                        generation=generation,
+                        gallery_revision=gallery_rev,
+                        inferred_at=frame.received_at,
+                        payload=frame.payload,
+                        thumbnail=thumb,
+                        raw_result=result,
+                    )
                 finalize = getattr(self.consume, "finalize_frame", None)
                 if finalize is not None:
                     result = finalize(result, (frame.robot_id, frame.epoch, generation), frame.counter, frame.received_at)

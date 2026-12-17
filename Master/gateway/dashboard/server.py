@@ -44,7 +44,6 @@ DEFAULT_ALLOWED_WEB_ORIGINS = frozenset(
         "https://simulator.ainek.io",
         "https://ainek.io",
         "https://www.ainek.io",
-        "https://body.ainek.io",
     }
 )
 _LOOPBACK_ORIGIN_RE = re.compile(r"^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$")
@@ -225,7 +224,8 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.gateway.subscribe_diagnostics(recorder.diagnostic)
         self.freestyle = freestyle_module("bridge").Bridge(
             self.gateway, RobotLearningTransport(self.gateway, self.token_store),
-            recorder=recorder, settings_path=self.password_store.path.with_name("freestyle-settings.json"))
+            recorder=recorder, settings_path=self.password_store.path.with_name("freestyle-settings.json"),
+            named_posture_resolver=self.motion_library().resolve_named_posture)
         self.gateway.freestyle_motion = self.freestyle.submit
         self.gateway.freestyle_result = self.freestyle.result
         self.gateway.freestyle_cancel = self.freestyle.cancel

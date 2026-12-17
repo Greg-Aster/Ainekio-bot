@@ -11,7 +11,6 @@
  *        Body Control (/robot) speaking native protocol-v1 JSON + binary frames.
  */
 
-import { BrowserRobotAudioAdapter } from "@ainekio/engine/adapters/browser";
 import {
 	type BrowserMultiplayerClient,
 	type MultiplayerHostConfigInput,
@@ -21,7 +20,6 @@ import {
 } from "../multiplayer/index.js";
 import { SimulatorViewport } from "../viewport/simulatorViewport";
 import { WorldAudioEngine } from "../viewport/worldAudio";
-import { isBodyControlOperatorEntrypoint } from "./bodyControlClient";
 import {
 	type BodyControlLaunchBundle,
 	type LocomotionEngineMode,
@@ -49,6 +47,10 @@ import {
 } from "./contracts";
 import { LevelInteractionTracker } from "./levelInteractions";
 import { getSimulatorLevel, loadSimulatorLevel } from "./levels";
+import {
+	type MicAutoCloseReason,
+	SimulatorRobotAudioAdapter,
+} from "./robotAudio";
 
 const DEFAULT_BODY_CONTROL_URL = "ws://127.0.0.1:8790/robot";
 const DEFAULT_ROBOT_ID = "ainekio-v2-sim";
@@ -205,7 +207,7 @@ export function clearBodyControlSessionToken(
 
 export class AinekioSimulatorController {
 	readonly #viewport: SimulatorViewport;
-	readonly #audio = new BrowserRobotAudioAdapter();
+	readonly #audio = new SimulatorRobotAudioAdapter();
 	readonly #worldAudio: WorldAudioEngine;
 	readonly #interactions = new LevelInteractionTracker();
 	readonly #multiplayer: BrowserMultiplayerClient;
@@ -265,6 +267,9 @@ export class AinekioSimulatorController {
 	#lastImuTimestampUs = 0;
 	#speakerVolume = 85;
 	#speakerTalkingTimer?: number;
+	#bcWakeEnabled = false;
+	#bcSilenceMs = 1400;
+	#bcOpenGateActive = false;
 	#lastFaceWidth = 0;
 	#lastFaceHeight = 0;
 	#lastFaceRgba?: Uint8Array;
@@ -1181,68 +1186,131 @@ export class AinekioSimulatorController {
 		this.#emitSnapshot();
 	}
 
-	// ---- Browser 16 kHz microphone ("Tap to Talk") ----
+	// ---- Browser 16 kHz microphone ("Tap to Talk" with conversational auto-send) ----
 
-	#stopMicrophoneCapture(): void {
+	#restoreVirtualBodyMicGate(): void {
+		this.#bcOpenGateActive = false;
+		this.#sendStandaloneWire({
+			t: "mic",
+			seq: this.#nextSeq(),
+			epoch: STANDALONE_EPOCH,
+			on: true,
+			gate: this.#bcWakeEnabled ? "wake" : "vad",
+		});
+	}
+
+	#reportMicrophoneError(
+		message: string,
+		fromBodyControlCommand: boolean,
+	): void {
+		this.#lastError = message;
+		this.#appendCommsMessage({
+			sender: "System",
+			role: "system",
+			channel: "voice",
+			text: message,
+		});
+		if (fromBodyControlCommand || this.#bcOpenGateActive) {
+			this.#restoreVirtualBodyMicGate();
+		}
+		this.#emitSnapshot();
+	}
+
+	#stopMicrophoneCapture(
+		reason: "manual" | "remote" | MicAutoCloseReason = "manual",
+	): void {
 		if (!this.#audio.micActive) {
+			if (reason !== "remote" && this.#bcOpenGateActive) {
+				this.#restoreVirtualBodyMicGate();
+			}
 			return;
 		}
 		this.#audio.stopMicrophone();
 		this.#worldAudio.playSystemSfx("mic-off");
 		this.#postWorker({ type: "mic-gate", open: false });
-		this.#lastCommandLog = "Utterance sent to Ainekio OS (microphone closed)";
+		if (reason !== "remote") {
+			this.#restoreVirtualBodyMicGate();
+		} else {
+			this.#bcOpenGateActive = false;
+		}
+		this.#lastCommandLog =
+			reason === "no_speech"
+				? "Microphone closed (no voice detected)"
+				: "Utterance sent to Ainekio OS (microphone closed)";
 		this.#emitSnapshot();
 	}
 
-	async #startMicrophoneCapture(): Promise<void> {
+	async #startMicrophoneCapture(fromBodyControlCommand = false): Promise<void> {
 		if (this.#audio.micActive) {
 			return;
 		}
+		if (this.#controlMode !== "body-control" || !this.#bcConnected) {
+			const msg =
+				this.#multiplayerSnapshot.mode === "client"
+					? "This tab is a multiplayer room viewer while the background runner owns the robot. Use Tap to Talk in Body Control (:8791), type in COMMS chat, or stop Background Simulation in Body Control to hand direct voice & robot control to this tab."
+					: "Connect this simulator to Body Control (/robot) to use voice input with Ainekio OS.";
+			this.#reportMicrophoneError(msg, fromBodyControlCommand);
+			return;
+		}
 		if (!this.#audio.micSupported) {
-			this.#lastError =
-				"Browser microphone requires https:// or http://127.0.0.1 (use typed chat or open via 127.0.0.1:8792).";
-			this.#appendCommsMessage({
-				sender: "System",
-				role: "system",
-				channel: "voice",
-				text: this.#lastError,
-			});
-			this.#emitSnapshot();
+			this.#reportMicrophoneError(
+				"Browser microphone requires https:// or http://127.0.0.1 (use typed chat or open via 127.0.0.1:8792).",
+				fromBodyControlCommand,
+			);
 			return;
 		}
 		try {
 			let gateOpened = false;
-			const ok = await this.#audio.startMicrophone((_counter, pcm) => {
-				if (!gateOpened) {
-					gateOpened = true;
-					this.#postWorker({ type: "mic-gate", open: true });
-				}
-				const pcmCopy = pcm.slice().buffer;
-				this.#postWorker({ type: "mic-frame", pcm: pcmCopy }, [pcmCopy]);
+			const ok = await this.#audio.startMicrophone({
+				silenceMs: this.#bcSilenceMs,
+				onFrame: (_counter, pcm) => {
+					if (!gateOpened) {
+						gateOpened = true;
+						this.#postWorker({ type: "mic-gate", open: true });
+					}
+					const pcmCopy = pcm.slice().buffer;
+					this.#postWorker({ type: "mic-frame", pcm: pcmCopy }, [pcmCopy]);
+				},
+				onAutoClose: (reason) => {
+					this.#stopMicrophoneCapture(reason);
+				},
 			});
 			if (ok) {
 				if (!gateOpened) {
 					gateOpened = true;
 					this.#postWorker({ type: "mic-gate", open: true });
 				}
+				this.#lastError = undefined;
 				this.#worldAudio.playSystemSfx("mic-on");
-				this.#lastCommandLog = "Listening (16 kHz mic live) — tap Done to send";
+				this.#lastCommandLog =
+					"Listening (16 kHz mic live) — speak naturally; auto-sends on pause";
+				this.#emitSnapshot();
 			} else {
-				this.#lastError =
-					"Browser microphone is not available in this context.";
+				this.#reportMicrophoneError(
+					"Browser microphone is not available in this context.",
+					fromBodyControlCommand,
+				);
 			}
 		} catch (err) {
-			this.#lastError = `Microphone error: ${err instanceof Error ? err.message : String(err)}`;
+			const detail =
+				err instanceof DOMException && err.name === "NotAllowedError"
+					? "Microphone permission was denied by the browser. Allow microphone access for this site and try again."
+					: err instanceof Error
+						? err.message
+						: String(err);
+			this.#reportMicrophoneError(
+				`Microphone error: ${detail}`,
+				fromBodyControlCommand,
+			);
 		}
-		this.#emitSnapshot();
 	}
 
 	async toggleMicrophone(): Promise<void> {
 		if (this.#audio.micActive) {
-			this.#stopMicrophoneCapture();
+			this.#stopMicrophoneCapture("manual");
 			return;
 		}
-		await this.#startMicrophoneCapture();
+		await this.#startMicrophoneCapture(false);
 	}
 
 	// ---- External Body Control direct WebSocket mode ----
@@ -1343,9 +1411,6 @@ export class AinekioSimulatorController {
 				launch.token,
 				true,
 			);
-			return;
-		}
-		if (isBodyControlOperatorEntrypoint()) {
 			return;
 		}
 		if (this.#bcAutoReconnect && this.#bcUrl && this.#bcToken) {
@@ -1458,6 +1523,11 @@ export class AinekioSimulatorController {
 			this.#bcWs = undefined;
 			const wasConnected = this.#bcConnected;
 			this.#bcConnected = false;
+			this.#bcOpenGateActive = false;
+			if (this.#audio.micActive) {
+				this.#audio.stopMicrophone();
+				this.#postWorker({ type: "mic-gate", open: false });
+			}
 			if (this.#controlMode !== "body-control") {
 				this.#emitSnapshot();
 				return;
@@ -1512,6 +1582,11 @@ export class AinekioSimulatorController {
 		this.#bcReconnecting = false;
 		this.#bcReconnectAttempts = 0;
 		this.#bcRehandshakeOnRobotReady = false;
+		this.#bcOpenGateActive = false;
+		if (this.#audio.micActive) {
+			this.#audio.stopMicrophone();
+			this.#postWorker({ type: "mic-gate", open: false });
+		}
 		const ws = this.#bcWs;
 		this.#bcWs = undefined;
 		if (ws) {
@@ -1623,14 +1698,27 @@ export class AinekioSimulatorController {
 			}
 			return;
 		}
+		if (msgType === "wake") {
+			if (typeof parsed.enabled === "boolean") {
+				this.#bcWakeEnabled = parsed.enabled;
+			}
+		}
 		if (msgType === "mic") {
+			if (
+				typeof parsed.silence_ms === "number" &&
+				Number.isFinite(parsed.silence_ms)
+			) {
+				this.#bcSilenceMs = parsed.silence_ms;
+			}
 			if (parsed.on === true && parsed.gate === "open") {
-				void this.#startMicrophoneCapture();
+				this.#bcOpenGateActive = true;
+				void this.#startMicrophoneCapture(true);
 			} else if (
 				parsed.on === false ||
 				(typeof parsed.gate === "string" && parsed.gate !== "open")
 			) {
-				this.#stopMicrophoneCapture();
+				this.#bcOpenGateActive = false;
+				this.#stopMicrophoneCapture("remote");
 			}
 		}
 		if (

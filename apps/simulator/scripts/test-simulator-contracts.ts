@@ -8,16 +8,6 @@ import {
 	normalizeRoomName,
 } from "../src/multiplayer/index";
 import {
-	BODY_CONTROL_MENUS,
-	DEFAULT_LOCAL_BODY_CONTROL_API_URL,
-	DEFAULT_REMOTE_BODY_CONTROL_API_URL,
-	isBodyControlOperatorEntrypoint,
-	isVirtualBodyEntry,
-	normalizeBodyControlApiUrl,
-	resolveDefaultBodyControlApiUrl,
-	selectPreferredBodyRobotId,
-} from "../src/sim/bodyControlClient";
-import {
 	FOLLOW_CAMERA_SPECS,
 	FOLLOW_PITCH_MIN_RAD,
 	type LevelPortalSpec,
@@ -85,6 +75,11 @@ import {
 	type PoseManifoldConfig,
 	PoseManifoldRuntime,
 } from "../src/sim/poseManifold";
+import {
+	VoiceEndpointTracker,
+	computeVoiceBandVolumeFromBins,
+	isVirtualMonitorAudioLabel,
+} from "../src/sim/robotAudio";
 import {
 	type StorageLike,
 	clearBodyControlSessionToken,
@@ -2117,92 +2112,6 @@ function testFollowCameraLooksUpAndPitchLimits(): void {
 	assert.deepEqual(beyond, up, "pitch below the limit must clamp");
 }
 
-function testStaticBodyControlClientAndPriorityContracts(): void {
-	assert.equal(BODY_CONTROL_MENUS.length, 6);
-	// Public simulator.ainek.io root stays pure 1-click single-player; body.ainek.io and /control/ activate operator login gate
-	assert.equal(
-		isBodyControlOperatorEntrypoint({
-			hostname: "simulator.ainek.io",
-			pathname: "/",
-			search: "",
-		}),
-		false,
-	);
-	assert.equal(
-		isBodyControlOperatorEntrypoint({
-			hostname: "127.0.0.1",
-			pathname: "/",
-			search: "",
-		}),
-		false,
-	);
-	assert.equal(
-		isBodyControlOperatorEntrypoint({
-			hostname: "body.ainek.io",
-			pathname: "/",
-			search: "",
-		}),
-		true,
-	);
-	assert.equal(
-		isBodyControlOperatorEntrypoint({
-			hostname: "127.0.0.1",
-			pathname: "/control/",
-			search: "",
-		}),
-		true,
-	);
-	assert.equal(
-		isBodyControlOperatorEntrypoint({
-			hostname: "127.0.0.1",
-			pathname: "/",
-			search: "?mode=operator",
-		}),
-		true,
-	);
-	assert.equal(
-		resolveDefaultBodyControlApiUrl("simulator.ainek.io"),
-		DEFAULT_REMOTE_BODY_CONTROL_API_URL,
-	);
-	assert.equal(
-		resolveDefaultBodyControlApiUrl("127.0.0.1"),
-		DEFAULT_LOCAL_BODY_CONTROL_API_URL,
-	);
-	assert.equal(
-		normalizeBodyControlApiUrl("body.ainek.io/"),
-		"https://body.ainek.io",
-	);
-	assert.equal(
-		normalizeBodyControlApiUrl("127.0.0.1:8791/"),
-		"http://127.0.0.1:8791",
-	);
-	assert.equal(isVirtualBodyEntry("ainekio-v2-sim", { virtual: false }), true);
-	assert.equal(
-		isVirtualBodyEntry("ainekio-01", { virtual: false, firmware: "p4-0.9.0" }),
-		false,
-	);
-	// Physical robot automatically takes priority over virtual 24/7 standby even if virtual was previously selected
-	const bothConnected = {
-		robots: {
-			"ainekio-v2-sim": { connected: true, virtual: true },
-			"ainekio-01": { connected: true, virtual: false, firmware: "p4-0.9.0" },
-		},
-		metahuman: { connected: true, robotId: "ainekio-v2-sim" },
-	};
-	assert.equal(
-		selectPreferredBodyRobotId(bothConnected, "ainekio-v2-sim"),
-		"ainekio-01",
-	);
-	// When only virtual 24/7 standby is connected, selects virtual body
-	const standbyOnly = {
-		robots: {
-			"ainekio-v2-sim": { connected: true, virtual: true },
-		},
-		metahuman: { connected: true, robotId: "ainekio-v2-sim" },
-	};
-	assert.equal(selectPreferredBodyRobotId(standbyOnly, null), "ainekio-v2-sim");
-}
-
 function testWorldTransitPortalsAndWaypoints(): void {
 	const allIds = SIMULATOR_LEVELS.map((l) => l.id);
 	assert.equal(allIds.length, 10);
@@ -2424,9 +2333,58 @@ function testWorldTransitPortalsAndWaypoints(): void {
 	assert.deepEqual(entered, ["mars_jezero", "v2_lab"]);
 }
 
+function testRobotAudioMonitorBypassAndVoiceEndpoint(): void {
+	assert.equal(
+		isVirtualMonitorAudioLabel("Monitor of Built-in Audio Analog Stereo"),
+		true,
+	);
+	assert.equal(
+		isVirtualMonitorAudioLabel("alsa_output.pci-0000_00_1f.3.monitor"),
+		true,
+	);
+	assert.equal(
+		isVirtualMonitorAudioLabel("Handy Recorder stereo mix Analog Stereo"),
+		false,
+	);
+	assert.equal(isVirtualMonitorAudioLabel("Default"), false);
+
+	// 80-3000 Hz voice band rejects high-frequency >4 kHz hiss while scoring speech energy
+	const bins = new Uint8Array(1024);
+	for (let i = 300; i < 1024; i += 1) {
+		bins[i] = 200; // >7 kHz at 48 kHz sampleRate / 2048 FFT
+	}
+	assert.equal(computeVoiceBandVolumeFromBins(bins, 48000, 2048), 0);
+	for (let i = 10; i <= 60; i += 1) {
+		bins[i] = 120; // ~234 Hz - 1406 Hz speech fundamentals & formants
+	}
+	assert.ok(computeVoiceBandVolumeFromBins(bins, 48000, 2048) >= 12);
+
+	// Single transient click (<3 frames) does not arm post-speech silence auto-close
+	const clickTracker = new VoiceEndpointTracker({
+		silenceMs: 1400,
+		noSpeechTimeoutMs: 8000,
+	});
+	assert.equal(clickTracker.step(20, 40, 0.2), null);
+	assert.equal(clickTracker.speechDetected, false);
+	assert.equal(clickTracker.step(1600, 0, 0.001), null);
+	assert.equal(clickTracker.step(8020, 0, 0.001), "no_speech");
+
+	// Sustained voice (>=3 frames / 60 ms) followed by 1.4 s pause auto-sends utterance
+	const speechTracker = new VoiceEndpointTracker({
+		silenceMs: 1400,
+		noSpeechTimeoutMs: 8000,
+	});
+	assert.equal(speechTracker.step(20, 35, 0.08), null);
+	assert.equal(speechTracker.step(40, 35, 0.08), null);
+	assert.equal(speechTracker.step(60, 35, 0.08), null);
+	assert.equal(speechTracker.speechDetected, true);
+	assert.equal(speechTracker.step(1400, 0, 0.001), null);
+	assert.equal(speechTracker.step(1460, 0, 0.001), "speech_complete");
+}
+
 testCoordinateTransforms();
+testRobotAudioMonitorBypassAndVoiceEndpoint();
 testWorldTransitPortalsAndWaypoints();
-testStaticBodyControlClientAndPriorityContracts();
 testFollowCameraLooksUpAndPitchLimits();
 testOrbitCameraLookUpAndContinuity();
 testFollowCameraCenteringAndRobotTailoring();

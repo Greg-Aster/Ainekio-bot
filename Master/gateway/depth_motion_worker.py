@@ -14,11 +14,129 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from uuid import uuid4
 
 import numpy as np
+
+DEFAULT_MIN_FREE_VRAM_MIB = 700.0
+
+
+def _min_free_vram_mib(env=None) -> float:
+    source = os.environ if env is None else env
+    raw = source.get("AINEKIO_DEPTH_MIN_FREE_VRAM_MIB")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_MIN_FREE_VRAM_MIB
+    try:
+        value = float(raw)
+        return value if math.isfinite(value) and value >= 0.0 else DEFAULT_MIN_FREE_VRAM_MIB
+    except ValueError:
+        return DEFAULT_MIN_FREE_VRAM_MIB
+
+
+def _query_nvidia_smi_free_mib() -> list[tuple[int, float]]:
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if completed.returncode != 0:
+        return []
+    devices: list[tuple[int, float]] = []
+    for line in completed.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) != 2:
+            continue
+        try:
+            idx = int(parts[0])
+            free_mib = float(parts[1])
+        except ValueError:
+            continue
+        if idx >= 0 and math.isfinite(free_mib):
+            devices.append((idx, free_mib))
+    return devices
+
+
+def configure_worker_cuda_visibility(
+    env=None,
+    *,
+    gpu_free_mib: list[tuple[int, float]] | None = None,
+    min_free_mib: float | None = None,
+) -> str:
+    """Select the GPU with the most free VRAM before Torch/ComfyUI initializes CUDA.
+
+    Running before importing Torch avoids creating a CUDA primary context on an
+    already-full GPU (e.g., GPU 0 hosting llama-server) and falls back cleanly
+    to CPU when no visible GPU meets the minimum free-VRAM threshold.
+    """
+    target_env = os.environ if env is None else env
+    forced = str(target_env.get("AINEKIO_DEPTH_DEVICE") or "").strip().lower()
+    if forced == "cpu":
+        target_env["CUDA_VISIBLE_DEVICES"] = ""
+        return "cpu"
+
+    raw_visible = target_env.get("CUDA_VISIBLE_DEVICES")
+    if raw_visible is not None and not raw_visible.strip():
+        return "cpu"
+
+    devices = _query_nvidia_smi_free_mib() if gpu_free_mib is None else list(gpu_free_mib)
+    if not devices:
+        return "auto"
+
+    allowed_indices: set[int] | None = None
+    if raw_visible is not None:
+        parsed_indices: set[int] = set()
+        for token in raw_visible.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            if token.isdigit():
+                parsed_indices.add(int(token))
+            else:
+                # Non-numeric UUID/MIG token: preserve operator setting verbatim.
+                return f"cuda:{raw_visible.strip()}"
+        if parsed_indices:
+            allowed_indices = parsed_indices
+
+    candidates = [
+        (idx, free_mib)
+        for idx, free_mib in devices
+        if allowed_indices is None or idx in allowed_indices
+    ]
+    if not candidates:
+        target_env["CUDA_VISIBLE_DEVICES"] = ""
+        return "cpu"
+
+    threshold = _min_free_vram_mib(target_env) if min_free_mib is None else float(min_free_mib)
+    qualifying = [(idx, free_mib) for idx, free_mib in candidates if free_mib >= threshold]
+    if qualifying:
+        # Best-fit across qualifying GPUs: place the ~655 MiB fp16 MoGe-2 worker on the
+        # smallest GPU that comfortably fits it, keeping the largest GPU open for
+        # primary LLM weights even if the LLM is currently idle/unloaded.
+        best_idx, _ = min(qualifying, key=lambda item: (item[1], -item[0]))
+        target_env["CUDA_VISIBLE_DEVICES"] = str(best_idx)
+        return f"cuda:{best_idx}"
+    target_env["CUDA_VISIBLE_DEVICES"] = ""
+    return "cpu"
+
+
+def _is_cuda_oom(error: BaseException) -> bool:
+    name = type(error).__name__.lower()
+    if "outofmemory" in name:
+        return True
+    message = str(error).lower()
+    return (
+        "cuda out of memory" in message
+        or "cuda error: out of memory" in message
+        or "cudaerrormemoryallocation" in message
+    )
 
 if __package__:
     from .depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
@@ -188,10 +306,14 @@ class FeatureMap:
 
 class Estimator:
     def __init__(self):
+        self.device_label = configure_worker_cuda_visibility()
         import torch
         from safetensors.torch import load_file
         root = Path(os.environ.get("AINEKIO_DEPTH_COMFY_ROOT", Path.home()/"ComfyUI"))
         sys.path.insert(0, str(root))
+        if self.device_label == "cpu":
+            import comfy.cli_args
+            comfy.cli_args.args.cpu = True
         from comfy.ldm.moge.model import MoGeModel
         path = Path(os.environ.get("AINEKIO_DEPTH_MODEL",
                     root/"models/geometry_estimation/moge_2_vitl_normal_fp16.safetensors"))
@@ -200,6 +322,10 @@ class Estimator:
         if self.model.version != "v2":
             raise ValueError("Metric camera motion requires MoGe-2 metric-scale weights")
         self.torch = torch
+        self.device = torch.device("cpu") if self.device_label == "cpu" else self.model.load_device
+        if self.device.type == "cpu":
+            self._configure_cpu_model()
+        print(f"[depth-motion] MoGe-2 initialized on {self.device_label} (torch={self.device})", file=sys.stderr, flush=True)
         self.states = {}
         self.optics = {}
         self.frames = {}
@@ -207,6 +333,33 @@ class Estimator:
         self.frame_poses = {}
         self.contacts = {}
         self.obstacle_rings = {}
+
+    def _configure_cpu_model(self):
+        torch = self.torch
+        cpu = torch.device("cpu")
+        self.device = cpu
+        self.device_label = "cpu"
+        self.model.load_device = cpu
+        self.model.dtype = torch.float32
+        if hasattr(self.model, "patcher") and self.model.patcher is not None:
+            self.model.patcher.load_device = cpu
+            self.model.patcher.offload_device = cpu
+        self.model.model.to(device=cpu, dtype=torch.float32)
+
+    def _fallback_to_cpu(self, error: BaseException):
+        torch = self.torch
+        print(f"[depth-motion] MoGe-2 CUDA OOM on {self.device_label} ({error}); falling back to cpu", file=sys.stderr, flush=True)
+        try:
+            import comfy.model_management
+            comfy.model_management.unload_all_models()
+        except Exception:
+            pass
+        try:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        self._configure_cpu_model()
 
     def reset(self, robot):
         self.states.pop(robot, None)
@@ -223,18 +376,18 @@ class Estimator:
         if hasattr(self, "contacts"):
             self.contacts = {k: v for k, v in self.contacts.items() if v.get("robotId") != robot}
 
-    def depth(self, rgb, level, intrinsics):
-        """Use the installed network and geometry solver, with fixed optics.
-
-        The ComfyUI convenience infer() has a silent 60-degree FOV fallback.
-        Here failed focal fitting is reported instead. No fabricated optics.
-        """
+    def _run_depth_pass(self, rgb, level, intrinsics):
         import comfy.model_management
         from comfy.ldm.moge.geometry import recover_focal_shift, intrinsics_from_focal_center
         torch = self.torch
         model = self.model
-        comfy.model_management.load_model_gpu(model.patcher)
-        image = torch.from_numpy(rgb.copy()).permute(2, 0, 1)[None].float().to(model.load_device)/255
+        device = getattr(self, "device", model.load_device)
+        if device.type == "cuda":
+            comfy.model_management.load_model_gpu(model.patcher)
+            target_device = model.load_device
+        else:
+            target_device = torch.device("cpu")
+        image = torch.from_numpy(rgb.copy()).permute(2, 0, 1)[None].float().to(target_device)/255
         h, w = rgb.shape[:2]
         aspect = w/h
         lo, hi = model.num_tokens_range
@@ -259,6 +412,21 @@ class Estimator:
         if not mask.any():
             raise ValueError("MoGe produced no finite positive depth")
         return np.where(mask, depth, 0).astype(np.float32), k
+
+    def depth(self, rgb, level, intrinsics):
+        """Use the installed network and geometry solver, with fixed optics.
+
+        The ComfyUI convenience infer() has a silent 60-degree FOV fallback.
+        Here failed focal fitting is reported instead. No fabricated optics.
+        """
+        device = getattr(self, "device", self.model.load_device)
+        try:
+            return self._run_depth_pass(rgb, level, intrinsics)
+        except RuntimeError as error:
+            if device.type == "cuda" and _is_cuda_oom(error):
+                self._fallback_to_cpu(error)
+                return self._run_depth_pass(rgb, level, intrinsics)
+            raise
 
     def process(self, request):
         import cv2

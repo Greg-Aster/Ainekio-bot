@@ -467,3 +467,17 @@ class AsyncGeneratorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[0][0], 'POST')
             self.assertEqual(calls[0][1], 'http://host/v1/chat/completions')
             self.assertEqual(calls[0][2]['lora'], [])
+
+    async def test_configured_max_tokens_bounds_payload_while_default_omits_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'system.txt').write_text('test system')
+            (root / 'tools.json').write_text('[]')
+            unbounded = Generator('http://host/v1', 'environment-0.8b-base', root)
+            self.assertNotIn('max_tokens', unbounded._payload('bow'))
+            self.assertNotIn('max_tokens', unbounded.identity)
+            bounded = Generator('http://host/v1', 'environment-0.8b-base', root, max_tokens='768')
+            self.assertEqual(bounded._payload('bow')['max_tokens'], 768)
+            self.assertEqual(bounded.identity['max_tokens'], 768)
+            with self.assertRaises(ValueError):
+                Generator('http://host/v1', 'environment-0.8b-base', root, max_tokens=0)

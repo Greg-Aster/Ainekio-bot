@@ -155,6 +155,7 @@ class PendingCommand:
     future: asyncio.Future[dict[str, object]]
     acknowledgement: asyncio.Future[dict[str, object]]
     acknowledged: bool = False
+    finishing: bool = False
     producer_error: str | None = None
 
 
@@ -276,6 +277,9 @@ class GatewayConnection:
     def _cancel_neural_walk(self, outcome="truncated", evidence=None):
         state, self.neural_walk = self.neural_walk, None
         if state:
+            pending = self.pending.get(state.sequence)
+            if pending is not None and not pending.future.done():
+                pending.finishing = True
             self._record_neural_outcome(state, outcome, evidence)
         if state and state.task and state.task is not asyncio.current_task():
             state.task.cancel()
@@ -736,6 +740,12 @@ class GatewayConnection:
                     active = self.pending.get(message["update"])
                     if active is None or active.future.done() or active.command.get("name") != "walk" or "update" in active.command:
                         raise GatewayError("walk update does not identify an active walk")
+                    if active.finishing and message.get("speed") != 0:
+                        raise GatewayError(
+                            "Host Walk is already finishing"
+                            if active.command.get("source") == "host"
+                            else "Walk is already finishing"
+                        )
                     if message.get("source", "native") != active.command.get("source", "native"):
                         raise GatewayError("Walk update cannot change its native/host source")
                     if message.get("dir") != active.command.get("dir") or message.get("gait", "walk") != active.command.get("gait", "walk"):
@@ -813,11 +823,19 @@ class GatewayConnection:
             acknowledgement: asyncio.Future[dict[str, object]] = (
                 asyncio.get_running_loop().create_future()
             )
+            finishing_target: PendingCommand | None = None
+            previous_finishing = False
             self.pending[sequence] = PendingCommand(
                 command=message,
                 needs_done=_command_needs_done(message),
                 future=future,
                 acknowledgement=acknowledgement,
+                finishing=(
+                    message.get("t") == "intent"
+                    and message.get("name") == "walk"
+                    and "update" not in message
+                    and message.get("speed") == 0
+                ),
             )
             try:
                 guard = on_sequence(sequence) if on_sequence is not None else None
@@ -833,12 +851,21 @@ class GatewayConnection:
                         self.body_command_sequence = (message["update"] if "update" in message and on_sequence is not None else sequence)
                         self.body_command_source = "coordinator" if on_sequence is not None else "manual"
                         self.body_command = dict(message)
+                        if (message.get("t") == "intent" and message.get("name") == "walk"
+                            and "update" in message and message.get("speed") == 0):
+                            target = self.pending.get(message["update"])
+                            if target is not None:
+                                finishing_target = target
+                                previous_finishing = target.finishing
+                                target.finishing = True
                         if self.neural_walk and (message.get("update") != self.neural_walk.sequence
                                                  or message.get("speed") == 0):
                             self._cancel_neural_walk()
                     await asyncio.wait_for(self.websocket.send(json.dumps(message, separators=(",", ":"))), timeout=5.0)
                     sent_monotonic_s = self.service.clock()
             except Exception:
+                if finishing_target is not None:
+                    finishing_target.finishing = previous_finishing
                 self.pending.pop(sequence, None)
                 raise
             if isinstance(neural, NeuralWalk):
@@ -2226,11 +2253,18 @@ class GatewayService:
                 role = str(transcript.get("role") or "assistant").strip().lower()
                 event_name = "user_transcript" if role == "user" else "assistant_text"
                 now = self.clock()
-                if event_name == "assistant_text":
+                if event_name == "assistant_text" and role != "system":
                     prev = self._last_assistant_broadcast
                     if prev is not None and prev[0] == clean and (now - prev[1]) < 15.0:
                         return
                     self._last_assistant_broadcast = (clean, now)
+                event_payload: dict[str, object] = {
+                    "t": "event",
+                    "name": event_name,
+                    "text": clean,
+                }
+                if role == "system":
+                    event_payload["source"] = "system"
                 target_id = transcript.get("robot_id")
                 for rid, connection in tuple(self._connections.items()):
                     if target_id is not None and rid != target_id:
@@ -2238,9 +2272,7 @@ class GatewayService:
                     if "room_chat_v1" not in connection.features:
                         continue
                     try:
-                        await connection.send_control(
-                            {"t": "event", "name": event_name, "text": clean}
-                        )
+                        await connection.send_control(event_payload)
                     except (ConnectionClosed, OSError):
                         pass
 
@@ -2300,6 +2332,11 @@ class GatewayService:
                     "active_speech_sequence": connection.speech_command_sequence,
                     "active_walk_sequence": next((seq for seq, item in connection.pending.items()
                         if not item.future.done() and item.command.get("name") == "walk" and "update" not in item.command), None),
+                    "active_walk_finishing": next((
+                        bool(item.finishing or item.producer_error)
+                        for item in connection.pending.values()
+                        if not item.future.done() and item.command.get("name") == "walk" and "update" not in item.command
+                    ), False),
                     "active_walk": next((dict(item.command) for item in connection.pending.values()
                         if not item.future.done() and item.command.get("name") == "walk" and "update" not in item.command), None),
                     "effective_caps": _profile_caps(connection.profile),

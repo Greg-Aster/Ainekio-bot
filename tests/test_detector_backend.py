@@ -386,6 +386,22 @@ class DetectorBackendTests(unittest.TestCase):
         self.assertLess(after_release, 32 * 1024 * 1024, "Releasing OWLv2 search must offload model weights back to CPU")
         self.assertLess(after_release, search_alloc * 0.1)
 
+    def test_onnx_cuda_provider_configuration_and_device_index_parsing(self):
+        from gateway.detector_backend import _onnx_providers_for_device
+
+        self.assertEqual(_onnx_providers_for_device("cpu"), ["CPUExecutionProvider"])
+        cuda_default = _onnx_providers_for_device("cuda")
+        self.assertEqual(cuda_default[0][0], "CUDAExecutionProvider")
+        self.assertEqual(cuda_default[0][1]["device_id"], 0)
+        self.assertEqual(cuda_default[0][1]["arena_extend_strategy"], "kSameAsRequested")
+        self.assertEqual(cuda_default[1], "CPUExecutionProvider")
+
+        cuda_second = _onnx_providers_for_device("cuda:1")
+        self.assertEqual(cuda_second[0][1]["device_id"], 1)
+
+        with self.assertRaises(ValueError):
+            _onnx_providers_for_device("cuda:bad")
+
 
 if __name__ == "__main__":
     unittest.main()

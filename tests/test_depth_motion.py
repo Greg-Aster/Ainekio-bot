@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import numpy as np
 
 from gateway.depth_motion import DepthMotion, settings, spatial_depth, worker_environment, frame_attitude
-from gateway.depth_motion_worker import Estimator, FeatureMap, camera_position, body_pose, pose_motion, OPTICAL_TO_FORWARD, known_rotation_translation, quaternion_rotation
+from gateway.depth_motion_worker import Estimator, FeatureMap, camera_position, body_pose, pose_motion, OPTICAL_TO_FORWARD, known_rotation_translation, quaternion_rotation, configure_worker_cuda_visibility
 from gateway.dashboard.server import DashboardHttpServer
 from gateway.plugins import CameraFramePlugin, _CameraInput
 
@@ -362,6 +362,67 @@ class DepthGeometryTests(unittest.TestCase):
                 os.environ["AINEKIO_DEPTH_CUDA_VISIBLE_DEVICES"] = "1"
                 self.assertEqual(worker_environment()["CUDA_VISIBLE_DEVICES"], "1")
             self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "")
+
+    def test_worker_selects_gpu_with_most_free_vram_and_falls_back_to_cpu(self):
+        env = {}
+        selected = configure_worker_cuda_visibility(env, gpu_free_mib=[(0, 499.0), (1, 1450.0)], min_free_mib=1200.0)
+        self.assertEqual(selected, "cuda:1")
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "1")
+
+        # Best-fit when both GPUs are idle: choose the smaller qualifying GPU (GPU 1)
+        # so the larger primary LLM GPU (GPU 0) remains unfragmented for LLM wake-ups.
+        env_both_free = {}
+        selected_both = configure_worker_cuda_visibility(
+            env_both_free, gpu_free_mib=[(0, 15625.0), (1, 5743.0)], min_free_mib=1200.0
+        )
+        self.assertEqual(selected_both, "cuda:1")
+        self.assertEqual(env_both_free["CUDA_VISIBLE_DEVICES"], "1")
+
+        # Measured fp16 MoGe-2 (~655 MiB) fits on GPU 1 when >= 700 MiB is free.
+        env_default = {}
+        self.assertEqual(
+            configure_worker_cuda_visibility(env_default, gpu_free_mib=[(0, 185.0), (1, 813.0)]),
+            "cuda:1",
+        )
+        self.assertEqual(env_default["CUDA_VISIBLE_DEVICES"], "1")
+
+        # When all GPUs are below threshold, fall back cleanly to CPU.
+        env_low = {}
+        selected_low = configure_worker_cuda_visibility(env_low, gpu_free_mib=[(0, 499.0), (1, 900.0)], min_free_mib=1200.0)
+        self.assertEqual(selected_low, "cpu")
+        self.assertEqual(env_low["CUDA_VISIBLE_DEVICES"], "")
+
+        # Respect explicit operator subset / CPU override.
+        env_subset = {"CUDA_VISIBLE_DEVICES": "0"}
+        self.assertEqual(
+            configure_worker_cuda_visibility(env_subset, gpu_free_mib=[(0, 499.0), (1, 4000.0)], min_free_mib=1200.0),
+            "cpu",
+        )
+        env_cpu = {"AINEKIO_DEPTH_DEVICE": "cpu"}
+        self.assertEqual(configure_worker_cuda_visibility(env_cpu, gpu_free_mib=[(0, 16000.0)]), "cpu")
+        self.assertEqual(env_cpu["CUDA_VISIBLE_DEVICES"], "")
+
+    def test_estimator_depth_falls_back_to_cpu_on_runtime_cuda_oom(self):
+        import torch
+        estimator = object.__new__(Estimator)
+        estimator.torch = torch
+        estimator.device = torch.device("cuda:0")
+        estimator.device_label = "cuda:1"
+        estimator.model = SimpleNamespace(load_device=torch.device("cuda:0"), dtype=torch.float16, patcher=SimpleNamespace(load_device=torch.device("cuda:0"), offload_device=torch.device("cpu")), model=Mock())
+        expected = (np.ones((8, 8), dtype=np.float32), np.eye(3))
+        calls = []
+        def fake_run(rgb, level, intrinsics):
+            calls.append(estimator.device.type)
+            if len(calls) == 1:
+                raise RuntimeError("CUDA error: out of memory")
+            return expected
+        estimator._run_depth_pass = fake_run
+        out = estimator.depth(np.zeros((8, 8, 3), dtype=np.uint8), 0, None)
+        self.assertEqual(calls, ["cuda", "cpu"])
+        self.assertEqual(estimator.device.type, "cpu")
+        self.assertEqual(estimator.device_label, "cpu")
+        self.assertIs(out, expected)
+        estimator.model.model.to.assert_called_once_with(device=torch.device("cpu"), dtype=torch.float32)
 
     def test_forward_backward_and_turn_signs(self):
         for forward in (.3, -.3):
@@ -883,6 +944,52 @@ class DepthIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["measurement"]["available"])
         self.assertEqual(result["measurement"]["epoch"], 2)
         self.assertEqual(seen, [(1, 1), (1, 2), (2, 1)])
+        await self.camera.depth_demand("robot", "navigation", False)
+
+    async def test_depth_demand_bounds_expired_inference_retries_on_slow_cpu_fallback(self):
+        from protocol.binary_helpers import CAMERA_JPEG_FRAME_TYPE
+        self.camera._depth_settings["robot"] = settings({"mode": "moge-open3d"})
+        clock = [10.0]
+        self.gateway.clock = lambda: clock[0]
+        entered = [threading.Event(), threading.Event()]
+        release = [threading.Event(), threading.Event()]
+        self.addCleanup(release[0].set)
+        self.addCleanup(release[1].set)
+        calls = []
+
+        def slow_process(frame, timestamp):
+            idx = len(calls)
+            calls.append(frame.counter)
+            if idx < 2:
+                entered[idx].set()
+                release[idx].wait(2.0)
+            # Simulate inference slower than max_frame_age_s (e.g. CPU fallback).
+            clock[0] += self.camera.max_frame_age_s + 2.0
+            return {
+                "available": True,
+                "robotId": "robot",
+                "epoch": frame.epoch,
+                "frameCounter": frame.counter,
+                "receivedAtMonotonic": frame.received_at,
+            }
+
+        self.camera._process_metric = slow_process
+        await self.camera._handle_frame({"frame_type": CAMERA_JPEG_FRAME_TYPE,
+            "robot_id": "robot", "epoch": 1, "counter": 1, "received_at": 10.0, "payload": b"jpg-1"})
+        demand = asyncio.create_task(self.camera.depth_demand("robot", "navigation", True))
+        await asyncio.to_thread(entered[0].wait, 2.0)
+        # Fresh frame arrives while frame 1 is in slow inference (cold-start retry).
+        await self.camera._handle_frame({"frame_type": CAMERA_JPEG_FRAME_TYPE,
+            "robot_id": "robot", "epoch": 1, "counter": 2, "received_at": clock[0] + self.camera.max_frame_age_s + 2.0, "payload": b"jpg-2"})
+        release[0].set()
+        await asyncio.to_thread(entered[1].wait, 2.0)
+        # Another fresh frame arrives while retry frame 2 is also slow — must NOT livelock.
+        await self.camera._handle_frame({"frame_type": CAMERA_JPEG_FRAME_TYPE,
+            "robot_id": "robot", "epoch": 1, "counter": 3, "received_at": clock[0] + self.camera.max_frame_age_s + 2.0, "payload": b"jpg-3"})
+        release[1].set()
+        result = await asyncio.wait_for(demand, 2.0)
+        self.assertTrue(result["measurement"]["available"])
+        self.assertEqual(result["measurement"]["frameCounter"], 2)
         await self.camera.depth_demand("robot", "navigation", False)
 
     async def test_virtual_capture_without_demand_stays_idle_and_virtual_ground_range_bridges_retained_analysis(self):

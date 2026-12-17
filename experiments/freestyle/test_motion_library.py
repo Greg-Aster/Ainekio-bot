@@ -337,6 +337,28 @@ class MotionLibraryTests(unittest.TestCase):
         self.assertEqual(self.library.list(search='%')['total'], 0)
         self.assertEqual(self.library.list(search="' OR 1=1 --")['total'], 0)
 
+    def test_resolve_named_posture_matches_canonical_and_ignores_compound_requests(self):
+        legacy = self.library.create(
+            'Take a bow.',
+            'Take a bow.',
+            [['hold', 0.4], ['hold', 0.5]],
+            family='natural_legacy_bow',
+        )
+        modern = self.library.create(
+            'bow',
+            'bow',
+            [['hold', 0.2]],
+            family='freestyle_polite_bow',
+        )
+        resolved = self.library.resolve_named_posture('Take a bow!')
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved['source']['canonical'], 'bow')
+        self.assertEqual(resolved['source']['example_id'], modern['id'])
+        self.assertEqual(resolved['program'], [{'name': 'hold', 'arguments': {'seconds': 0.2}}])
+        self.assertIsNone(self.library.resolve_named_posture('stretch with a gentle bow'))
+        self.assertIsNone(self.library.resolve_named_posture('Raise the right front leg.'))
+        self.assertNotEqual(legacy['id'], modern['id'])
+
 
 if __name__ == '__main__':
     unittest.main()

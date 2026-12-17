@@ -1,10 +1,16 @@
 {
-  "version": "motion-targets-v1",
-  "source": "Body Control editable motion library + V2 twelve-servo compositional Freestyle curriculum",
-  "training_rows": 1748,
-  "ordinary_rows": 1748,
-  "evaluation_rows": 98,
+  "version": "motion-targets-v2",
+  "source": "V2 twelve-servo compositional Freestyle curriculum + unique non-duplicated legacy gestures",
+  "training_rows": 1482,
+  "ordinary_rows": 1482,
+  "evaluation_rows": 95,
   "training_launched": false,
+  "splits": {
+    "train": 1482,
+    "evaluation": 95,
+    "regression-evaluation": 0
+  },
+  "encoding_sha256": "067cc7fd250e63c2790ff5a8110dd3fd2b3e8fe9a2ac08f21267407ee994a32d",
   "discarded_examples": [
     {
       "id": "000692c1fe2b289f",
@@ -30,6 +36,11 @@
       "id": "007c03074f37eafa",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "009f2ce7a65a78fd",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "00a6de74f8cf3e2f",
@@ -120,6 +131,11 @@
       "id": "02cba5d8a460c2bc",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "02f26c58d03ae700",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "02fce93dbd9e57f0",
@@ -227,6 +243,11 @@
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
     },
     {
+      "id": "04a6f66beb29ac8a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "04ca0b11cc5b8a28",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -255,6 +276,11 @@
       "id": "0521de6e2b51ba68",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "052e0eb7d480d29d",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "0536bf485f448fe0",
@@ -367,9 +393,19 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "06aca46b5a9cbba0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "06b86e5bee86d015",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "06c4b39eb1339652",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "06da2a0c629d03a3",
@@ -435,6 +471,11 @@
       "id": "0758892f33b01483",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "07591d600b7e0b9a",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_bow) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "076d2485e283d5d2",
@@ -682,6 +723,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "0be2fa5d48280531",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "0bfa7f0921ccb6a1",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -697,9 +743,19 @@
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
     },
     {
+      "id": "0c33afda642f15d0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "0c34b123a4a042c4",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "0c4bdc2b841ef945",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "0c5d63931e1c19a7",
@@ -720,6 +776,11 @@
       "id": "0c6eaefe88fbccce",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "0c73f4c039426dde",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "0c84b51e2152f0df",
@@ -795,6 +856,11 @@
       "id": "0d3d7638ce53c631",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "0d5e010de6ed9c4e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "0d67b1fe6d744149",
@@ -887,6 +953,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "0e804c0fe0e6d642",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "0e8eba618882d87d",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -900,6 +971,11 @@
       "id": "0eb0b7322b797928",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "0ecbc64eee0d1ed3",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dance) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "0edbe66edd54fdbf",
@@ -1137,6 +1213,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "12887404757a4f9f",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_lay_down) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "1298efe33e0b54cc",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -1150,6 +1231,11 @@
       "id": "12ce258ac8540e8c",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "131074da01fd9bb4",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_nod) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "1331e6afae24b171",
@@ -1197,6 +1283,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "14096d6af0d67f01",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "140d0b24224d85e7",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -1205,6 +1296,11 @@
       "id": "140ef7df90fedddb",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "140f2b6e61f8d633",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "1420ddb7d03745aa",
@@ -1230,6 +1326,11 @@
       "id": "14a94efa913cb50e",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "14aa23a03cf9afba",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "14b5c08b85033847",
@@ -1307,6 +1408,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "1657ee9784b1cd56",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "16732af29d09435c",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -1350,6 +1456,11 @@
       "id": "16edaf2ef0d4c1af",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "1715f9987969cf67",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "171940c029f8ea96",
@@ -1462,6 +1573,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "1879913f6fe77025",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "18891bb454428e00",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -1492,6 +1608,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "18f2dbc8f3ab80e9",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "18f3dcf958d17fb2",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -1520,6 +1641,11 @@
       "id": "19bfc7cbdc5d8642",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "19ccff6539308632",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "19d8190f7018da7f",
@@ -1580,6 +1706,11 @@
       "id": "1b00e25ead70aa87",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "1b081b380c581a83",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "1b1004a0eafff317",
@@ -1882,6 +2013,16 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "1fc23bd35963ebac",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "1fcb71dcc46e1d0d",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "1fd14f2c42ad99b3",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -1900,6 +2041,16 @@
       "id": "207c23edc2a12f53",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "20867ca203d27b39",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "208b0f021ecb8cc7",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_sit) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "209c8702a28232af",
@@ -1992,6 +2143,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "21bdba9a4bc7a294",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "21c350b3fa2edee3",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
@@ -2057,6 +2213,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "22bcb79910e98447",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "22dae0fc375f03ee",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -2085,6 +2246,11 @@
       "id": "2328daecec30e286",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "23474935273f4260",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "2353774fc76ee607",
@@ -2207,9 +2373,24 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "250b34040e4e953c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "2533571aed515646",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "25530ee02568a6a4",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "255cc31eed3987bb",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "2578ea8808b08d64",
@@ -2235,6 +2416,11 @@
       "id": "25a0b6dd48adb258",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "25aaf0673d46234d",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dead) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "25b67ea5bb11a6f2",
@@ -2287,9 +2473,19 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "26661234fb14b027",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "269e877d817d9a3d",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "26ab40c2c9c98e81",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "26ae1a2d48468185",
@@ -2375,6 +2571,11 @@
       "id": "287fed87e0b5a187",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "288cf4c61cdedef0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "28b18900bf2d8248",
@@ -2617,6 +2818,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "2c45e10082756591",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_sit) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "2c4eecf878c085ad",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -2665,6 +2871,11 @@
       "id": "2cb94a027530c389",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "2cd414fd91f4ca9b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "2cf2118db5c1f0c2",
@@ -2767,9 +2978,19 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "2df437548832ae95",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "2dfc3c64aaeb19eb",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "2e04bc5cb0fb692e",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_surprised) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "2e2690c98a4d6d6f",
@@ -2830,6 +3051,11 @@
       "id": "2ea16b914acb8fbb",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
+    },
+    {
+      "id": "2eb593601c23e098",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "2f0df599b695565d",
@@ -2907,6 +3133,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "300051bbdb9e67f8",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_curious) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "30160f2320bc61a3",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -2975,6 +3206,11 @@
       "id": "30b13ed8cca21ce6",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "30ba0fa23bd3a320",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_curious) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "30e071275c330caf",
@@ -3065,6 +3301,11 @@
       "id": "3209e4f6a31f2d9a",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "320d24bd8c97006f",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_point) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "326566a821033b90",
@@ -3172,6 +3413,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "33cda22f4b3a6ca0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "34107476abf89e27",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -3185,6 +3431,11 @@
       "id": "34664ffc5c3dad6e",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "34684d43577b20f9",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stretch) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "34756b3f5e184bb8",
@@ -3215,6 +3466,11 @@
       "id": "34d6ac8eca6ba247",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "34e63ef4d535a66c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "34fba0b9274386bf",
@@ -3312,6 +3568,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "3686ae356f59505b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "369b82189c248801",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
@@ -3380,6 +3641,11 @@
       "id": "3771f529ab20ad8a",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "37c842c13eb77b43",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "37cd99e5517e71f7",
@@ -3527,6 +3793,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "39c38bfb30af5f7a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "39e705c1474f0b47",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -3565,6 +3836,11 @@
       "id": "3a28c9b913f152fc",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "3a2ab05f5ef46554",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_point) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "3a342d5097e4b8e6",
@@ -3657,14 +3933,29 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "3b330be5d3dc5119",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dead) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "3b4a70d9bf24e077",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "3b79a8b18a4d3a63",
+      "replacement_id": null,
+      "reason": "superseded legacy eval duplicate (natural_legacy_stretch) replaced by freestyle_* curriculum"
+    },
+    {
       "id": "3b7de4f1e2b7c344",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "3b9d724bc735353b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "3bb8efdb134b11ac",
@@ -3757,14 +4048,29 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "3d25e2be0b5aff57",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "3d333b360b241c60",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "3d341425dec48198",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "3d4475c27bd1f50e",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "3d50302cebc37cc7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "3d57294841dce858",
@@ -3847,6 +4153,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "3e93a7f0d7aa964e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "3ea6aecd56130d5d",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -3860,6 +4171,11 @@
       "id": "3eda39f33275c7de",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "3ee8182d21ccf87c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "3ef3a78a9c1a6dbb",
@@ -3905,6 +4221,11 @@
       "id": "3f768eac241120c7",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "3f9413c4390a9629",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "3f9920a2f64e94a0",
@@ -3992,6 +4313,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "4081b5cf390a2005",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "409251433377c1e0",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -4005,6 +4331,11 @@
       "id": "409c00229b456500",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "40aee62b7147eee5",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "40b7497a75a7184c",
@@ -4062,6 +4393,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "4165f18af54094d1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "4172694b02057b4f",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -4070,6 +4406,11 @@
       "id": "417a90c87379af26",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "4198a36e71701ced",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_rest) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "41e4a86d1eb67a9e",
@@ -4177,6 +4518,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "4365fd4068c43b86",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "436aa622d4112bee",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -4210,6 +4556,11 @@
       "id": "441650621a514026",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "443caf5d17177feb",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_surprised) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "444979e721c69aa4",
@@ -4362,6 +4713,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "4658a859816b6656",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_point) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "469e9156eaf7458f",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -4375,6 +4731,11 @@
       "id": "46c3e7f92a077e18",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "46eb8fe60d7863c5",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "4703f44520e50105",
@@ -4440,6 +4801,11 @@
       "id": "482165174ec2a8fd",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
+    },
+    {
+      "id": "4834a4c3983bb75a",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stretch) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "485e04fc20e44088",
@@ -4627,6 +4993,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "4ac4e1e588472943",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "4ae65a740861ae02",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -4687,6 +5058,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "4b9442cd42d2a9ef",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_surprised) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "4ba47d397d0d76f2",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -4735,6 +5111,11 @@
       "id": "4c0b173eb55f92d0",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "4c1b120492cf591a",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_pushup) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "4c6d7d72d2b606bb",
@@ -4807,6 +5188,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "4d5e69603be58ef5",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "4d66e058adb847a8",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -4837,9 +5223,24 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "4d83c10b9e258dcc",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "4da90491d2666756",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "4daabceafaa5dc58",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "4dba02bdadc8c248",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "4dbf1551a4f05011",
@@ -4865,6 +5266,11 @@
       "id": "4e32a90226171a16",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "4e5567c7c47b567b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "4e86ab8896e420f4",
@@ -4937,6 +5343,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "4f7282e020fc19a9",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dance) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "4f7630ae0ac85dc6",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -4987,9 +5398,19 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "508657fe91e60535",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_wave) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "509f6ff2609e1798",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "50b347b610478229",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "50ccca240847f106",
@@ -5007,6 +5428,21 @@
       "reason": "Replaced single-state source demonstrations with full source curves and an explicit entry transition from recorded or canonical starting states."
     },
     {
+      "id": "50f6929702b2b29b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "50fab4062a1e88a4",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_crouch) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
+      "id": "511432c1aa027df8",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "51146b6d6bc73010",
       "replacement_id": null,
       "reason": "Retired obsolete unverified standard-stretch target or synthetic derivative. Owner requires a generic geometry-space stretch; do not train the physical-trial left-crank compensation. Replacement awaits matching physical calibration references."
@@ -5015,6 +5451,11 @@
       "id": "512dc6ab9faf1e04",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "5156a2245f9d90bd",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "515f094701d0bb85",
@@ -5040,6 +5481,11 @@
       "id": "517e2b2bf9771cff",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "5188f92283a8cd59",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "5198b999f43aa1a2",
@@ -5070,6 +5516,11 @@
       "id": "52735c6d2f75781f",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "52a2469d4c7990f3",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "52b2674bdcabea6a",
@@ -5327,6 +5778,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "5605ef78f167368e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "56098b87824e7bf1",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -5382,9 +5838,19 @@
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
     },
     {
+      "id": "56ce37b3df129a32",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "56d1a9f2cd17cf00",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "56e5577b536ffeb3",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "56e78e7761f36cbe",
@@ -5467,9 +5933,19 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "57fc48f9da8c4b6a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "5807f7f06a577668",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
+    },
+    {
+      "id": "5816bc4b109207ba",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "58230d17225ef676",
@@ -5622,6 +6098,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "5a1e4ee2bcca5cb7",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_crouch) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "5a41dca635dc1ba1",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
@@ -5727,6 +6208,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "5c0219cb09004eba",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "5c33d78c4d70eb39",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -5740,6 +6226,11 @@
       "id": "5c591fd45c012dea",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "5c5f3703212a504f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "5c85da19f12b3de3",
@@ -5760,6 +6251,11 @@
       "id": "5cd5fad8fb680d5f",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "5cde7f094177c801",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "5ce515116e586487",
@@ -5865,6 +6361,11 @@
       "id": "5e296193f3814cd8",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "5e39f10440b282eb",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "5e3a59a17b4a2d6d",
@@ -5977,6 +6478,11 @@
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
     },
     {
+      "id": "5fb69c4389152ebe",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "5fc2c3939fb03220",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -6000,6 +6506,11 @@
       "id": "60119280682dfe2b",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "602c3c654d019155",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "60433c6b5a1a2762",
@@ -6085,6 +6596,11 @@
       "id": "619c2774e8edb15a",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "61a03f7162f6f006",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_lay_down) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "61a9c0a9164191ed",
@@ -6207,6 +6723,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "6430176cb20b43b2",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "645b029c6d4e03f6",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -6235,6 +6756,11 @@
       "id": "64b0ddb53a783599",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "64c649284de377f7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "64c69c23d695cec3",
@@ -6270,6 +6796,11 @@
       "id": "656d66d74b7d0f93",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "6578f36ad320a5df",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "657cc81952f97b9a",
@@ -6352,6 +6883,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "66adf22bc218f8fe",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "66b80295e44a05a7",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -6412,6 +6948,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "6778fd7ad5711292",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "67aaad2a27c67386",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -6447,6 +6988,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "68055f9568f4f1b4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "6810e5c4cd5d264d",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -6472,6 +7018,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "68454834b0852483",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "685a27d4d3be05ae",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -6490,6 +7041,11 @@
       "id": "68a64193ced50044",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "68b03d407fc83332",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "68c488cba7738432",
@@ -6542,9 +7098,24 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "69a0b724bc27173e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "69ad8bdb9a3828df",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "69cac88f5cb49875",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "69d35c96c0448b30",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_sit) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "69d3c94787e6b19d",
@@ -6757,6 +7328,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "6c817b042c07c56a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "6c8b851abfa35e91",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -6810,6 +7386,16 @@
       "id": "6d91745569c8c08e",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "6d952b259296ee65",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "6da8820dfeac9434",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "6dd41cd6ffc7a0ca",
@@ -6872,6 +7458,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "6ea380c31af08767",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "6ecdab909f6f8a9d",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -6932,6 +7523,11 @@
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
     },
     {
+      "id": "6fcf0b03e8d99154",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "6fdfa49a980a009e",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -6940,6 +7536,11 @@
       "id": "7020ba041fb6bef0",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "704f42514ed77878",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "706012bb7e887e10",
@@ -6975,6 +7576,11 @@
       "id": "70f899802f27cc3d",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "70fa8a7a8ad66a4f",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_bow) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "7105d60b2f3984ae",
@@ -7187,6 +7793,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "746d3867ea162866",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "74708a57f73bc0c3",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -7247,6 +7858,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "7550eac77edb51ad",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "7556b6a248d31880",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -7287,6 +7903,16 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "75f59490a7a85bf7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "75f78570e381e6d6",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "75fd7adcb4a4590a",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -7300,6 +7926,11 @@
       "id": "764b0611abb22870",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "765136ff61c5cb65",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "765815751f9a2377",
@@ -7320,6 +7951,11 @@
       "id": "7688ea95ffd06819",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "769b3373faff672e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "769bc013e2458a0d",
@@ -7380,6 +8016,11 @@
       "id": "778aa1b858d18620",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "779eba09b35c297e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "77a21dc12695db06",
@@ -7502,6 +8143,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "79d3d9e045f366b1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "79d673971a2ecefe",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -7542,6 +8188,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "7a43bfcda0fcae62",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "7a4ec934caf41252",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -7570,6 +8221,11 @@
       "id": "7ace03fe406e9122",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "7b26ab72969aa5b4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "7b35cef27b0790f6",
@@ -7645,6 +8301,11 @@
       "id": "7c62e4dd455a6aaf",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "7c65f4c1fa090981",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "7c87104a72dd7216",
@@ -7727,6 +8388,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "7d614ab12f77106d",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_rest) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "7d8941bce7339e30",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -7750,6 +8416,11 @@
       "id": "7dbeeec0a7047c7a",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "7dc49fc94927730f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "7dc8a267982a6446",
@@ -7797,6 +8468,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "7e7190a7bdf47afb",
+      "replacement_id": null,
+      "reason": "superseded legacy eval duplicate (natural_legacy_stretch) replaced by freestyle_* curriculum"
+    },
+    {
       "id": "7e86cb66191cc228",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -7812,6 +8488,11 @@
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
     },
     {
+      "id": "7ea211a9884835e0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "7ed0c3c16cbd3734",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -7825,6 +8506,11 @@
       "id": "7ed5c8fe08f8a448",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "7ee41db02a56e080",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "7ef94456a5f27598",
@@ -7852,6 +8538,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "7f8c02d75f7a03a0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "7f9bb9e0f33b0751",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -7860,6 +8551,16 @@
       "id": "7fa5b1edf8ae6e77",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "7fb3bd3b07d91b19",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_wave) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
+      "id": "7fbe3f021100a318",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "7fd06de1043f36fc",
@@ -8010,6 +8711,11 @@
       "id": "81f8c190a82b022e",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "81fc00175ef881a1",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stand) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "820152a47295690c",
@@ -8267,6 +8973,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "8645233a10ce682e",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_nod) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "866a654a994d2052",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -8385,6 +9096,16 @@
       "id": "886d498039706c97",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "886ef2744c6744e6",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "887a2b79e68cb2c7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "887e1acbc6b7b60f",
@@ -8652,9 +9373,19 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "8c83376763e09573",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "8c8fbafa2129f627",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "8cb8b41dc3b07595",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_nod) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "8cc390bf727c1dc3",
@@ -8680,6 +9411,11 @@
       "id": "8cf1ae25958764e6",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "8d18904c25632d69",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "8d29f665179e778e",
@@ -8735,6 +9471,11 @@
       "id": "8dc5c31aa7219442",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "8dcca112144b8a96",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_pushup) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "8dd18d8aa2b8ae11",
@@ -8872,6 +9613,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "905c51b26d74271e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "9060c5dd711bb4d2",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -8880,6 +9626,11 @@
       "id": "908d8213f7b43357",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "90dca34fb8ec7775",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "90e9929cbd5625b6",
@@ -8975,6 +9726,11 @@
       "id": "9286fe436c08e23a",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "92a1d0083d624203",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "92acbfb2b3a7de5e",
@@ -9087,6 +9843,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "948cdc1ec84bb827",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "94915af90893e12c",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -9120,6 +9881,11 @@
       "id": "950d5b7150ca17db",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "9532c81f0a659bce",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "95333fd8edf30fe4",
@@ -9177,6 +9943,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "9590af8eeed8eec9",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "959d201a5eaa9e20",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9190,6 +9961,11 @@
       "id": "95f55f06851097c8",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "95fa2e4c5be2f779",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_bow) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "95fa9b30644d68f8",
@@ -9322,6 +10098,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "97c7146a976a2070",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "97c82598a8e0a642",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9340,6 +10121,11 @@
       "id": "97f0751e34abcb11",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "97f97896a9cba30f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "9800341b8454fb39",
@@ -9407,6 +10193,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "98e5dc75f985ec2b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "99083b009d601a45",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9415,6 +10206,11 @@
       "id": "990d4774c98b55e0",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "99197f10dfcb8ad0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "992185b12104675e",
@@ -9542,6 +10338,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "9af03e6315de134a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "9b096bbb53445776",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -9550,6 +10351,11 @@
       "id": "9b191d07b44cdb08",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "9b2042bf66c8c0e9",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "9b35212acc732089",
@@ -9590,6 +10396,11 @@
       "id": "9c01378ede7cd9b2",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "9c272cdcf061b03a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "9c8e64c1ae9c5a03",
@@ -9667,6 +10478,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "9d70e38da1a10b44",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "9d9332b95dc5e8f0",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9680,6 +10496,11 @@
       "id": "9d9584cb4e65079c",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "9dba54f2f8ef4d15",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "9de03df0249cf160",
@@ -9720,6 +10541,11 @@
       "id": "9e6653577edbf68c",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "9e979ff9ba5b6308",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "9ea404ccc363557b",
@@ -9787,6 +10613,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "a00f5539fbfa84b4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a012189402d06740",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9795,6 +10626,11 @@
       "id": "a019d0882f767b5d",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "a01de28ef91f85ad",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "a023e9a038d8a571",
@@ -9842,6 +10678,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "a09713f9dcdaf8e7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a099cb4a5b4c0398",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9887,6 +10728,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "a17d0fddd1bd3dc7",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stand) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "a18bf8d3c2c18844",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
@@ -9897,9 +10743,19 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "a1a109af0c50ebe1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a1afbfdc65cae24c",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "a1c26bb0d76e9912",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "a1e772fd3bb5327a",
@@ -9947,6 +10803,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "a27be9efb7e30d83",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a27fd1a33acbd53d",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -9957,6 +10818,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "a286e64b900c0ed5",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a29a35cba813424f",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -9965,6 +10831,11 @@
       "id": "a29bffe6c6a92ab0",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "a2a860a25eadba1d",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "a2adbf761becfbe7",
@@ -10025,6 +10896,11 @@
       "id": "a39f74b5572b5972",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "a3aba935b53a064c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "a3b8cd9593e01371",
@@ -10152,6 +11028,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "a5a6455f3ad65945",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a5cb5e6cd0689c85",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -10202,6 +11083,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "a6b9eff3ee49e207",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a6bc81c5f7d6776f",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -10235,6 +11121,11 @@
       "id": "a71d5a41e0e1ccdd",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "a71f464ee4adbc1c",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_rest) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "a73417a7d22a1929",
@@ -10305,6 +11196,11 @@
       "id": "a80762034cc33035",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "a82ea061d4fe92a9",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "a82f30e7d308c46a",
@@ -10407,6 +11303,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "a9f644325687915b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "a9fa70112660652b",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -10425,6 +11326,11 @@
       "id": "aa13c954c7ac7871",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "aa3339e1c4289a0e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "aa39cb7bf4d0612f",
@@ -10512,9 +11418,19 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "ab85e59e3e43ed33",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "abb1732d9eadbdaa",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "abde14b7b7eb1750",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "abed1f3a075f19f5",
@@ -10542,6 +11458,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "ac13f7def91a26b7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "ac2312884ab42863",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
@@ -10560,6 +11481,11 @@
       "id": "ac6fb7dd05a66ea2",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "ac83a4149c68917c",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_lay_down) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "aca37c344642c512",
@@ -10585,6 +11511,11 @@
       "id": "ace1afb407c0df11",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "acfc363d4446a0a4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "ad193bb1a5f77751",
@@ -10892,6 +11823,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "b11540d54c6cba69",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "b11704e655661181",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -10905,6 +11841,11 @@
       "id": "b119c3720c784d65",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "b1280d01df453ee0",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_pushup) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "b15451b57670eb03",
@@ -11000,6 +11941,16 @@
       "id": "b29463038a69c454",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "b2a6c159806b331b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "b2a8119a2dcbb429",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "b2c6d8cdd67edd51",
@@ -11212,6 +12163,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "b62416170252c683",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "b6358c23fa897921",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -11242,6 +12198,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "b69c131b204dc3b9",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "b6ad8b89bf8224c9",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -11255,6 +12216,11 @@
       "id": "b6c6a51389512b72",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "b6d274af09b6b0ae",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "b6d2c05f6506bb5e",
@@ -11332,6 +12298,11 @@
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
     },
     {
+      "id": "b7e1b7f1a1c03fae",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "b7e1ef7b8a7dbcf8",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -11360,6 +12331,11 @@
       "id": "b84f19f963d38f50",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "b85f3b2fb61c293f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "b865360f0452d88d",
@@ -11437,6 +12413,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "b9ef9f0baad73676",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "ba001926169d1ed2",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -11462,9 +12443,24 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "ba277f106154b461",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "ba38c3e26c1e2f93",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "ba426a81fe2e832c",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "ba4cf07f27709592",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "ba557ebfba1d6585",
@@ -11497,9 +12493,19 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "bab7884d9886ee9f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "bac2898e2492e684",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "baebbeffd4221213",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "baf45acb9d012fb5",
@@ -11525,6 +12531,11 @@
       "id": "bb4c9f0d82516f34",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "bb544113f73caf3c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "bbabf729effa22ad",
@@ -11670,6 +12681,11 @@
       "id": "bddee80cef3b527f",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "bde6aeacf5c70d8e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "bdea11bc4c11231b",
@@ -11862,6 +12878,11 @@
       "reason": "Retired internal continuation trigger; no external request or fault event"
     },
     {
+      "id": "c0c8ad929c87e2c6",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "c0dec2d49212802c",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
@@ -11870,6 +12891,11 @@
       "id": "c11b70c9030b8f54",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "c132d5b42440f23d",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c15c60d7a8af3ca5",
@@ -11902,6 +12928,11 @@
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
     },
     {
+      "id": "c225a77a3cf1d1aa",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "c2749110cf348804",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -11927,6 +12958,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "c2b4d95e01443a36",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "c2c8b830e4dc72c1",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
@@ -11935,6 +12971,11 @@
       "id": "c2dc0f7605e18cd6",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "c2dc35d9170d484e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c2dfd299fb4a8c0a",
@@ -11957,9 +12998,19 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "c2f93cda843e1ac4",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dead) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "c30d03fd4b5fff82",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "c31673d7af351ec6",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c329bbf103070380",
@@ -11990,6 +13041,11 @@
       "id": "c3a1de5623c49884",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "c3a7e48d50f9da1b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c3abbd44c2e99742",
@@ -12067,6 +13123,11 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "c4e35944507869d5",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "c4f66d2cb3ddf927",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -12090,6 +13151,11 @@
       "id": "c55556d7a2a6fbdc",
       "replacement_id": null,
       "reason": "Superseded synthetic recovery derived from the defective direct-pose Stand; native Stand owns its installed posture transition."
+    },
+    {
+      "id": "c56045424dea6708",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c5662b98885a0184",
@@ -12207,6 +13273,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "c6ebdd1c12374a75",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "c7201626252d0983",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -12235,6 +13306,11 @@
       "id": "c7763ad85bf29858",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
+    },
+    {
+      "id": "c77675957eb08a62",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "c7887ab95d14964f",
@@ -12482,6 +13558,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "cbb66395a97cf15b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "cbbeffd29bc35081",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -12627,6 +13708,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "cdb7b69cc2b2fa06",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "cdc1d1a35e278188",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -12670,6 +13756,11 @@
       "id": "ce45c384ff34a40f",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
+    },
+    {
+      "id": "ce47b1a29f5a6f52",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (recorded_input_stand) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "ce5a47a67f8a13ce",
@@ -12882,6 +13973,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "d1695fa971506212",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "d1711284e6133e90",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -12890,6 +13986,11 @@
       "id": "d17f8ebf3280c101",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "d188d3ac6c3441d2",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "d18c2267459c1bdd",
@@ -13007,6 +14108,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "d36b5b76037dbed7",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "d381e0ac9abc9615",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -13112,6 +14218,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "d46d2d002265fe63",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "d477b6bba6801ea0",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -13120,6 +14231,11 @@
       "id": "d47bfc60ddcf544d",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "d481d84270bc2ec4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "d489c4e9bae733de",
@@ -13212,6 +14328,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "d609d9560b1ad904",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_crouch) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "d60c55dbd2f81be5",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -13287,6 +14408,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "d7198397f7d29dcc",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "d71bebee158f0786",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -13300,6 +14426,16 @@
       "id": "d72a648309ad9474",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "d72f7ce8af6777c1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "d72ffafdf1275b28",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "d74c51dbfabe57fd",
@@ -13355,6 +14491,11 @@
       "id": "d7ac15b88bda0b22",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "d7af24da3f67085c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "d7b618cde1a27d2b",
@@ -13475,6 +14616,11 @@
       "id": "da1a4d2de04cdc27",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "da5801a012a8e5c1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "da69e125ae0f5c0a",
@@ -13732,6 +14878,11 @@
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
     },
     {
+      "id": "def298cb3af8a1cb",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "df0061ed98843c58",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -13762,6 +14913,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "df6f18428c789059",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "df7a32683b830ced",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -13790,6 +14946,11 @@
       "id": "dfc9ae4cc265dd08",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "dfca6ec989de85a4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "dfcf482f10516502",
@@ -13850,6 +15011,11 @@
       "id": "e0cf9d2f2f8ed347",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "e0d6245c4ecb2f9a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "e0dab54a1c27e748",
@@ -13915,6 +15081,16 @@
       "id": "e1ab8f4809d07c57",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "e1c4158e93286c51",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "e1cce87a5d4ee7e5",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stretch) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "e1dc1c51ae768c02",
@@ -14022,6 +15198,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "e39e5ecd322a4e36",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "e3db97a85a62a1fd",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -14052,6 +15233,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "e4560ab3f2fc7ba4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "e47039111116c680",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -14075,6 +15261,11 @@
       "id": "e4c0e0a11b85920f",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "e4c3c642ac469a49",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_wave) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "e4c58955be573e2d",
@@ -14125,6 +15316,11 @@
       "id": "e55ab6c0ea989642",
       "replacement_id": null,
       "reason": "Withdrawn November 2 recovery experiment: synthetic reduced stretch does not preserve the owner requested crouch, full forward reach and holds; physical check was incorrect. Do not import as an approved movement target."
+    },
+    {
+      "id": "e55fd2e4a0e00d34",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "e5632b8b84443b20",
@@ -14195,6 +15391,16 @@
       "id": "e5fd1439aa7f5c42",
       "replacement_id": null,
       "reason": "Corrected repeated-jam commanded targets to match the attempted corrective operation."
+    },
+    {
+      "id": "e609b8b668c63af0",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "e61612742a651407",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_curious) replaced by origin-aware freestyle_* curriculum"
     },
     {
       "id": "e641d3ee92f1f818",
@@ -14272,6 +15478,16 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "e8316e272fe5764c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "e8475be46b797ff4",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "e84f3ecb8436685c",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -14305,6 +15521,11 @@
       "id": "e891f6539e9c90d5",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "e8964922fbcb9e88",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "e8a5759d618bcfe6",
@@ -14342,6 +15563,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "e9a5ece862e645ea",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "e9b040b0a8736dca",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -14355,6 +15581,11 @@
       "id": "e9bc3fbb2e023698",
       "replacement_id": null,
       "reason": "Retired internal continuation trigger; no external request or fault event"
+    },
+    {
+      "id": "e9c00cf44a7aec89",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "e9eee6ab10c42d7d",
@@ -14450,6 +15681,11 @@
       "id": "eaf5e0e0b51cdfae",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
+    },
+    {
+      "id": "eaf6ba11b1bb5543",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "eb0fd16afa9f4a86",
@@ -14597,6 +15833,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "ed1733f58b01a041",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_stand) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
       "id": "ed20eedefe0d74a6",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
@@ -14715,6 +15956,11 @@
       "id": "eebae62cd2e7c18a",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "eef5ff51c2253dac",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "ef0f56e2c0a54752",
@@ -14872,6 +16118,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "f1805f29ac7b1192",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f1a6114f16e45283",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -14900,6 +16151,11 @@
       "id": "f1f26f7a08781c93",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "f1f62bca3bddd3b1",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "f204480278c9dc82",
@@ -15030,6 +16286,11 @@
       "id": "f3e0d40558d796a0",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "f43245a844bc328c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "f445afd1863d2a04",
@@ -15182,6 +16443,11 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "f73f3b777b6d8cb8",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f756e392e3567941",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
@@ -15197,6 +16463,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "f7851cfbb18add47",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f7876d8b2a3e8d8d",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
@@ -15207,14 +16478,29 @@
       "reason": "Superseded recovery input omitted the runtime-derived fields."
     },
     {
+      "id": "f7ef1c083ba8c9a8",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f81096dc46f55e08",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "f828caa948971bdf",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f8365839a21922be",
       "replacement_id": null,
       "reason": "Superseded recovery input omitted the runtime-derived fields."
+    },
+    {
+      "id": "f838bba7ecfa8d7f",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "f84d7b88934d1b41",
@@ -15267,6 +16553,11 @@
       "reason": "Installation Owner cleared the motion training dataset."
     },
     {
+      "id": "f921f6cc67fab6d6",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "f932910147704db5",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
@@ -15290,6 +16581,16 @@
       "id": "fa392588e10eb146",
       "replacement_id": null,
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
+    },
+    {
+      "id": "fa3a943e3e800b02",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "fa3c6df3a480e13e",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "fa418beea3836e0d",
@@ -15357,6 +16658,11 @@
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
     },
     {
+      "id": "fb5ace0fd1f18d3b",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "fb5fe65de0e6c53b",
       "replacement_id": null,
       "reason": "Installation Owner removed servo-output release supervision from the custom-movement model."
@@ -15370,6 +16676,16 @@
       "id": "fb8eb17b8633a0a7",
       "replacement_id": null,
       "reason": "Superseded recovery example replaced with grounded-step and calibration-bounded recovery curriculum."
+    },
+    {
+      "id": "fba00a8f7082fd3a",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "fba097dda43a9144",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "fba2109d473ecb56",
@@ -15400,6 +16716,11 @@
       "id": "fc0edc43072d9b86",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "fc49d6355c217d06",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "fcab533109870bb2",
@@ -15562,6 +16883,16 @@
       "reason": "Retired legacy recover_events LLM recalculation curriculum; NeuralPose owns 50 Hz closed-loop physical adaptation."
     },
     {
+      "id": "fec4f8ffa3ccd53c",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
+      "id": "fec699901f9c4d74",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
+    },
+    {
       "id": "fedf146bd02f214d",
       "replacement_id": null,
       "reason": "Superseded recovery label replaced the unfinished motion with standing."
@@ -15580,6 +16911,16 @@
       "id": "fefa0956fed453fe",
       "replacement_id": null,
       "reason": "Installation Owner cleared the motion training dataset."
+    },
+    {
+      "id": "ff0e084a9ee80676",
+      "replacement_id": null,
+      "reason": "superseded legacy duplicate (natural_legacy_dance) replaced by origin-aware freestyle_* curriculum"
+    },
+    {
+      "id": "ff1cde08139df5b3",
+      "replacement_id": null,
+      "reason": "walk_locomotion retired from Freestyle: Microduck move_body owns locomotion"
     },
     {
       "id": "ff1e172edf29b2dd",
@@ -15687,19 +17028,13 @@
       "reason": "Installation Owner cleared the motion training dataset."
     }
   ],
-  "encoding_sha256": "d4537bbd9206efbac8beaee8ea9f3603f0715c723c20821a370b357ca2b54168",
-  "splits": {
-    "train": 1748,
-    "evaluation": 98,
-    "regression-evaluation": 0
-  },
   "files": {
-    "evaluation.jsonl": "31630e1cf88d4b2024787d7ed6b0d6e4c67ee9b108d80bfc1fc534f6ea45a066",
-    "reference-checks.json": "8602af4dac44d4da52877d09b31f7d908de267e27c6cab08291cc9bdb683ff74",
-    "regression-evaluation.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "system.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "tools.json": "7637e3598493d926490562704f0512c9ca0c19023160bedb4cad7ab54cfa274d",
-    "train.jsonl": "8c101b6155140849970b67885abf8b7fb69c2c8b7209638ca42b01e4b1c1ad15",
-    "wire.json": "01b7e24457019da3075e9fbe52ed88c92bde5f246369e0bbad9fbd56a1b245e5"
+    "wire.json": "88afc60a53a6860410d6cb5cd143f8b353dc591d5532e5d919fdd499645b14d7",
+    "train.jsonl": "d58bf02e878548e99f4435df2948f2732d142b2d70df49f77e1d30151d600222",
+    "evaluation.jsonl": "7287d6dce3d463419d5335abfcdf79c2ef48985b21c82672dfae19e6510e2c91",
+    "regression-evaluation.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "reference-checks.json": "8602af4dac44d4da52877d09b31f7d908de267e27c6cab08291cc9bdb683ff74"
   }
 }

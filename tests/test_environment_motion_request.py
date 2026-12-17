@@ -215,3 +215,32 @@ class MotionRequestTests(unittest.IsolatedAsyncioTestCase):
         result = await self.bridge.cancel(job['job_id'])
         self.assertEqual(result['state'], 'superseded')
         self.assertFalse(self.gateway.sent)
+
+    async def test_named_posture_resolver_executes_canonical_postures_without_llm_and_keeps_novel_on_generator(self):
+        resolved_program = [{'name': 'move', 'arguments': {
+            'joint': 'front_left_carrier', 'angle_deg': -20, 'reference': 'current', 'speed_pct': 55}}]
+        seen_lookups = []
+
+        def resolver(text):
+            seen_lookups.append(text)
+            if text.strip().lower() in ('bow', 'take a bow.'):
+                return {'program': resolved_program, 'source': {'kind': 'named_posture_library', 'canonical': 'bow'}}
+            return None
+
+        self.bridge.named_posture_resolver = resolver
+        bow_action = {**self.action, 'id': 'canonical-bow', 'description': 'Take a bow.'}
+        self.adapter.receipts.receive(bow_action, self.adapter._feedback(bow_action['id'], 'accepted', 'accepted'))
+        self.gateway.motion_done.set()
+        bow_result = await self.adapter.handle_action(bow_action)
+        self.assertEqual(bow_result['type'], 'completed')
+        self.assertEqual(bow_result['data']['motionSystem'], 'freestyle')
+        self.assertEqual(self.generated, [], 'Canonical named posture must not invoke the LLM generator')
+        self.assertEqual(seen_lookups, ['Take a bow.'])
+
+        # Novel / compound descriptions bypass the canonical posture table and still invoke the generator.
+        novel_action = {**self.action, 'id': 'novel-combo', 'description': 'stretch with a gentle bow'}
+        self.adapter.receipts.receive(novel_action, self.adapter._feedback(novel_action['id'], 'accepted', 'accepted'))
+        novel_result = await self.adapter.handle_action(novel_action)
+        self.assertEqual(novel_result['type'], 'completed')
+        self.assertEqual(len(self.generated), 1)
+        self.assertEqual(self.generated[0]['request'], 'stretch with a gentle bow')

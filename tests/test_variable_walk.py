@@ -212,3 +212,32 @@ class VariableWalkTests(V2CommandsTests):
         for fields in [{'gait':'crawl','speed':101},{'gait':'walk','speed':201},{'gait':'run','stride':101,'rate':3}]:
             with self.assertRaises(ProtocolValidationError):validate_control_message({**base,**fields})
             with self.assertRaises(SchemaMismatch):assert_matches_schema({**base,**fields},schema,schema)
+
+    async def test_finishing_walk_rejects_nonzero_updates_and_advertises_finishing_state(self):
+        c,socket=self.connection('v2-12servo')
+        c.features+=(LOCOMOTION_FEATURE,'walk_steering_v1')
+        c.capabilities['commands']=['walk','backward','left','right','stop']
+        params={'dir':'fwd','gait':'walk','steps':0,'speed':100,'forward':28,'turn':-31}
+        seq=await c.service.queue_intent('walk',params,robot_id='test-body',received_at=100.)
+        await c._handle_control({'t':'ack','seq':seq})
+        status_active=c.service.status()['robots']['test-body']
+        self.assertEqual(status_active['active_walk_sequence'],seq)
+        self.assertFalse(status_active['active_walk_finishing'])
+
+        finish=await c.service.queue_intent('walk',{'dir':'fwd','gait':'walk','steps':1,'speed':0,'update':seq},robot_id='test-body',received_at=100.)
+        await c._handle_control({'t':'ack','seq':finish})
+        status_finishing=c.service.status()['robots']['test-body']
+        self.assertEqual(status_finishing['active_walk_sequence'],seq)
+        self.assertTrue(status_finishing['active_walk_finishing'])
+
+        before_seq=c.next_sequence
+        before_wire=len(socket.messages)
+        with self.assertRaisesRegex(GatewayError,'Walk is already finishing'):
+            await c.service.queue_intent('walk',{'dir':'fwd','gait':'walk','steps':0,'speed':100,'forward':0,'turn':-100,'update':seq},robot_id='test-body',received_at=100.)
+        self.assertEqual(c.next_sequence,before_seq)
+        self.assertEqual(len(socket.messages),before_wire)
+
+        # A fresh walk without update cleanly replaces the finishing walk.
+        replacement=await c.service.queue_intent('walk',{'dir':'fwd','gait':'walk','steps':0,'speed':100,'forward':0,'turn':-100},robot_id='test-body',received_at=100.)
+        self.assertGreater(replacement,finish)
+        self.assertNotIn('update',socket.messages[-1])

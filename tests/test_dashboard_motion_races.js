@@ -484,5 +484,45 @@ async function run() {
   requests.at(-1).resolve({robot_id:'motion-c',profile:{source:'native'}});await saveWalkLegacy;
   console.log('Motion switch: automatic persistence on change, pending selection and selected-robot reply handling passed.');
 
+  // Once Finish is sent, activeWalkSequence clears, finishing status polls do not
+  // re-adopt the finishing walk, and immediate re-steering starts a fresh walk.
+  api.select('robot-finishing');api.steering();
+  const driveStart=api.beginHeldMotion('fwd');
+  assert.equal(requests.at(-1).body.params.update,undefined);
+  requests.at(-1).resolve(8684);await driveStart;
+  assert.equal(api.state().activeWalkSequence,8684);
+  const driveFinish=api.stopMotion('Movement released');
+  assert.equal(requests.at(-1).body.params.update,8684);
+  assert.equal(requests.at(-1).body.params.speed,0);
+  requests.at(-1).resolve(8687);await driveFinish;
+  assert.equal(api.state().activeWalkSequence,null,'Finish must clear activeWalkSequence');
+  api.updateWalkingStatus({epoch:1,next_sequence:8688,active_walk_sequence:8684,active_walk_finishing:true,
+    active_walk:{dir:'fwd',gait:'walk',forward:100,turn:0}});
+  assert.equal(api.state().activeWalkSequence,null,'Status poll must not re-adopt a finishing walk');
+  const turnRight=api.beginHeldMotion('turn_r');
+  assert.equal(requests.at(-1).body.params.update,undefined,'New steer after Finish must start a fresh walk');
+  assert.equal(requests.at(-1).body.params.turn,-100);
+  requests.at(-1).resolve(8688);await turnRight;
+  assert.equal(api.state().activeWalkSequence,8688);
+
+  // Steering while Finish is still in flight queues a fresh walk start once Finish resolves,
+  // whereas a passive speed slider update during Finish is safely dropped.
+  const inflightFinish=api.stopMotion('Movement released');
+  const inflightFinishReq=requests.at(-1);
+  assert.equal(inflightFinishReq.body.params.update,8688);
+  const queuedTurn=api.beginHeldMotion('turn_l');
+  inflightFinishReq.resolve(8689);await inflightFinish;await queuedTurn;
+  assert.equal(requests.at(-1).body.params.update,undefined,'Queued steer during Finish must start a fresh walk');
+  assert.equal(requests.at(-1).body.params.turn,100);
+  requests.at(-1).resolve(8690);
+  await new Promise(resolve=>setImmediate(resolve));
+  const finishBeforeSlider=api.applyWalking(true);
+  const finishSliderReq=requests.at(-1);
+  const beforeSliderCount=requests.length;
+  node('walk-speed').value='80';await node('walk-speed').fire('change');
+  finishSliderReq.resolve(8691);await finishBeforeSlider;
+  assert.equal(requests.length,beforeSliderCount,'Passive slider change during Finish must not auto-start a walk');
+  console.log('Finishing walk lifecycle, status re-adoption guard, and in-flight steer replacement passed.');
+
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

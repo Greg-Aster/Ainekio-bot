@@ -184,46 +184,6 @@ class EnvironmentSpeechTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire, {"robotId": "ainekio-body", "epoch": 3, "sequence": 7,
                                 "gatewayInstance": "fixture-gateway", "kind": "speech"})
 
-    async def test_adapter_completes_speech_without_blocking_on_body_done_receipt(self) -> None:
-        class AckOnlySpeechGateway(FakeGateway):
-            async def wait_terminal(self, _sequence: int, **kwargs: object) -> dict[str, object]:
-                if kwargs.get("timeout") == 0:
-                    raise TimeoutError
-                raise AssertionError("speech must not block waiting for a post-playback done receipt")
-
-        gateway = AckOnlySpeechGateway()
-        adapter = EnvironmentAdapter(  # type: ignore[arg-type]
-            gateway,
-            EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret"),
-        )
-        websocket = FakeWebSocket()
-        adapter._websocket = websocket
-        adapter._bridge_ready = True
-        speech = SpeechAudioMessage(
-            session_id="ainekio-01",
-            action_id="speech-no-done-wait",
-            speech_id="speech-nd-1",
-            duration_ms=20,
-            pcm=bytes(640),
-        )
-        adapter.receipts.receive(
-            {
-                "id": speech.action_id,
-                "type": "speechAudio",
-                "sessionId": speech.session_id,
-                "speechId": speech.speech_id,
-                "durationMs": speech.duration_ms,
-                "pcm": base64.b64encode(speech.pcm).decode("ascii"),
-            },
-            adapter._feedback(speech.action_id, "accepted", "accepted"),
-        )
-        await adapter._process_speech_audio(speech)
-        self.assertEqual(gateway.frames, [bytes(640)])
-        feedback = json.loads(websocket.sent[0])["feedback"]
-        self.assertEqual(feedback["actionId"], "speech-no-done-wait")
-        self.assertEqual(feedback["type"], "completed")
-        self.assertEqual(feedback["message"], "speech_played")
-
     async def test_cancel_before_receipt_survives_reconnect_and_blocks_late_speech(self) -> None:
         adapter = EnvironmentAdapter(FakeGateway(),
             EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret"))

@@ -667,6 +667,26 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                     )
                     rx_user = json.loads(await asyncio.wait_for(sim_ws.recv(), timeout=2.0))
                     self.assertEqual(rx_user, {"t": "event", "name": "user_transcript", "text": "Hey Ainekio!"})
+
+                    # Outbound system voice notice (e.g. ignored/failed utterance) -> delivered with source="system" without 15s dedup suppression
+                    await gw.publish_transcript(
+                        {
+                            "source": "environment_adapter",
+                            "session_id": "s1",
+                            "role": "system",
+                            "text": "No speech detected.",
+                        }
+                    )
+                    rx_sys = json.loads(await asyncio.wait_for(sim_ws.recv(), timeout=2.0))
+                    self.assertEqual(
+                        rx_sys,
+                        {
+                            "t": "event",
+                            "name": "assistant_text",
+                            "source": "system",
+                            "text": "No speech detected.",
+                        },
+                    )
             finally:
                 ws_srv.close()
                 await ws_srv.wait_closed()
@@ -772,10 +792,13 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
             (dist / "index.html").write_text("<!doctype html><title>Sim</title>", encoding="utf-8")
 
             child_pid_file = tmp_path / "gpu_worker.pid"
+            argv_file = tmp_path / "chrome_argv.json"
             fake_chrome = tmp_path / "fake-chrome.py"
             fake_chrome.write_text(
                 f"#!{sys.executable}\n"
-                "import os, subprocess, sys, time\n"
+                "import json, os, subprocess, sys, time\n"
+                f"with open({str(argv_file)!r}, 'w', encoding='utf-8') as fh:\n"
+                "    json.dump(sys.argv[1:], fh)\n"
                 "gpu = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
                 f"with open({str(child_pid_file)!r}, 'w', encoding='utf-8') as fh:\n"
                 "    fh.write(str(gpu.pid))\n"
@@ -833,6 +856,10 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 while not child_pid_file.is_file() and time.monotonic() < deadline:
                     await asyncio.sleep(0.05)
                 self.assertTrue(child_pid_file.is_file(), "Fake Chrome did not spawn GPU child")
+                self.assertIn(
+                    "--use-fake-ui-for-media-stream",
+                    json.loads(argv_file.read_text(encoding="utf-8")),
+                )
                 gpu_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
 
                 # Short-lived HTTP worker thread already exited; browser & child must still be alive.

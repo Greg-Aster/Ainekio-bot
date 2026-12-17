@@ -21,8 +21,9 @@ OWNER = contextvars.ContextVar('freestyle_job', default=None)
 
 class Bridge:
     def __init__(self, gateway, transport, generate=async_remote_generate, *, recorder=None, settings_path=None,
-                 compiler=None, neural_pose_runtime=None):
+                 compiler=None, neural_pose_runtime=None, named_posture_resolver=None):
         self.gateway, self.transport, self.generate = gateway, transport, generate
+        self.named_posture_resolver = named_posture_resolver
         self.settings, self.jobs, self.tasks, self.active = {}, {}, {}, {}
         self.connection_changes = {}
         self._custom_compiler = compiler is not None
@@ -479,11 +480,30 @@ class Bridge:
                          'request':request, **({'source':job['source']} if supplied else {})})
             if supplied:
                 result = {'program':copy.deepcopy(job['supplied_program']), 'source':job['source']}
-            elif self.generate is async_remote_generate:
-                result = await self.generate(setting['endpoint'],request,job_id=job['id'])
             else:
-                result = (await self.generate(setting['endpoint'],request) if inspect.iscoroutinefunction(self.generate)
-                          else await asyncio.to_thread(self.generate,setting['endpoint'],request))
+                resolved_posture = None
+                if generation_index == 0 and self.named_posture_resolver is not None:
+                    resolved_posture = (
+                        await self.named_posture_resolver(job['request'])
+                        if inspect.iscoroutinefunction(self.named_posture_resolver)
+                        else await asyncio.to_thread(self.named_posture_resolver, job['request'])
+                    )
+                if resolved_posture is not None:
+                    result = {
+                        'program': copy.deepcopy(resolved_posture['program']),
+                        'source': copy.deepcopy(resolved_posture['source']),
+                        'generator': {
+                            'model_alias': 'named-posture-library',
+                            'provider': 'motion-library',
+                            **resolved_posture['source'],
+                        },
+                        'elapsed_s': 0.0,
+                    }
+                elif self.generate is async_remote_generate:
+                    result = await self.generate(setting['endpoint'],request,job_id=job['id'])
+                else:
+                    result = (await self.generate(setting['endpoint'],request) if inspect.iscoroutinefunction(self.generate)
+                              else await asyncio.to_thread(self.generate,setting['endpoint'],request))
             job['programs'].append(result)
             self.record(job, 'correction_trial_program' if supplied else 'generation_completed',
                         {'generation_index':generation_index, 'result':result})

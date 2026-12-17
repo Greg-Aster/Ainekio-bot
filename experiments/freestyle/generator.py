@@ -19,7 +19,7 @@ FREESTYLE_LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 
 from .runtime import compact, JOINTS
 from .observations import enrich
-from .compact_wire import FORMAT, LEGACY_FORMAT, ProgramEncoding, model_query
+from .compact_wire import FORMAT, SUPPORTED_FORMATS, ProgramEncoding, model_query
 
 
 def argument_schema(tool):
@@ -57,25 +57,42 @@ def _optional_path(value):
     return Path(value)
 
 
+def _optional_positive_int(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        value = int(stripped)
+    if type(value) is not int or value <= 0:
+        raise ValueError('max_tokens must be a positive integer')
+    return value
+
+
 class Generator:
-    def __init__(self, endpoint, model, contract, model_file=None, adapter_file=None, *, big_brother=None):
+    def __init__(self, endpoint, model, contract, model_file=None, adapter_file=None, *, big_brother=None, max_tokens=None):
         self.endpoint, self.model = endpoint.rstrip('/'), model
         model_path = _optional_path(model_file)
         adapter_path = _optional_path(adapter_file)
         self.adapter_file = str(adapter_path.resolve()) if adapter_path is not None else None
         self.big_brother = big_brother
+        self.max_tokens = _optional_positive_int(max_tokens)
         self.system = (Path(contract)/'system.txt').read_text()
         tools = json.loads((Path(contract)/'tools.json').read_text())
         wire_path = Path(contract)/'wire.json'
         self.encoding = None
+        self.wire_format = FORMAT
         if wire_path.exists() and big_brother is None:
             wire = json.loads(wire_path.read_text())
-            if wire['format'] not in (FORMAT, LEGACY_FORMAT):
+            if wire['format'] not in SUPPORTED_FORMATS:
                 raise ValueError('Unknown Freestyle model representation: '+wire['format'])
+            self.wire_format = wire['format']
             self.encoding = ProgramEncoding(tools)
         self.identity = {'model_alias':model,
                          'contract_sha256':hashlib.sha256(self.system.encode()).hexdigest(),
-                         'tools_sha256':hashlib.sha256((Path(contract)/'tools.json').read_bytes()).hexdigest()}
+                         'tools_sha256':hashlib.sha256((Path(contract)/'tools.json').read_bytes()).hexdigest(),
+                         **({'max_tokens': self.max_tokens} if self.max_tokens is not None else {})}
         if model_path is not None:
             with model_path.open('rb') as stream:
                 self.identity['configured_model_sha256']=hashlib.file_digest(stream,'sha256').hexdigest()
@@ -114,16 +131,19 @@ class Generator:
         if self.encoding:
             if isinstance(query, str):
                 query = {'request': query}
-            query = model_query(query, self.encoding)
+            query = model_query(query, self.encoding, wire_format=self.wire_format)
         else:
             query = enrich(query)
         if not isinstance(query, str):
             query = compact(query)
-        return {'model':self.model,'lora':[],'temperature':0,'chat_template_kwargs':{'enable_thinking':False},
+        payload = {'model':self.model,'lora':[],'temperature':0,'chat_template_kwargs':{'enable_thinking':False},
                    'messages':([{'role':'system','content':self.system}] if self.system else [])+[
                        {'role':'user','content':query}],
                    'response_format':{'type':'json_schema','json_schema':{
                        'name':'motion_program','strict':True,'schema':self.schema}}}
+        if self.max_tokens is not None:
+            payload['max_tokens'] = self.max_tokens
+        return payload
 
     def _adapter_endpoint(self):
         return self.endpoint.removesuffix('/v1')+'/lora-adapters?model='+quote(self.model,safe='')
@@ -364,6 +384,7 @@ if __name__ == '__main__':
     p.add_argument('--adapter-file',type=_optional_path,help='LoRA selected only for each Freestyle inference request')
     p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8794)
     p.add_argument('--recordings',type=Path,help='Local SQLite store for requests and generated outputs')
+    p.add_argument('--max-tokens',type=_optional_positive_int,default=None,help='Optional maximum generated token budget per motion program')
     a=p.parse_args()
     big_brother = None
     if a.big_brother_ssh:
@@ -374,5 +395,5 @@ if __name__ == '__main__':
                                       [part for option in a.ssh_option for part in ('-o',option)])
     from .recordings import Recorder
     serve(Generator(a.endpoint or '',a.model,a.contract,a.model_file,a.adapter_file,
-                    big_brother=big_brother),a.host,a.port,
+                    big_brother=big_brother,max_tokens=a.max_tokens),a.host,a.port,
           Recorder(a.recordings) if a.recordings else None)

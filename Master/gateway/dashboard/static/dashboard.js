@@ -130,6 +130,7 @@
   let walkGeneration = 0;
   let walkApplyPending = false;
   let walkFinishPending = false;
+  let walkApplyUpdateOnly = true;
   const directionCommands = { fwd: "walk", back: "backward", turn_l: "left", turn_r: "right", side_l: "crab", side_r: "crab_right" };
 
   function bodyCommandAvailable(name) {
@@ -565,7 +566,7 @@
             ? `Microphone open (${audio.gate.toUpperCase()} gate)`
             : "Wake word active";
       text("cockpit-talk-status", !online ? "Robot offline — connect to use voice." :
-        tapToTalkActive ? `Recording directly to MetaHuman (wake word bypassed)${db > -60 ? ` · ${db.toFixed(1)} dBFS` : ""} — tap again to send.` :
+        tapToTalkActive ? `Listening directly to MetaHuman${db > -60 ? ` · ${db.toFixed(1)} dBFS` : ""} — auto-sends on pause, or tap again to send.` :
         `${wakeStatusLabel} — tap to talk directly if wake word doesn't respond.`);
     }
     text("microphone-level-status", !online ? "Robot offline" : supported && !fresh ? "Waiting for input level" :
@@ -711,6 +712,7 @@
     lastWalkRequestSequence = null;
     walkApplyPending = false;
     walkFinishPending = false;
+    walkApplyUpdateOnly = true;
     renderWalkingControls();
   }
 
@@ -728,11 +730,15 @@
   }
 
   function updateWalkingStatus(entry) {
-    const sequence = entry && variableWalking && entry.connection_state !== "stale" ? entry.active_walk_sequence ?? null : null;
+    const finishing = Boolean(entry?.active_walk_finishing);
+    const sequence = entry && variableWalking && entry.connection_state !== "stale" && !finishing
+      ? entry.active_walk_sequence ?? null
+      : null;
     const terminal = entry?.last_terminal;
     const rejected = terminal?.t === "nak" && terminal.seq === lastWalkRequestSequence;
     const ended = activeWalkSequence !== null && (
       terminal?.seq === activeWalkSequence && ["nak", "done", "cancelled"].includes(terminal.t) ||
+      (finishing && entry?.active_walk_sequence === activeWalkSequence) ||
       Number.isInteger(entry?.next_sequence) && entry.next_sequence > activeWalkSequence && sequence !== activeWalkSequence);
     if (rejected || ended || walkStatus && walkStatus.epoch !== entry?.epoch) resetWalking();
     walkStatus = entry;
@@ -848,7 +854,12 @@
     const profile = activeWalkProfile || { dir: directionalWalking ? byId("walk-direction").value : "fwd", gait: byId("walk-gait").value };
     if (!bodyCommandAvailable(directionCommands[profile.dir]) || (directionalWalking && profile.gait === "crawl" && !bodyCommandAvailable("crawl"))) return;
     if (profile.gait === "crab" && !crabSupported) return;
-    if (walkRequestPending) { walkApplyPending = true; walkFinishPending ||= finish; return; }
+    if (walkRequestPending) {
+      walkApplyPending = true;
+      walkFinishPending ||= finish;
+      if (!finish && !updateOnly) walkApplyUpdateOnly = false;
+      return;
+    }
     if (finish && activeWalkSequence === null) return;
     if (!finish && !byId("walk-controls").reportValidity()) return;
     const robotId = selectedRobotId;
@@ -870,7 +881,10 @@
           resetWalking();
         } else {
           lastWalkRequestSequence = result.seq;
-          if (params.update === undefined) {
+          if (finish) {
+            activeWalkSequence = null;
+            activeWalkProfile = null;
+          } else if (params.update === undefined) {
             activeWalkSequence = result.seq; activeWalkProfile = { dir: params.dir, gait: params.gait || "walk" };
           }
         }
@@ -889,8 +903,10 @@
       walkRequest = null;
       renderWalkingControls();
       if (walkApplyPending) {
-        const finishNext = walkFinishPending; walkApplyPending = false; walkFinishPending = false;
-        if (generation === walkGeneration && robotId === selectedRobotId) applyWalking(finishNext, true);
+        const finishNext = walkFinishPending;
+        const updateOnlyNext = finishNext ? true : walkApplyUpdateOnly;
+        walkApplyPending = false; walkFinishPending = false; walkApplyUpdateOnly = true;
+        if (generation === walkGeneration && robotId === selectedRobotId) applyWalking(finishNext, updateOnlyNext);
       }
     }
   }
@@ -3546,6 +3562,7 @@
     bridgeStatus.textContent = !bridge?.connected
       ? "MetaHuman disconnected — robot voice commands are not being delivered."
       : voiceResult?.status === "failed" ? `Voice delivery failed: ${voiceResult.message}`
+      : voiceResult?.status === "ignored" ? `MetaHuman bridge connected · Last voice input ignored: ${voiceResult.message || "No speech detected"}`
       : "MetaHuman bridge connected" + (voiceResult?.timestamp ? ` · Last voice result: ${voiceResult.status} at ${voiceResult.timestamp}` : " · No voice delivery confirmed yet");
     renderCockpitStream(bridge);
     const recognition = payload.recognition;
@@ -4955,7 +4972,7 @@
           byId("cockpit-talk-button").setAttribute?.("aria-pressed", "true");
           text("cockpit-talk-label", "Done · Send");
           if (byId("cockpit-talk-status")) byId("cockpit-talk-status").hidden = false;
-          text("cockpit-talk-status", "Listening — speak now, then tap Done to send to MetaHuman.");
+          text("cockpit-talk-status", "Listening — speak naturally (auto-sends on pause, or tap Done to send).");
           if (micForm?.elements) {
             micForm.elements.on.checked = true;
             micForm.elements.gate.value = "open";

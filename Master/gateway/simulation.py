@@ -1523,6 +1523,7 @@ class SimulationManager:
                 *gpu_flags,
                 "--ignore-gpu-blocklist",
                 "--mute-audio",
+                "--use-fake-ui-for-media-stream",
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",

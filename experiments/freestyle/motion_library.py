@@ -18,7 +18,7 @@ import zipfile
 
 from jsonschema import Draft202012Validator
 
-from .compact_wire import FORMAT, LEGACY_FORMAT, ProgramEncoding
+from .compact_wire import FORMAT, SUPPORTED_FORMATS, ProgramEncoding
 from .runtime import compact
 
 PAGE_SIZE = 25
@@ -35,6 +35,65 @@ CATEGORIES = {
     'ordinary': " AND family NOT LIKE '%recovery%'",
     'recovery': " AND family LIKE '%recovery%'",
 }
+
+# Canonical single-posture names & direct phrasings that resolve immediately to
+# verified, owner-editable NeuralPose programs in MotionLibrary instead of
+# paying multi-second CPU LLM latency. Novel/compound requests always go to the
+# Freestyle generator.
+NAMED_POSTURE_ALIASES = {
+    'bow': ('bow', 'take a bow', 'please bow', 'polite bow', 'give a polite bow', 'give me a polite bow'),
+    'stretch': ('stretch', 'do a stretch', 'perform a whole-body stretch', 'whole-body stretch', 'whole body stretch', 'big stretch'),
+    'sit': ('sit', 'sit down', 'please sit'),
+    'stand': ('stand', 'stand up', 'stand normally', 'please stand'),
+    'crouch': ('crouch', 'crouch down'),
+    'rest': ('rest', 'take a rest'),
+    'lay_down': ('lay down', 'lie down', 'lay_down'),
+    'wave': ('wave', 'wave hello', 'please wave'),
+    'nod': ('nod', 'nod yes', 'nod your head'),
+    'celebrate': ('celebrate', 'do a celebration'),
+    'shrug': ('shrug',),
+    'shake': ('shake', 'shake hand', 'shake hands', 'shake my hand'),
+    'dance': ('dance', 'do a dance'),
+    'pushup': ('pushup', 'push up', 'push-up', 'do a pushup'),
+    'dead': ('dead', 'play dead'),
+    'cute': ('cute', 'act cute', 'do something cute'),
+    'point': ('point', 'point right'),
+    'upright': ('upright', 'rise upright'),
+}
+
+_POSTURE_LOOKUP = {
+    alias: canonical
+    for canonical, aliases in NAMED_POSTURE_ALIASES.items()
+    for alias in aliases
+}
+
+_CANONICAL_SEARCH_TITLES = {
+    'bow': ('bow', 'take a bow.', 'please bow.'),
+    'stretch': ('stretch', 'perform a whole-body stretch.'),
+    'sit': ('sit', 'sit down.'),
+    'stand': ('stand', 'stand up.'),
+    'crouch': ('crouch',),
+    'rest': ('rest',),
+    'lay_down': ('lie down', 'lay down'),
+    'wave': ('wave hello!', 'please wave'),
+    'nod': ('nod',),
+    'celebrate': ('celebrate!', 'do a celebration.'),
+    'shrug': ('shrug.', 'shrug'),
+    'shake': ('shake hands', 'shake my hand.', 'shake my hand', 'please shake.'),
+    'dance': ('dance',),
+    'pushup': ('pushup',),
+    'dead': ('play dead',),
+    'cute': ('act cute.', 'do something cute.'),
+    'point': ('point off to the right.',),
+    'upright': ('rise onto your hind legs.', 'show me your upright pose.'),
+}
+
+
+def _normalize_posture_key(text: str) -> str:
+    cleaned = text.strip().lower().replace('_', ' ').replace('-', ' ')
+    while cleaned and cleaned[-1] in '.!?,;:':
+        cleaned = cleaned[:-1].strip()
+    return ' '.join(cleaned.split())
 
 
 def dates(row):
@@ -129,12 +188,59 @@ class MotionLibrary:
         if error:raise ValueError('Invalid named motion program: '+error.message)
         return self.validate(encoding.encode(program))
 
+    def resolve_named_posture(self, request: str):
+        """Resolve an exact canonical named posture to its verified NeuralPose program.
+
+        Returns None for any compound, free-form, or non-canonical description so
+        novel choreography always goes to the Freestyle generator.
+        """
+        if not isinstance(request, str):
+            return None
+        key = _normalize_posture_key(request)
+        canonical = _POSTURE_LOOKUP.get(key)
+        if canonical is None:
+            return None
+        candidates = _CANONICAL_SEARCH_TITLES.get(canonical, (canonical,))
+        with closing(self.connect()) as db:
+            tools_row = db.execute("SELECT value FROM metadata WHERE key='tools'").fetchone()
+            if tools_row is None:
+                return None
+            tools = json.loads(tools_row[0])
+            placeholders = ','.join('?' for _ in candidates)
+            row = db.execute(
+                f"SELECT id, title, family, revision, payload FROM examples "
+                f"WHERE family NOT LIKE '%recovery%' "
+                f"AND (lower(title) IN ({placeholders}) OR lower(request) IN ({placeholders})) "
+                f"ORDER BY CASE WHEN revision > 1 THEN 0 ELSE 1 END, "
+                f"CASE WHEN family LIKE 'freestyle_%' THEN 0 ELSE 1 END, "
+                f"length(payload) ASC LIMIT 1",
+                (*candidates, *candidates),
+            ).fetchone()
+            if row is None:
+                return None
+            stored = json.loads(row['payload'])
+            answers = stored.get('answers')
+            if not isinstance(answers, list) or not answers:
+                return None
+            program = ProgramEncoding(tools).decode(answers)
+            return {
+                'program': program,
+                'source': {
+                    'kind': 'named_posture_library',
+                    'canonical': canonical,
+                    'example_id': row['id'],
+                    'revision': row['revision'],
+                    'title': row['title'],
+                    'family': row['family'],
+                },
+            }
+
     def import_dataset(self, dataset, *, extend_contract=False, expected_revisions=None, retired_references=()):
         dataset = Path(dataset)
         tools = json.loads((dataset/'tools.json').read_text())
         encoding = ProgramEncoding(tools)
         wire = dataset/'wire.json'
-        if not wire.exists() or json.loads(wire.read_text())['format'] not in (FORMAT, LEGACY_FORMAT):
+        if not wire.exists() or json.loads(wire.read_text())['format'] not in SUPPORTED_FORMATS:
             raise ValueError('Import the actual compact training dataset with its wire.json contract')
         source = dataset/'train.jsonl'
         inserted = 0
@@ -367,6 +473,7 @@ class MotionLibrary:
             rows = [current_target(json.loads(row[0])) for row in db.execute('SELECT payload FROM examples ORDER BY id')]
             discarded = [dict(row) for row in db.execute('SELECT * FROM discarded_examples ORDER BY id')]
             files = {row['key'][5:]: row['value'] for row in db.execute("SELECT * FROM metadata WHERE key LIKE 'file:%'")}
+        wire_format = json.loads(files['wire.json'])['format']
         review_count=0
         if recordings is not None:
             from .recordings import reviewed_training
@@ -397,7 +504,7 @@ class MotionLibrary:
                 if key in protected:continue
                 row=copy.deepcopy(original)
                 row['answers']=encoding.encode(row['answers'])
-                row['query']=compact(model_query(enrich(json.loads(row['query'])),encoding))
+                row['query']=compact(model_query(enrich(json.loads(row['query'])),encoding,wire_format=wire_format))
                 row['parent_example_id']=original['id']
                 row['source_hash']=hashlib.sha256(compact([row['query'],row['answers'],row['source_id']]).encode()).hexdigest()
                 row['id']=row['source_hash'][:16]
@@ -407,7 +514,6 @@ class MotionLibrary:
         files['train.jsonl'] = ''.join(compact(row)+'\n' for row in rows)
         files['tools.json'] = compact(tools)+'\n'
         files['system.txt'] = ''
-        wire_format = json.loads(files['wire.json'])['format']
         manifest = {'version': wire_format, 'source': ('Body Control editable motion library and latest reviewed trials'
                     if recordings is not None else 'Body Control editable motion library'),
                     'training_rows': len(rows), 'training_launched': False, 'discarded_examples': discarded,

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
-from .compact_wire import ProgramEncoding, observation, model_query
+from .compact_wire import COMPACT_FORMAT, FORMAT, ProgramEncoding, compact_observation, observation, model_query
 from .generator import argument_schema, Generator
 from .runtime import JOINTS
 from .motion_space import TOOLS
@@ -216,6 +216,83 @@ class CompactWireTests(unittest.TestCase):
         self.assertEqual(obs['feedback']['last_reported_stalled_joints'], 64)
         self.assertEqual(obs['feedback']['last_stall_age_ms'], 116317.9)
         self.assertEqual(projected, model_query(projected, encoding))
+
+    def test_compact_v2_header_drops_bloat_and_sim_range_drift_idempotently(self):
+        encoding = ProgramEncoding([*TOOLS, face_tool()])
+        query = {
+            'request': 'Take a bow.',
+            'event': None,
+            'history': [],
+            'observation': {
+                'model': 'v2-12servo',
+                'joint_speed_limit_deg_s': 2000,
+                'features': ['motion_targets_v1', 'motion_curves_v1', 'servo_feedback_v1'] * 9,
+                'joints': {
+                    JOINTS[i]: {
+                        'model_deg': -5.46 + i * 0.4,
+                        'commanded_model_deg': -5.46,
+                        'filtered_model_deg': -5.42,
+                        'home_deg': -30.87,
+                        'velocity_deg_s': 0.12,
+                        'calibrated': True,
+                        'in_calibrated_range': True,
+                        'feedback_range_deg': [-158.13, 1640.34],
+                        'arrival_tolerance_deg': 16.2,
+                        'feedback_usable': True,
+                        'feedback_faults': [],
+                    }
+                    for i in range(len(JOINTS))
+                },
+                'imu': {
+                    'available': True,
+                    'fresh': True,
+                    'orientation_wxyz': [0.999, 0.015, -0.02, 0.0],
+                    'acceleration_m_s2': [0.1, -0.2, 9.81],
+                },
+                'feedback': {'enabled': True, 'no_progress_ms': 3000, 'waiting_joints': 0},
+            },
+        }
+        v1 = model_query(query, encoding, wire_format=FORMAT)
+        v2 = model_query(query, encoding, wire_format=COMPACT_FORMAT)
+        self.assertEqual(set(v2.keys()), {'request', 'observation'})
+        self.assertEqual(set(v2['observation'].keys()), {'pose_deg', 'tilt_deg'})
+        self.assertEqual(len(v2['observation']['pose_deg']), 12)
+        self.assertTrue(all(type(x) is int for x in v2['observation']['pose_deg']))
+        self.assertEqual(len(v2['observation']['tilt_deg']), 2)
+        self.assertTrue(all(type(x) is int for x in v2['observation']['tilt_deg']))
+        self.assertLess(len(json.dumps(v2)), 200)
+        self.assertGreater(len(json.dumps(v1)), len(json.dumps(v2)) * 10)
+        self.assertEqual(v2, model_query(v2, encoding, wire_format=COMPACT_FORMAT))
+        self.assertEqual(v2['observation'], compact_observation(v2['observation']))
+
+    def test_generator_selects_v2_compact_header_from_wire_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'system.txt').write_text('')
+            (root / 'tools.json').write_text(json.dumps([*TOOLS, face_tool()]))
+            (root / 'wire.json').write_text(json.dumps({'format': COMPACT_FORMAT}))
+            generator = Generator('http://model/v1', 'candidate', root)
+            self.assertEqual(generator.identity['format'], COMPACT_FORMAT)
+            captured = {}
+            class Reply:
+                def __enter__(self): return self
+                def __exit__(self, *args): pass
+                def read(self): return json.dumps({'choices': [{'finish_reason': 'stop', 'message': {
+                    'content': '[["face","bow"],["hold",0.5]]'}}]}).encode()
+            def response(req):
+                captured.update(json.loads(req.data))
+                return Reply()
+            obs = {
+                'joints': {j: {'model_deg': -5.4, 'feedback_range_deg': [-158.13, 1640.34]} for j in JOINTS},
+                'imu': {'available': True, 'fresh': True, 'orientation_wxyz': [1.0, 0.0, 0.0, 0.0]},
+                'features': ['a', 'b', 'c'],
+            }
+            with patch('urllib.request.urlopen', response):
+                generator.generate('Take a bow.', obs)
+            sent = json.loads(captured['messages'][0]['content'])
+            self.assertEqual(set(sent.keys()), {'request', 'observation'})
+            self.assertEqual(sent['observation']['pose_deg'], [-5] * 12)
+            self.assertEqual(sent['observation']['tilt_deg'], [0, 0])
 
 
 if __name__ == '__main__': unittest.main()

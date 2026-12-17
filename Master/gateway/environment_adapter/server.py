@@ -617,8 +617,9 @@ class EnvironmentAdapter:
                     for key, value in message.items()
                     if key in {"utteranceId", "status", "message", "timestamp", "transcript"}
                 }
+                status_val = message.get("status")
                 transcript_text = message.get("transcript")
-                if message.get("status") == "completed" and isinstance(transcript_text, str) and transcript_text.strip():
+                if status_val == "completed" and isinstance(transcript_text, str) and transcript_text.strip():
                     utt_id = message.get("utteranceId")
                     self.record_text_stream_message(
                         {
@@ -636,6 +637,22 @@ class EnvironmentAdapter:
                             "robot_id": self._selected_robot()[0],
                             "role": "user",
                             "text": transcript_text.strip(),
+                        }
+                    )
+                elif status_val in {"ignored", "failed"}:
+                    notice = message.get("message")
+                    notice_text = (
+                        notice.strip()
+                        if isinstance(notice, str) and notice.strip()
+                        else ("No speech detected." if status_val == "ignored" else "Voice transcription failed.")
+                    )
+                    await self.gateway.publish_transcript(
+                        {
+                            "source": "environment_adapter",
+                            "session_id": self.config.session_id,
+                            "robot_id": self._selected_robot()[0],
+                            "role": "system",
+                            "text": notice_text,
                         }
                     )
                 continue
@@ -847,30 +864,22 @@ class EnvironmentAdapter:
                         {"robotId": robot_id, "epoch": epoch, "sequence": assigned,
                          "gatewayInstance": self.gateway.instance_id, "kind": "speech"}),
                 )
-                try:
-                    terminal = await self.gateway.wait_terminal(
-                        sequence,
-                        robot_id=robot_id,
-                        epoch=epoch,
-                        timeout=0,
-                    )
-                    terminal_type = str(terminal.get("t"))
-                    status = {
-                        "done": "completed",
-                        "cancelled": "cancelled",
-                    }.get(terminal_type, "rejected")
-                    message = (
-                        "speech_played"
-                        if status == "completed"
-                        else str(terminal.get("code", terminal_type))
-                    )
-                except (GatewayError, TimeoutError):
-                    status = "completed"
-                    message = "speech_played"
+                terminal = await self.gateway.wait_terminal(
+                    sequence,
+                    robot_id=robot_id,
+                    epoch=epoch,
+                    timeout=max(5.0, speech.duration_ms / 1_000 + 5.0),
+                )
+                terminal_type = str(terminal.get("t"))
+                status = {
+                    "done": "completed",
+                    "cancelled": "cancelled",
+                }.get(terminal_type, "rejected")
                 feedback = self._feedback(
                     speech.action_id,
                     status,
-                    message,
+                    "speech_played" if status == "completed"
+                    else str(terminal.get("code", terminal_type)),
                     command="speak",
                     sequence=sequence,
                     robot_id=robot_id,
@@ -1958,6 +1967,99 @@ class EnvironmentAdapter:
                 remaining.append((predicate, waiter))
         self._analysis_waiters = remaining
 
+    def _is_fresh_camera_frame(
+        self,
+        frame: Mapping[str, object] | None,
+        *,
+        robot_id: str | None,
+        epoch: int | None,
+        min_observed_at: str | None = None,
+        max_age_s: float = 2.5,
+    ) -> bool:
+        if (
+            frame is None
+            or robot_id is None
+            or epoch is None
+            or frame.get("robot_id") != robot_id
+            or frame.get("epoch") != epoch
+        ):
+            return False
+        received_at = frame.get("received_at")
+        if not isinstance(received_at, (int, float)):
+            return False
+        now_s = self.gateway.clock() if hasattr(self.gateway, "clock") else self.clock()
+        age_s = now_s - float(received_at)
+        if age_s < -0.05 or age_s > max_age_s:
+            return False
+        if isinstance(min_observed_at, str) and min_observed_at.strip():
+            try:
+                min_ts = datetime.fromisoformat(
+                    min_observed_at.strip().replace("Z", "+00:00")
+                ).timestamp()
+            except ValueError:
+                min_ts = None
+            if min_ts is not None:
+                observed_s = (
+                    self.utcnow() - timedelta(seconds=max(0.0, age_s))
+                ).timestamp()
+                if observed_s < min_ts - 0.005:
+                    return False
+        return True
+
+    async def _snap_fresh_perception_visual(
+        self,
+        request_id: object,
+        *,
+        robot_id: str | None,
+        robot: Mapping[str, object] | None,
+        epoch: int | None,
+        min_observed_at: str | None = None,
+    ) -> dict[str, object] | None:
+        status = robot.get("status") if isinstance(robot, Mapping) else None
+        if (
+            robot_id is None
+            or epoch is None
+            or not isinstance(robot, Mapping)
+            or robot.get("connected") is not True
+            or not isinstance(status, Mapping)
+            or status.get("camera_ready") is not True
+        ):
+            return None
+        req_token = (
+            request_id.strip()
+            if isinstance(request_id, str) and request_id.strip()
+            else uuid4().hex
+        )
+        action_id = f"fresh-perception:{req_token}"
+        visual_future: asyncio.Future[dict[str, object] | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._remember_action_visual(action_id, visual_future)
+        try:
+            capture = await self.handle_action({"id": action_id, "type": "captureImage"})
+            visual: dict[str, object] | None = None
+            if capture.get("type") == "completed" and visual_future.done():
+                visual = await self._complete_camera_visual(visual_future.result())
+            if visual is not None:
+                meta = visual.get("metadata")
+                if isinstance(meta, dict):
+                    meta.pop("actionId", None)
+                    meta.pop("correlationId", None)
+                return visual
+            if self._is_fresh_camera_frame(
+                self._latest_camera_frame,
+                robot_id=robot_id,
+                epoch=epoch,
+                min_observed_at=min_observed_at,
+            ):
+                assert self._latest_camera_frame is not None
+                return self._camera_visual(self._latest_camera_frame, {})
+            return None
+        finally:
+            self._pending_action_visuals.pop(action_id, None)
+            if not visual_future.done():
+                visual_future.cancel()
+
     async def _await_fresh_camera_analysis(
         self,
         robot_id: str | None,
@@ -2244,7 +2346,10 @@ class EnvironmentAdapter:
                     robot_id, robot = self._selected_robot()
                     epoch = robot.get("epoch") if isinstance(robot, Mapping) and type(robot.get("epoch")) is int else None
                     min_obs = message.get("minObservedAt") if isinstance(message.get("minObservedAt"), str) else None
-                    include_any_visual = message.get("includeVisual") is True
+                    include_any_visual = (
+                        message.get("includeVisual") is True
+                        or message.get("includeAnyVisual") is True
+                    )
                     analysis = await self._await_fresh_camera_analysis(
                         robot_id, epoch, min_observed_at=min_obs,
                     )
@@ -2267,14 +2372,35 @@ class EnvironmentAdapter:
                             }, {})
                     elif (
                         include_any_visual
-                        and self._latest_camera_frame is not None
                         and robot is not None
-                        and self._latest_camera_frame.get("robot_id") == robot_id
-                        and self._latest_camera_frame.get("epoch") == epoch
+                        and self._is_fresh_camera_frame(
+                            self._latest_camera_frame,
+                            robot_id=robot_id,
+                            epoch=epoch,
+                            min_observed_at=min_obs,
+                        )
                     ):
+                        assert self._latest_camera_frame is not None
                         visual = self._camera_visual(self._latest_camera_frame, {})
                         response["vision"] = {"operation": "freshPerception", "frameId": visual["id"], "perception": None}
                         response["visual"] = visual
+                    elif include_any_visual:
+                        snapped_visual = await self._snap_fresh_perception_visual(
+                            message.get("requestId"),
+                            robot_id=robot_id,
+                            robot=robot if isinstance(robot, Mapping) else None,
+                            epoch=epoch,
+                            min_observed_at=min_obs,
+                        )
+                        if snapped_visual is not None:
+                            response["vision"] = {
+                                "operation": "freshPerception",
+                                "frameId": snapped_visual["id"],
+                                "perception": None,
+                            }
+                            response["visual"] = snapped_visual
+                        else:
+                            response["vision"] = {"operation": "freshPerception", "frameId": None, "perception": None}
                     else:
                         response["vision"] = {"operation": "freshPerception", "frameId": None, "perception": None}
                 else:
@@ -2952,15 +3078,6 @@ class EnvironmentAdapter:
             if wire.get("gatewayInstance") != self.gateway.instance_id:
                 # Epochs and wire sequences can be reused by a new gateway.
                 raise GatewayError("previous gateway session ended; awaiting authenticated robot reconnection")
-            if wire.get("kind") == "speech":
-                try:
-                    terminal = await self.gateway.wait_terminal(sequence, robot_id=robot_id, epoch=epoch, timeout=0)
-                    feedback = self._terminal_feedback(action_id, terminal,
-                        command=command.get("command", command.get("type")), robot_id=robot_id, epoch=epoch, sequence=sequence)
-                except (GatewayError, TimeoutError):
-                    feedback = self._feedback(action_id, "completed", "speech_played",
-                        command=command.get("command", command.get("type")), robot_id=robot_id, epoch=epoch, sequence=sequence)
-                return feedback
             wait_coro = self.gateway.wait_terminal(sequence, robot_id=robot_id, epoch=epoch, timeout=None)
             if wire.get("kind") == "intent" and command.get("type") != "faceExpression":
                 terminal = await self._await_motion_with_stall_abort(
@@ -3058,19 +3175,11 @@ class EnvironmentAdapter:
                                 sequence=None if speech else sequence)
                             if speech:
                                 await self.gateway.cancel_speech(robot_id=robot_id, on_sequence=guard)
-                                try:
-                                    terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=0)
-                                    feedback = self._terminal_feedback(action_id, terminal,
-                                        command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
-                                except (GatewayError, TimeoutError):
-                                    feedback = self._feedback(action_id, "cancelled", str(request.get("reason") or "cancelled by Coordinator"),
-                                        command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
-                            else:
-                                if wire.get("kind") != "snapshot" and json.loads(row["payload"]).get("type") != "faceExpression":
-                                    await self.gateway.estop(robot_id=robot_id, received_at=self.clock(), on_sequence=guard)
-                                terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=None)
-                                feedback = self._terminal_feedback(action_id, terminal,
-                                    command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
+                            elif wire.get("kind") != "snapshot" and json.loads(row["payload"]).get("type") != "faceExpression":
+                                await self.gateway.estop(robot_id=robot_id, received_at=self.clock(), on_sequence=guard)
+                            terminal = await self.gateway.wait_terminal(original, robot_id=robot_id, epoch=epoch, timeout=None)
+                            feedback = self._terminal_feedback(action_id, terminal,
+                                command=wire.get("kind"), robot_id=robot_id, epoch=epoch, sequence=original)
                         if feedback["type"] not in {"completed", "cancelled", "rejected"}:
                             raise GatewayError("Original command termination remains unconfirmed")
                     else:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from .compact_wire import ProgramEncoding, model_query
+from .compact_wire import COMPACT_FORMAT, ProgramEncoding, model_query
 from .face_contract import face_tool
 from .generator import argument_schema
 from .kinematics import foot_positions
@@ -28,6 +28,17 @@ from .runtime import JOINTS, compact
 CONTRACT = [*TOOLS, face_tool()]
 ENCODING = ProgramEncoding(CONTRACT)
 VALIDATOR = Draft202012Validator(ENCODING.schema(argument_schema))
+
+# Legacy reference gestures superseded by cleaner, origin-aware freestyle_* families.
+# Keeping both creates conflicting multi-target supervision on identical prompts.
+SUPERSEDED_LEGACY_MOTIONS = frozenset({
+    'bow', 'crouch', 'curious', 'dance', 'dead', 'lay_down', 'nod',
+    'point', 'pushup', 'rest', 'sit', 'stand', 'stretch', 'surprised', 'wave',
+})
+# Legacy gestures with no freestyle_* replacement; preserved cleanly on motion-targets-v2.
+UNIQUE_LEGACY_MOTIONS = frozenset({
+    'celebrate', 'cute', 'freaky', 'sad', 'shake', 'shrug', 'swim', 'upright', 'worm',
+})
 
 STAND_ANGLES = [0.0, -5.46, -62.08] * 4
 SIT_ANGLES = [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79]
@@ -489,7 +500,7 @@ def adapt_program_for_start_pose(
     full_program = copy.deepcopy(list(program))
     if obs is None:
         return full_program
-    if start_pose == 'stand' and curriculum_family != 'walk_locomotion':
+    if start_pose == 'stand':
         return full_program
     first_motion = next((a for a in full_program if a['name'] not in ('face', 'hold')), None)
     if first_motion is None or first_motion['name'] in ('stand', 'stop'):
@@ -547,7 +558,8 @@ def adapt_program_for_start_pose(
 
 
 def make_entry(request: str, program: list[dict], curriculum_family: str, *,
-               with_observation: str | None = None, seed: int = 0, split: str = 'train'):
+               with_observation: str | None = None, seed: int = 0, split: str = 'train',
+               wire_format: str = COMPACT_FORMAT):
     start_pose = with_observation or 'stand'
     obs = synthetic_observation(with_observation, seed=max(1, seed)) if with_observation else None
     full_program = adapt_program_for_start_pose(request, program, curriculum_family, start_pose, obs)
@@ -555,7 +567,7 @@ def make_entry(request: str, program: list[dict], curriculum_family: str, *,
     if obs is not None:
         query_obj = model_query(enrich({
             'request': request, 'observation': obs, 'event': None, 'history': []
-        }), ENCODING)
+        }), ENCODING, wire_format=wire_format)
     else:
         query_obj = {'request': request}
     query = compact(query_obj)
@@ -2433,8 +2445,12 @@ def prog_posture_transition_chain(first: str = 'bow', final_pose: str = 'sit'):
 # Complete 60-Family Curriculum Generator (Train + Disjoint Evaluation)
 # ---------------------------------------------------------------------------
 
-def build_curriculum_splits(discarded_ids: set[str] | None = None):
-    """Return (train_rows, eval_rows) with 60 families, verified against V2 FK/bounds."""
+def build_curriculum_splits(discarded_ids: set[str] | None = None, *, wire_format: str = COMPACT_FORMAT):
+    """Return (train_rows, eval_rows) verified against V2 FK/bounds.
+
+    Pure locomotion (`walk_locomotion`) is intentionally excluded because Microduck
+    (`move_body`) is the single authoritative owner of robot locomotion.
+    """
     discarded_ids = discarded_ids or set()
     specs: list[tuple[str, list[tuple[str, list[dict]]], tuple[str, list[dict]]]] = []
 
@@ -2755,64 +2771,7 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
         ('Show a sleepy face.', [face('sleepy')]),
     ], ('Stop all body motion now.', [op('stop')])))
 
-    # --- Pillar 3: Locomotion & Expressive Choreography (10 families) ---
-    specs.append(('walk_locomotion', [
-        ('Walk forward.', prog_walk('walk', 4, 85, 'walk')),
-        ('Walk forward a bit.', prog_walk('walk', 4, 85, 'walk')),
-        ('Move forward.', prog_walk('walk', 4, 85, 'walk')),
-        ('Walk forward 2 steps.', prog_walk('walk', 2, 85, 'walk')),
-        ('Walk forward four steps.', prog_walk('walk', 4, 85, 'walk')),
-        ('Walk forward 6 steps.', prog_walk('walk', 6, 85, 'walk')),
-        ('Walk forward 8 steps.', prog_walk('walk', 8, 85, 'walk')),
-        ('Walk forward 12 steps.', prog_walk('walk', 12, 85, 'walk')),
-        ('Take 15 steps forward.', prog_walk('walk', 15, 85, 'walk')),
-        ('Walk backward.', prog_walk('backward', 4, 80, 'walk_slow')),
-        ('Move backward.', prog_walk('backward', 4, 80, 'walk_slow')),
-        ('Back up a few steps.', prog_walk('backward', 4, 75, 'walk_slow')),
-        ('Take a few steps backward.', prog_walk('backward', 3, 80, 'walk_slow')),
-        ('Walk back.', prog_walk('backward', 4, 85, 'walk_slow')),
-        ('Walk back a bit.', prog_walk('backward', 3, 75, 'walk_slow')),
-        ('Please walk back a few steps.', prog_walk('backward', 3, 80, 'walk_slow')),
-        ('Step back.', prog_walk('backward', 2, 80, 'walk_slow')),
-        ('Could you step back a bit?', prog_walk('backward', 2, 75, 'walk_slow')),
-        ('Move back.', prog_walk('backward', 3, 85, 'walk_slow')),
-        ('Move back 2 steps.', prog_walk('backward', 2, 80, 'walk_slow')),
-        ('Please move back two steps.', prog_walk('backward', 2, 85, 'walk_slow')),
-        ('Go back a couple steps.', prog_walk('backward', 2, 75, 'walk_slow')),
-        ('Step back three steps.', prog_walk('backward', 3, 70, 'walk_slow')),
-        ('Take three steps back.', prog_walk('backward', 3, 80, 'walk_slow')),
-        ('Take 2 steps back.', prog_walk('backward', 2, 80, 'walk_slow')),
-        ('Take 4 steps back.', prog_walk('backward', 4, 80, 'walk_slow')),
-        ('Walk back 4 steps.', prog_walk('backward', 4, 70, 'walk_slow')),
-        ('Take 6 steps back.', prog_walk('backward', 6, 80, 'walk_slow')),
-        ('Walk backward 5 steps.', prog_walk('backward', 5, 80, 'walk_slow')),
-        ('Take 10 steps backward.', prog_walk('backward', 10, 80, 'walk_slow')),
-        ('Turn to your left.', prog_walk('left', 2, 80, 'turn_left_90')),
-        ('Move left.', prog_walk('left', 2, 85, 'turn_left_90')),
-        ('Turn left 45 degrees.', prog_walk('left', 1, 80, 'turn_left_90')),
-        ('Turn left ninety degrees.', prog_walk('left', 2, 75, 'turn_left_90')),
-        ('Turn to your right.', prog_walk('right', 2, 80, 'turn_right_90')),
-        ('Move right.', prog_walk('right', 2, 85, 'turn_right_90')),
-        ('Turn right 45 degrees.', prog_walk('right', 1, 80, 'turn_right_90')),
-        ('Turn right ninety degrees.', prog_walk('right', 2, 75, 'turn_right_90')),
-        ('Turn around.', prog_walk('right', 4, 85, 'turn_right_90')),
-        ('Spin 180 degrees.', prog_walk('right', 4, 80, 'turn_right_90')),
-        ('Crawl forward.', prog_walk('crawl', 4, 50, 'crawl')),
-        ('Crawl forward slowly and carefully.', prog_walk('crawl', 4, 45, 'crawl')),
-        ('Crawl forward 6 steps.', prog_walk('crawl', 6, 50, 'crawl')),
-        ('Run forward.', prog_walk('run', 6, 100, 'run')),
-        ('Run!', prog_walk('run', 6, 100, 'run')),
-        ('Run forward quickly!', prog_walk('run', 6, 100, 'run')),
-        ('Run forward 10 steps.', prog_walk('run', 10, 100, 'run')),
-        ('Sidestep left.', prog_walk('crab', 4, 85, 'crab')),
-        ('Sidestep to the left like a crab.', prog_walk('crab', 4, 85, 'crab')),
-        ('Sidestep left 3 steps.', prog_walk('crab', 3, 85, 'crab')),
-        ('Sidestep right.', prog_walk('crab_right', 4, 85, 'crab')),
-        ('Sidestep to the right.', prog_walk('crab_right', 4, 85, 'crab')),
-        ('Crab-walk to the right.', prog_walk('crab_right', 4, 85, 'crab')),
-        ('Sidestep right 5 steps.', prog_walk('crab_right', 5, 85, 'crab')),
-    ], ('Walk forward 10 steps.', prog_walk('walk', 10, 85, 'walk'))))
-
+    # --- Pillar 3: Expressive Choreography (pure locomotion is owned by Microduck) ---
     specs.append(('pace_and_patrol', [
         ('Pace back and forth like you are deep in thought.', prog_pace_patrol('pace', 65)),
         ('Walk a small patrol square around the floor.', prog_pace_patrol('square', 70)),
@@ -3377,7 +3336,7 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
         'clapping_applause', 'shake_hands', 'high_five', 'fist_bump', 'beckon_come_here',
         'polite_bow', 'full_body_stretch', 'pushups_and_squats', 'yes_and_no_gestures', 'laugh_and_sigh',
         'head_tilt_curious', 'look_directions', 'vehicle_cornering_and_banking',
-        'moonwalk_dance', 'salsa_dance', 'macarena_dance', 'disco_dance', 'walk_locomotion',
+        'moonwalk_dance', 'salsa_dance', 'macarena_dance', 'disco_dance',
         'lift_front_right_leg', 'lift_front_left_leg', 'lift_rear_right_leg', 'lift_rear_left_leg',
         'standing_right_hand', 'standing_left_hand', 'both_hands_reach_and_jazz',
         'leg_stretch_and_shake', 'alternate_legs_and_hands',
@@ -3402,7 +3361,7 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
                     modes.insert(0, None)
             elif fam in origin_sensitive_fams:
                 modes = ['stand', 'sit', nonstand_cycle[(fam_idx + item_idx) % len(nonstand_cycle)]]
-                if item_idx == 0 or fam == 'walk_locomotion':
+                if item_idx == 0:
                     modes.insert(0, None)
             elif item_idx == 0 or 'left' in low or 'right' in low or 'wave' in low or 'paw' in low:
                 modes = [None, 'stand', 'sit' if item_idx % 2 == 0 else nonstand_cycle[(fam_idx + item_idx) % len(nonstand_cycle)]]
@@ -3422,11 +3381,14 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
                 if 'left' in fam or 'right' in fam:
                     req_variants.append((casual_prompt(prompt), None, 0))
             for req_text, mode, seed_val in req_variants:
-                row = make_entry(req_text, program, fam, with_observation=mode, seed=seed_val, split='train')
+                row = make_entry(
+                    req_text, program, fam, with_observation=mode, seed=seed_val,
+                    split='train', wire_format=wire_format,
+                )
                 if row['query'] in seen_queries or row['id'] in seen_ids:
                     continue
                 bucket_key = (fam, str(mode), compact(row['answers']))
-                max_dup = 8 if fam == 'walk_locomotion' else (2 if mode is None else 3)
+                max_dup = 2 if mode is None else 3
                 if program_bucket_counts.get(bucket_key, 0) >= max_dup:
                     continue
                 program_bucket_counts[bucket_key] = program_bucket_counts.get(bucket_key, 0) + 1
@@ -3442,10 +3404,152 @@ def build_curriculum_splits(discarded_ids: set[str] | None = None):
         )
         if fam == 'stop_and_faces':
             eval_mode = 'stand'
-        erow = make_entry(eval_req, eval_prog, fam, with_observation=eval_mode, seed=901 + fam_idx, split='evaluation')
+        erow = make_entry(
+            eval_req, eval_prog, fam, with_observation=eval_mode, seed=901 + fam_idx,
+            split='evaluation', wire_format=wire_format,
+        )
         if erow['query'] not in seen_queries and erow['id'] not in seen_ids:
             seen_queries.add(erow['query'])
             seen_ids.add(erow['id'])
             eval_rows.append(erow)
 
     return train_rows, eval_rows
+
+
+def rebuild_training_dataset(dataset_dir: Path, *, wire_format: str = COMPACT_FORMAT) -> dict:
+    """Rebuild training-data/ cleanly: drop walk_locomotion & superseded natural_legacy_* duplicates,
+    preserve the 9 unique legacy gestures, and project all queries onto wire_format.
+    """
+    dataset_dir = Path(dataset_dir)
+    manifest_path = dataset_dir / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    existing_train = [
+        json.loads(line) for line in (dataset_dir / 'train.jsonl').read_text().splitlines() if line.strip()
+    ]
+    existing_eval = [
+        json.loads(line) for line in (dataset_dir / 'evaluation.jsonl').read_text().splitlines() if line.strip()
+    ]
+
+    discarded_by_id: dict[str, dict] = {
+        item['id']: item for item in manifest.get('discarded_examples', []) if isinstance(item, dict) and item.get('id')
+    }
+    retained_legacy: list[dict] = []
+    removed_walk = 0
+    removed_legacy_dup = 0
+
+    for row in existing_train:
+        fam = row.get('family', '')
+        ref = row.get('reference_motion')
+        if fam == 'freestyle_walk_locomotion':
+            removed_walk += 1
+            discarded_by_id.setdefault(row['id'], {
+                'id': row['id'],
+                'replacement_id': None,
+                'reason': 'walk_locomotion retired from Freestyle: Microduck move_body owns locomotion',
+            })
+            continue
+        if fam == 'recorded_input_stand' or (ref is not None and ref in SUPERSEDED_LEGACY_MOTIONS):
+            removed_legacy_dup += 1
+            discarded_by_id.setdefault(row['id'], {
+                'id': row['id'],
+                'replacement_id': None,
+                'reason': f'superseded legacy duplicate ({fam}) replaced by origin-aware freestyle_* curriculum',
+            })
+            continue
+        if ref is not None and ref in UNIQUE_LEGACY_MOTIONS:
+            clean_row = copy.deepcopy(row)
+            q_obj = json.loads(clean_row['query'])
+            projected = model_query(enrich(q_obj), ENCODING, wire_format=wire_format)
+            clean_row['query'] = compact(projected)
+            retained_legacy.append(clean_row)
+
+    for row in existing_eval:
+        fam = row.get('family', '')
+        ref = row.get('reference_motion')
+        if fam == 'freestyle_walk_locomotion':
+            removed_walk += 1
+            discarded_by_id.setdefault(row['id'], {
+                'id': row['id'],
+                'replacement_id': None,
+                'reason': 'walk_locomotion retired from Freestyle: Microduck move_body owns locomotion',
+            })
+        elif ref is not None and ref in SUPERSEDED_LEGACY_MOTIONS:
+            removed_legacy_dup += 1
+            discarded_by_id.setdefault(row['id'], {
+                'id': row['id'],
+                'replacement_id': None,
+                'reason': f'superseded legacy eval duplicate ({fam}) replaced by freestyle_* curriculum',
+            })
+
+    discarded_ids = set(discarded_by_id)
+    new_train, new_eval = build_curriculum_splits(discarded_ids=discarded_ids, wire_format=wire_format)
+
+    seen_queries = {r['query'] for r in new_train} | {r['query'] for r in new_eval}
+    seen_ids = {r['id'] for r in new_train} | {r['id'] for r in new_eval}
+    merged_train = []
+    for row in retained_legacy:
+        if row['id'] not in seen_ids and row['query'] not in seen_queries:
+            seen_ids.add(row['id'])
+            seen_queries.add(row['query'])
+            merged_train.append(row)
+    merged_train.extend(new_train)
+    merged_train.sort(key=lambda r: r['id'])
+    new_eval.sort(key=lambda r: r['id'])
+
+    # Validate every single emitted row against ProgramEncoding schema.
+    for row in (*merged_train, *new_eval):
+        VALIDATOR.validate(row['answers'])
+
+    wire_doc = {'format': wire_format, 'joint_order': list(JOINTS)}
+    (dataset_dir / 'wire.json').write_text(compact(wire_doc) + '\n')
+    (dataset_dir / 'train.jsonl').write_text(''.join(compact(r) + '\n' for r in merged_train))
+    (dataset_dir / 'evaluation.jsonl').write_text(''.join(compact(r) + '\n' for r in new_eval))
+    (dataset_dir / 'tools.json').write_text(compact(CONTRACT) + '\n')
+    if not (dataset_dir / 'system.txt').exists():
+        (dataset_dir / 'system.txt').write_text('')
+    if not (dataset_dir / 'regression-evaluation.jsonl').exists():
+        (dataset_dir / 'regression-evaluation.jsonl').write_text('')
+
+    tracked_files = (
+        'system.txt', 'tools.json', 'wire.json', 'train.jsonl',
+        'evaluation.jsonl', 'regression-evaluation.jsonl', 'reference-checks.json',
+    )
+    file_hashes = {
+        name: hashlib.sha256((dataset_dir / name).read_bytes()).hexdigest()
+        for name in tracked_files
+        if (dataset_dir / name).exists()
+    }
+    new_manifest = {
+        'version': wire_format,
+        'source': 'V2 twelve-servo compositional Freestyle curriculum + unique non-duplicated legacy gestures',
+        'training_rows': len(merged_train),
+        'ordinary_rows': len(merged_train),
+        'evaluation_rows': len(new_eval),
+        'training_launched': False,
+        'splits': {
+            'train': len(merged_train),
+            'evaluation': len(new_eval),
+            'regression-evaluation': 0,
+        },
+        'encoding_sha256': hashlib.sha256(Path(__file__).with_name('compact_wire.py').read_bytes()).hexdigest(),
+        'discarded_examples': sorted(discarded_by_id.values(), key=lambda x: x['id']),
+        'files': file_hashes,
+    }
+    manifest_path.write_text(json.dumps(new_manifest, indent=2) + '\n')
+    return {
+        'wire_format': wire_format,
+        'train_rows': len(merged_train),
+        'eval_rows': len(new_eval),
+        'retained_unique_legacy_rows': len(retained_legacy),
+        'removed_walk_rows': removed_walk,
+        'removed_superseded_legacy_rows': removed_legacy_dup,
+    }
+
+
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(description='Rebuild the Freestyle training dataset cleanly.')
+    parser.add_argument('--rebuild-dataset', type=Path, default=Path(__file__).with_name('training-data'))
+    parser.add_argument('--wire-format', default=COMPACT_FORMAT)
+    args = parser.parse_args()
+    print(json.dumps(rebuild_training_dataset(args.rebuild_dataset, wire_format=args.wire_format), indent=2))

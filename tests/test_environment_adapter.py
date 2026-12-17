@@ -548,7 +548,7 @@ class EnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("wait", (sequence, kwargs)))
                 if kwargs.get("timeout") == 0:
                     raise TimeoutError
-                return {"t": "done", "seq": sequence}
+                return {"t": "cancelled", "seq": sequence}
 
         gateway = PendingSpeechGateway()
         adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(
@@ -2165,7 +2165,11 @@ class GoalLocomotionBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_perception_include_visual_attaches_frame_without_objects(self):
         gateway = FakeGateway()
-        adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"))
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: 1.5,
+        )
         self.addCleanup(adapter.receipts.close)
         socket = FakeWebSocket()
         adapter._websocket = socket
@@ -2192,6 +2196,77 @@ class GoalLocomotionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["vision"]["operation"], "freshPerception")
         self.assertEqual(payload["visual"]["id"], expected_fid)
         self.assertTrue(payload["visual"]["dataUrl"].startswith("data:image/jpeg;base64,"))
+        self.assertFalse(any(call[0] == "snap" for call in gateway.calls))
+
+    async def test_fresh_perception_snaps_live_frame_when_cached_frame_is_stale(self):
+        gateway = SnapshotGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: 100.0,
+        )
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+        robot_id, robot = adapter._selected_robot()
+        # Seed a 99-second-old cached camera frame that must NOT be returned as freshPerception.
+        adapter._latest_camera_frame = {
+            "robot_id": robot_id,
+            "epoch": robot["epoch"],
+            "counter": 12,
+            "received_at": 1.0,
+            "payload": b"\xff\xd8\xfe\x00\xff\xd9",
+        }
+        await adapter._read_camera_visual(
+            {
+                "version": 1,
+                "requestId": "read-stale-snap",
+                "sessionId": adapter.config.session_id,
+                "operation": "freshPerception",
+                "includeVisual": True,
+            },
+            websocket=socket,
+        )
+        payload = json.loads(socket.sent[-1])
+        self.assertEqual(payload["vision"]["operation"], "freshPerception")
+        self.assertTrue(any(call[0] == "snap" for call in gateway.calls))
+        expected_live_fid = f"ainekio-camera-{gateway.instance_id}-{robot_id}-{robot['epoch']}-31"
+        self.assertEqual(payload["vision"]["frameId"], expected_live_fid)
+        self.assertEqual(payload["visual"]["id"], expected_live_fid)
+        self.assertNotIn("actionId", payload["visual"]["metadata"])
+
+    async def test_fresh_perception_rejects_stale_cache_when_snap_produces_no_frame(self):
+        gateway = FakeGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: 100.0,
+        )
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+        robot_id, robot = adapter._selected_robot()
+        adapter._latest_camera_frame = {
+            "robot_id": robot_id,
+            "epoch": robot["epoch"],
+            "counter": 12,
+            "received_at": 1.0,
+            "payload": b"\xff\xd8\xfe\x00\xff\xd9",
+        }
+        await adapter._read_camera_visual(
+            {
+                "version": 1,
+                "requestId": "read-stale-no-frame",
+                "sessionId": adapter.config.session_id,
+                "operation": "freshPerception",
+                "includeVisual": True,
+            },
+            websocket=socket,
+        )
+        payload = json.loads(socket.sent[-1])
+        self.assertEqual(payload["vision"]["operation"], "freshPerception")
+        self.assertIsNone(payload["vision"]["frameId"])
+        self.assertNotIn("visual", payload)
 
     async def test_mark_obstructed_blocks_sector_and_validates_inputs(self):
         import math
@@ -2672,10 +2747,21 @@ class VoiceConnectionStatusTests(unittest.IsolatedAsyncioTestCase):
                     "timestamp": "2026-11-16T18:01:02Z",
                 },
             }),
+            json.dumps({
+                "type": "audio.utterance.result",
+                "utteranceId": "audio:test-body:1:10",
+                "status": "ignored",
+                "message": "No speech detected.",
+                "timestamp": "2026-11-16T18:01:05Z",
+            }),
         ]
         socket = FrameSocket(frames)
         adapter._websocket, adapter._bridge_ready = socket, True
         await adapter._receive_messages(socket)
+
+        system_notices = [t for t in adapter.gateway.transcripts if t.get("role") == "system"]
+        self.assertEqual(len(system_notices), 1)
+        self.assertEqual(system_notices[0]["text"], "No speech detected.")
 
         feedback = await adapter.handle_action({"id": "send-text-1", "type": "sendText", "text": "Ready for your next command."})
         self.assertEqual(feedback["type"], "completed")

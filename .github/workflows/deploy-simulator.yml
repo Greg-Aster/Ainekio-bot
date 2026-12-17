@@ -7,7 +7,6 @@ on:
       - dev
     paths:
       - "apps/simulator/**"
-      - "apps/body-control-worker/**"
       - ".github/workflows/deploy-simulator.yml"
   workflow_dispatch:
 
@@ -64,16 +63,3 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DEPLOY_BRANCH: main
         run: bash ./apps/simulator/scripts/deploy-pages-with-retry.sh apps/simulator/dist merkin-ainekio-simulator
-
-      - name: Install & Test Body Control Worker
-        working-directory: apps/body-control-worker
-        run: pnpm install --no-frozen-lockfile && pnpm type-check && pnpm test
-
-      - name: Deploy Body Control Online Worker & Durable Object (body.ainek.io)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || github.event_name == 'workflow_dispatch'
-        working-directory: apps/body-control-worker
-        continue-on-error: true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm deploy

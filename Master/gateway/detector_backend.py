@@ -16,10 +16,56 @@ from protocol.binary_helpers import MAX_JPEG_BYTES
 from .perception import MAX_OBJECTS, RecognitionResult, parse_recognition
 
 
+_ORT_CUDA_DLLS_PRELOADED = False
+
+
+def _preload_ort_cuda_dlls(ort) -> None:
+    """Resolve wheel-bundled CUDA/cuDNN shared libraries (e.g. nvidia-cudnn in venv) for ONNX Runtime."""
+    global _ORT_CUDA_DLLS_PRELOADED
+    if _ORT_CUDA_DLLS_PRELOADED:
+        return
+    _ORT_CUDA_DLLS_PRELOADED = True
+    preload = getattr(ort, "preload_dlls", None)
+    if callable(preload):
+        try:
+            preload(cuda=True, cudnn=True)
+        except TypeError:
+            try:
+                preload()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
+def _onnx_providers_for_device(device: str) -> list[object]:
+    normalized = str(device or "cpu").strip().lower()
+    if normalized == "cuda" or normalized.startswith("cuda:"):
+        device_id = 0
+        if ":" in normalized:
+            suffix = normalized.split(":", 1)[1].strip()
+            if not suffix.isdigit():
+                raise ValueError(f"Invalid CUDA device specification: {device!r}")
+            device_id = int(suffix)
+        return [
+            (
+                "CUDAExecutionProvider",
+                {
+                    "device_id": device_id,
+                    "arena_extend_strategy": "kSameAsRequested",
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                },
+            ),
+            "CPUExecutionProvider",
+        ]
+    return ["CPUExecutionProvider"]
+
+
 def _import_onnxruntime():
     """Import onnxruntime without printing spurious virtual-DRM (evdi) sysfs probe warnings."""
     existing = sys.modules.get("onnxruntime")
     if existing is not None:
+        _preload_ort_cuda_dlls(existing)
         return existing
     saved_fd = None
     capture_file = None
@@ -61,6 +107,7 @@ def _import_onnxruntime():
         ort.set_default_logger_severity(3)
     except Exception:
         pass
+    _preload_ort_cuda_dlls(ort)
     return ort
 
 
@@ -420,7 +467,7 @@ class DetectorBackend:
             options = ort.SessionOptions()
             options.intra_op_num_threads = int(os.environ.get("AINEKIO_VISION_THREADS", "4"))
             options.inter_op_num_threads = 1
-            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device.startswith("cuda") else ["CPUExecutionProvider"]
+            providers = _onnx_providers_for_device(device)
             self._onnx_session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
             self._onnx_meta = meta
             self._base_classes = {int(k): str(v) for k, v in sorted(raw_classes.items(), key=lambda kv: int(kv[0]))}

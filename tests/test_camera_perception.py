@@ -634,6 +634,107 @@ class CameraPerceptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(processed, [b"1", b"4"])
         self.assertEqual([event.counter for event in observed], [4])
 
+    async def test_unchanged_scene_reuses_detection_until_local_motion_capture_or_reverify(self) -> None:
+        import cv2
+        import numpy as np
+        from gateway.perception import RecognitionResult, RecognizedObject
+
+        inferred_counters: list[int] = []
+        finalized_counters: list[int] = []
+        observed: list[CameraAnalysis] = []
+
+        class Backend:
+            def __call__(self, payload: bytes):
+                inferred_counters.append(len(inferred_counters) + 1)
+                return RecognitionResult(
+                    "fixture",
+                    "fixture",
+                    f"pass-{len(inferred_counters)}",
+                    (RecognizedObject("chair", 0.88, (0.2, 0.3, 0.25, 0.4)),),
+                    (),
+                )
+
+            def finalize_frame(self, result, _source, counter, _received_at):
+                finalized_counters.append(counter)
+                return result
+
+        def make_jpeg(img: np.ndarray) -> bytes:
+            ok, encoded = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+            self.assertTrue(ok)
+            return encoded.tobytes()
+
+        base_img = np.full((480, 640, 3), 96, dtype=np.uint8)
+        noisy_static_img = base_img.copy()
+        noisy_static_img[::4, ::4] = 98  # minor sensor / compression grain
+
+        changed_corner_img = base_img.copy()
+        changed_corner_img[20:68, 20:68] = 200  # small 48x48 localized object change (<0.8% of VGA area)
+
+        base_jpeg = make_jpeg(base_img)
+        noisy_jpeg = make_jpeg(noisy_static_img)
+        changed_jpeg = make_jpeg(changed_corner_img)
+
+        plugin = self.plugin(Backend(), observe=observed.append, max_frame_age_s=2.5)
+
+        # Frame 1: initial scene runs full inference.
+        await self.frame(1, payload=base_jpeg)
+        await asyncio.wait_for(plugin._queue.join(), 1)
+        self.assertEqual(len(inferred_counters), 1)
+        self.assertEqual(plugin.reused_frames, 0)
+
+        # Frame 2 & 3: identical bytes and minor sensor noise skip neural inference while keeping live analysis fresh.
+        self.now += 1.0
+        self.gateway._connections["robot"].last_control_at = self.now
+        await self.frame(2, payload=base_jpeg)
+        await asyncio.wait_for(plugin._queue.join(), 1)
+
+        self.now += 1.0
+        self.gateway._connections["robot"].last_control_at = self.now
+        await self.frame(3, payload=noisy_jpeg)
+        await asyncio.wait_for(plugin._queue.join(), 1)
+
+        self.assertEqual(len(inferred_counters), 1, "unchanged static frames must not re-run neural inference")
+        self.assertEqual(plugin.reused_frames, 2)
+        self.assertEqual(plugin.fresh_results, 3)
+        self.assertEqual(finalized_counters, [1, 2, 3], "tracker continuity must still advance per accepted frame")
+        self.assertEqual([item.counter for item in observed], [1, 2, 3])
+        self.assertIsNotNone(plugin.current_analysis("robot"))
+        self.assertEqual(plugin.current_analysis("robot").counter, 3)
+
+        # Frame 4: small localized object appearing in a corner triggers immediate full inference.
+        self.now += 1.0
+        self.gateway._connections["robot"].last_control_at = self.now
+        await self.frame(4, payload=changed_jpeg)
+        await asyncio.wait_for(plugin._queue.join(), 1)
+        self.assertEqual(len(inferred_counters), 2, "localized scene change must run full inference immediately")
+
+        # Frame 5: explicit requested capture() always runs full inference even on identical pixels.
+        self.now += 0.5
+        self.gateway._connections["robot"].last_control_at = self.now
+        still = await asyncio.wait_for(
+            plugin.capture(
+                {
+                    "robot_id": "robot",
+                    "epoch": 1,
+                    "counter": 5,
+                    "frame_type": CAMERA_JPEG_FRAME_TYPE,
+                    "payload": changed_jpeg,
+                    "received_at": self.now,
+                }
+            ),
+            1,
+        )
+        await asyncio.wait_for(plugin._queue.join(), 1)
+        self.assertEqual(still.counter, 5)
+        self.assertEqual(len(inferred_counters), 3, "explicit still capture must never reuse cached preview output")
+
+        # Frame 6: after UNCHANGED_SCENE_REVERIFY_S (15s), even static pixels run a periodic verification pass.
+        self.now += 15.5
+        self.gateway._connections["robot"].last_control_at = self.now
+        await self.frame(6, payload=changed_jpeg)
+        await asyncio.wait_for(plugin._queue.join(), 1)
+        self.assertEqual(len(inferred_counters), 4, "periodic re-verification must run after 15s of static frames")
+
 
 class DashboardCameraIdentityTests(unittest.TestCase):
     def test_body_metadata_cannot_replace_gateway_connection_epoch(self):

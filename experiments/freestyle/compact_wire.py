@@ -8,7 +8,9 @@ import copy
 from .runtime import JOINTS
 
 FORMAT = 'motion-targets-v1'
+COMPACT_FORMAT = 'motion-targets-v2'
 LEGACY_FORMAT = 'motion-arrays-v1'
+SUPPORTED_FORMATS = (FORMAT, COMPACT_FORMAT, LEGACY_FORMAT)
 LEGS = tuple(dict.fromkeys(j.rsplit('_', 1)[0] for j in JOINTS))
 JOINT_FIELDS = ('model_deg', 'commanded_model_deg', 'filtered_model_deg', 'home_deg', 'velocity_deg_s',
                 'calibrated', 'in_calibrated_range', 'feedback_range_deg',
@@ -125,7 +127,47 @@ def recovery_state(value):
     return result
 
 
-def model_query(query, encoding):
+def compact_observation(value):
+    """Minimal posture & attitude summary for one-shot choreography (motion-targets-v2).
+
+    NeuralPose and P4 firmware own closed-loop 50 Hz balance, four-bar bounds,
+    arrival tolerances, and stall/fault handling. Choreography planning only
+    needs the robot's current joint posture and body tilt.
+    """
+    if not isinstance(value, dict):
+        return value
+    if 'pose_deg' in value and 'joints' not in value:
+        result = {}
+        if isinstance(value.get('pose_deg'), list):
+            result['pose_deg'] = [round(x) if isinstance(x, (int, float)) else None for x in value['pose_deg']]
+        if isinstance(value.get('tilt_deg'), list):
+            result['tilt_deg'] = [round(x) if isinstance(x, (int, float)) else None for x in value['tilt_deg']]
+        return result
+    state = observation(value)
+    result = {}
+    joints = state.get('joints')
+    if isinstance(joints, dict):
+        ids = joints.get('ids') or []
+        angles = joints.get('model_deg') or []
+        if ids and angles:
+            pose = [None] * len(JOINTS)
+            for idx, angle in zip(ids, angles):
+                if isinstance(idx, int) and 0 <= idx < len(JOINTS) and isinstance(angle, (int, float)):
+                    pose[idx] = round(angle)
+            if any(v is not None for v in pose):
+                result['pose_deg'] = pose
+    imu = state.get('imu')
+    if isinstance(imu, dict) and imu.get('available', True):
+        derived = imu.get('derived_orientation')
+        if isinstance(derived, dict):
+            roll = derived.get('roll_degrees')
+            pitch = derived.get('pitch_degrees')
+            if isinstance(roll, (int, float)) and isinstance(pitch, (int, float)):
+                result['tilt_deg'] = [round(roll), round(pitch)]
+    return result
+
+
+def model_query(query, encoding, wire_format=FORMAT):
     """Shared training/runtime input projection. Full evidence stays in recordings.
 
     Recovery needs its goal, present state, event and actual operation progress. A copied
@@ -138,6 +180,19 @@ def model_query(query, encoding):
     event = result.get('event')
     kind = (event.get('type') or event.get('kind')) if isinstance(event, dict) else None
     if kind not in RECOVERY_EVENTS:
+        if wire_format == COMPACT_FORMAT:
+            compact_result = {'request': result['request']} if 'request' in result else {}
+            if 'observation' in result and result['observation'] is not None:
+                obs = compact_observation(result['observation'])
+                if obs:
+                    compact_result['observation'] = obs
+            if result.get('motion_goal') is not None:
+                compact_result['motion_goal'] = copy.deepcopy(result['motion_goal'])
+            if event is not None:
+                compact_result['event'] = observation(event)
+            if result.get('history'):
+                compact_result['history'] = observation(result['history'])
+            return compact_result
         if 'observation' in result:
             result['observation'] = recovery_state(result['observation'])
         for key in ('history', 'event'):
