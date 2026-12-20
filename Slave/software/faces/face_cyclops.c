@@ -1,37 +1,65 @@
 #include "ainekio/face.h"
+#include "face_internal.h"
 #include <math.h>
 #include <string.h>
 
-/* V3 single-eye Cyclops optic renderer (320x170 centered in 2.8" ILI9341).
+/* V3 single-eye Cyclops optic renderer (320x170 centered in 2.8" ILI9341 or 1.9" ST7789).
  * Matches the V3 Blender MSP2807 Cyclops Eye concept: large luminous outer
  * iris ring with 24 mechanical aperture ticks, radial iris fibers, glossy dark
  * pupil with dual specular glints, mechanical eyelid/brow shutters, twin
  * concentric flanking radar arcs, and panoramic screen-wide saccadic glances.
- * Reuses faces.def as the single authoritative expression catalog. */
+ * Shares the single deduplicated faces.def recipe catalog via face_internal.h. */
 
-enum cyclops_eye { DOT, CHEER, SAD, SLANT, RING, FLAT, HEART, STAR, CHEVRON, CROSS, SPIRAL };
-enum cyclops_anim { STILL, BREATHE, BLINK, BOB, SPEAK, PULSE, TILT, LOOK, SWAY, WINK,
-                    THINK, INQUIRE, ATTEND };
-enum cyclops_accent { NONE, SMILE, TEAR, FROWN, OOH, SLEEP, QUESTION, ELLIPSIS,
-                      FLAT_MOUTH, SPEED, BUBBLES, NOTES, BLUSH, SWEAT, ZIGZAG };
-enum cyclops_color { CYAN=0x20cfff, BLUE=0x469aff, RED=0xff475d, GOLD=0xffcd48,
-                     INDIGO=0x8286ff, PINK=0xff70bf, VIOLET=0xc88bff, TEAL=0x33efcb };
+#define DOT EYE_DOT
+#define CHEER EYE_CHEER
+#define SAD EYE_SAD
+#define SLANT EYE_SLANT
+#define RING EYE_RING
+#define FLAT EYE_FLAT
+#define HEART EYE_HEART
+#define STAR EYE_STAR
+#define CHEVRON EYE_CHEVRON
+#define CROSS EYE_CROSS
+#define SPIRAL EYE_SPIRAL
 
-typedef struct {
-    const char *name;
-    enum cyclops_eye left, right;
-    uint32_t color;
-    enum cyclops_anim animation;
-    enum cyclops_accent accent;
-    float gaze_x, gaze_y;
-    uint32_t period_ms;
-} cyclops_face_t;
+#define STILL ANIM_STILL
+#define BREATHE ANIM_BREATHE
+#define BLINK ANIM_BLINK
+#define BOB ANIM_BOB
+#define SPEAK ANIM_SPEAK
+#define PULSE ANIM_PULSE
+#define TILT ANIM_TILT
+#define LOOK ANIM_LOOK
+#define SWAY ANIM_SWAY
+#define WINK ANIM_WINK
+#define THINK ANIM_THINK
+#define INQUIRE ANIM_INQUIRE
+#define ATTEND ANIM_ATTEND
 
-#define FACE(n,l,r,c,a,d,x,y,p) {#n,l,r,c,a,d,x,y,p},
-static const cyclops_face_t cyclops_faces[] = {
-#include "faces.def"
-};
-#undef FACE
+#define NONE ACCENT_NONE
+#define SMILE ACCENT_SMILE
+#define TEAR ACCENT_TEAR
+#define FROWN ACCENT_FROWN
+#define OOH ACCENT_OOH
+#define SLEEP ACCENT_SLEEP
+#define QUESTION ACCENT_QUESTION
+#define ELLIPSIS ACCENT_ELLIPSIS
+#define FLAT_MOUTH ACCENT_FLAT_MOUTH
+#define SPEED ACCENT_SPEED
+#define BUBBLES ACCENT_BUBBLES
+#define NOTES ACCENT_NOTES
+#define BLUSH ACCENT_BLUSH
+#define SWEAT ACCENT_SWEAT
+#define ZIGZAG ACCENT_ZIGZAG
+
+#define CYAN AINEKIO_COLOR_CYAN
+#define BLUE AINEKIO_COLOR_BLUE
+#define RED AINEKIO_COLOR_RED
+#define GOLD AINEKIO_COLOR_GOLD
+#define INDIGO AINEKIO_COLOR_INDIGO
+#define PINK AINEKIO_COLOR_PINK
+#define VIOLET AINEKIO_COLOR_VIOLET
+#define TEAL AINEKIO_COLOR_TEAL
 
 static const float CYC_PI = 3.141592654F;
 static const float CYC_TAU = 6.283185307F;
@@ -298,21 +326,21 @@ static float sd_star5(float x, float y, float r_out, float rot)
     return cross >= 0.0F ? -dist : dist;
 }
 
-void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking,
-                                 uint16_t pixels[AINEKIO_FACE_WIDTH * AINEKIO_FACE_HEIGHT])
+void ainekio_face_cyclops_render_themed(size_t index, uint64_t elapsed_ms, bool talking,
+                                        const ainekio_face_theme_t *theme,
+                                        uint16_t pixels[AINEKIO_FACE_WIDTH * AINEKIO_FACE_HEIGHT])
 {
     if (!pixels) return;
     memset(pixels, 0, AINEKIO_FACE_WIDTH * AINEKIO_FACE_HEIGHT * sizeof(*pixels));
-    const size_t count = sizeof(cyclops_faces) / sizeof(cyclops_faces[0]);
-    if (index >= count) return;
+    const ainekio_face_recipe_t *f = ainekio_face_recipe(index);
+    if (!f) return;
 
-    const cyclops_face_t *f = &cyclops_faces[index];
     const float t = (float)(elapsed_ms % f->period_ms) / (float)f->period_ms;
     const float wave = sinf(CYC_TAU * t);
     const float cwave = cosf(CYC_TAU * t);
     const bool speaking = talking || f->animation == SPEAK;
 
-    rgb_t col = unpack_color(f->color);
+    rgb_t col = unpack_color(ainekio_face_resolve_color(f->color, false, theme));
     float light = 1.0F;
     float pulse = f->animation == STILL ? 0.35F : 0.5F + 0.5F * cwave;
 
@@ -867,7 +895,8 @@ void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking
     }
 
     /* 3. Clean Auxiliary Flank Accents (anchored in open space opposite eye pan when wide). */
-    const rgb_t acc_col = (f->color == CYAN) ? unpack_color(TEAL) : col;
+    const uint32_t raw_acc = (f->color == CYAN) ? TEAL : f->color;
+    const rgb_t acc_col = unpack_color(ainekio_face_resolve_color(raw_acc, true, theme));
     const float open_side_x = (pan_x > 10.0F) ? 46.0F : 262.0F;
     switch (f->accent) {
     case NONE:
@@ -878,7 +907,7 @@ void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking
     case ZIGZAG:
         break;
     case TEAR: {
-        const rgb_t tear_c = unpack_color(CYAN);
+        const rgb_t tear_c = unpack_color(ainekio_face_resolve_color(CYAN, true, theme));
         const float tx = ox + 42.0F;
         const float ty = oy + 36.0F + 24.0F * t;
         draw_dot(pixels, tear_c, tx, ty, 3.2F, 6.0F, 0.95F);
@@ -886,7 +915,7 @@ void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking
         break;
     }
     case SWEAT: {
-        const rgb_t sw_c = unpack_color(BLUE);
+        const rgb_t sw_c = unpack_color(ainekio_face_resolve_color(BLUE, true, theme));
         const float sx = ox + 56.0F;
         const float sy = oy - 36.0F + 12.0F * t;
         draw_dot(pixels, sw_c, sx, sy, 2.8F, 5.5F, 0.92F);
@@ -951,7 +980,7 @@ void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking
         break;
     }
     case BLUSH: {
-        const rgb_t blush_c = unpack_color(PINK);
+        const rgb_t blush_c = unpack_color(ainekio_face_resolve_color(PINK, true, theme));
         for (int i = 0; i < 3; ++i) {
             draw_line(pixels, blush_c, ox - 92.0F + (float)i * 8.0F, 128.0F,
                       ox - 96.0F + (float)i * 8.0F, 137.0F, 1.2F, 5.0F, 0.85F);
@@ -961,4 +990,10 @@ void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking
         break;
     }
     }
+}
+
+void ainekio_face_cyclops_render(size_t index, uint64_t elapsed_ms, bool talking,
+                                 uint16_t pixels[AINEKIO_FACE_WIDTH * AINEKIO_FACE_HEIGHT])
+{
+    ainekio_face_cyclops_render_themed(index, elapsed_ms, talking, NULL, pixels);
 }

@@ -1,7 +1,15 @@
+set(AINEKIO_FACE_SRCS
+    face.c
+    face_cyclops.c
+    face_retro_oled.c
+    face_mecha_slit.c
+    face_aperture.c
+)
+
 if(ESP_PLATFORM)
-    idf_component_register(SRCS face.c face_cyclops.c INCLUDE_DIRS include)
+    idf_component_register(SRCS ${AINEKIO_FACE_SRCS} INCLUDE_DIRS include)
 else()
-    add_library(ainekio_faces STATIC face.c face_cyclops.c)
+    add_library(ainekio_faces STATIC ${AINEKIO_FACE_SRCS})
     target_include_directories(ainekio_faces PUBLIC include)
     target_link_libraries(ainekio_faces PUBLIC m)
     target_compile_options(ainekio_faces PRIVATE -Wall -Wextra -Werror -Wpedantic)
