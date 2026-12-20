@@ -28,7 +28,7 @@ Only the selected board's firmware image runs on the microcontroller; Body Contr
 | Path | Responsibility |
 | --- | --- |
 | `Master/gateway/server/` | `protocol-v1` `/robot` WebSocket server, session epochs, sequence fencing, capability negotiation, and command receipts |
-| `Master/gateway/environment_adapter/` | Loopback `/environment` WebSocket bridge, semantic translation, speech routing, body-event forwarding, and durable receipt replay |
+| `Master/gateway/environment_adapter/` | Loopback `/environment` WebSocket bridge, semantic translation (including parameterized `requestMotion.intent`), speech routing and `environment.external_speech` duplex leases, `camera_ready` transition/freshness gating, body-event forwarding, and durable receipt replay |
 | `Master/gateway/dashboard/` | Operator HTTP API and browser UI (`127.0.0.1:8791`), optional `AINEKIO_DASHBOARD_NO_LOGIN=1` local mode, and Freestyle runtime wiring |
 | `Master/gateway/neural_gait/` | Neural locomotion service (`8796`), Microduck PPO/mjlab GPU training & ONNX export, and sensor/body tensor engines |
 | `Master/gateway/plugins.py`, `perception.py`, `detector_backend.py`, `depth_motion*.py` | Non-blocking camera frame worker, Apache-2.0 RT-DETRv2 / OWLv2 detection, YuNet/SFace person recognition, and depth/visual motion helpers |
@@ -39,10 +39,11 @@ Only the selected board's firmware image runs on the microcontroller; Body Contr
 
 [`experiments/freestyle/`](../experiments/freestyle/README.md) is an **active production runtime module** imported by `Master/gateway/dashboard/server.py`:
 
-- `generator.py` & `big_brother.py` — HTTP generation server backed by native `llama-cpp.service` (`environment-0.8b-base` + Freestyle LoRA) or remote Big Brother over SSH.
-- `bridge.py`, `runtime.py`, `program.py`, `compact_wire.py` — Request admission, compact-operation compilation, P4 target dispatch, and observation-driven stall/slip/tip recovery.
+- `generator.py` & `big_brother.py` — HTTP generation server (`127.0.0.1:8794/generate`) backed by native CPU `llama-cpp.service` (`freestyle-0.8b-cpu` / `environment-0.8b-base` + Freestyle LoRA) or remote Big Brother over SSH for free-form choreography.
+- `bridge.py`, `runtime.py`, `program.py`, `compact_wire.py` — Request admission, cached RAM-sensor (`body_sensor_observation`) observation & `< 2 ms` parameterized `intent` dispatch, compact-operation compilation, and terminal `outputs_released` stall abort handling.
+- `neural_pose/` (`contract.py`, `goals.py`, `actor.py`, `executor.py`, `mdp.py`, `trainer.py`) — Sit-aware `< 2 ms` `PoseManifold` `compile_parameterized_intent` solver, 50 Hz `NeuralPoseActor` (`policy.onnx`) closed-loop `walk_nominal_v1` executor, and MuJoCo Warp PPO + equivariant DAgger trainer (`presence.py` is retired).
 - `motion_library.py` / `motion_library.js`, `body_control.js` — Editable motion library backend and Body Control UI panels.
-- `freestyle_curriculum.py`, `semantic_teachers.py`, `stand_curriculum.py`, `continue_training.py`, `train_full.py`, `neural_pose/` — Dataset construction, curriculum splits, pose generation, and model training/evaluation.
+- `freestyle_curriculum.py`, `semantic_teachers.py`, `stand_curriculum.py`, `continue_training.py`, `train_full.py` — Dataset construction, one-shot curriculum splits, and Qwen LoRA training/evaluation.
 
 ## Host and Integration Test Suites (`tests/`)
 

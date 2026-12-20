@@ -38,7 +38,7 @@ Source code establishes software implementation; recorded board markings, saved 
 | [ESP32-P4 Firmware](../Slave/firmware/esp32p4-wifi6/README.md) | V2 microcontroller firmware, servo/ADC loop, Microduck execution, camera, audio, LCD face, and CLI |
 | [Protocol v1](../Slave/software/protocol/README.md) | JSON control schema, 5-byte binary media framing, capability negotiation, and V1/V2 extensions |
 | [V2 Motion Model](../Slave/software/models/v2-12servo/README.md) | Closed 4-bar linkage kinematics, 23 finite postures/gestures, analytic gaits, and compiled Microduck policy |
-| [Freestyle Motion](../experiments/freestyle/README.md) | Model-backed 12-joint motion generation, compact wire operations, curriculum, and event recovery |
+| [Freestyle Motion](../experiments/freestyle/README.md) | `< 2 ms` parameterized `PoseManifold` intents, one-shot `:8794` 12-joint choreography generation, and 50 Hz `NeuralPose` closed-loop execution |
 | [Local Wake Word](LOCAL_WAKE_WORD.md) | On-device microWakeWord training, packaging, and installation |
 | [V1 Specifications](v1-8servo/SPECIFICATIONS.md) & [V1 Pinout Diagnostics](v1-8servo/PINOUT_DIAGNOSTICS.md) | Retained 8-servo ESP32-S3 hardware specifications, header map, and electrical checks |
 
