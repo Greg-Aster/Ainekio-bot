@@ -2440,14 +2440,12 @@ class ClosedLoopPolicyQualificationTests(unittest.TestCase):
 from types import SimpleNamespace
 
 
-class _PresenceTestGateway(_MockGateway):
-    """Extended mock gateway with speech_activity, command/event publish, and pending commands."""
+class _LiveStreamTestGateway(_MockGateway):
+    """Extended mock gateway with live RAM body_sensor_observation, command/event publish, and pending commands."""
 
     def __init__(self):
         super().__init__()
         self._cmd_cbs = []
-        self.speaking = False
-        self.speech_rms = 0.0
         self.conn.websocket = SimpleNamespace(closed=False)
         self.conn.mode = "normal"
         self.conn.neural_walk = None
@@ -2471,6 +2469,23 @@ class _PresenceTestGateway(_MockGateway):
             }
         self.obs["feedback"]["stalled_joints"] = 0
         self.obs["feedback"]["commanded_mask"] = 4095
+        self.obs["feedback"]["health"] = {
+            "enabled": True,
+            "calibrated_mask": 0xFFF,
+            "unavailable_mask": 0,
+            "clipped_mask": 0,
+            "below_calibration_mask": 0,
+            "above_calibration_mask": 0,
+        }
+        self.obs["imu"]["received_monotonic_s"] = self._t
+        self.obs["received_monotonic_s"] = self._t
+        self.conn.last_status["imu"] = self.obs["imu"]
+
+    def body_sensor_observation(self, robot_id: str) -> dict:
+        obs = super().body_sensor_observation(robot_id)
+        obs["imu"]["received_monotonic_s"] = self._t
+        obs["received_monotonic_s"] = self._t
+        return obs
 
     def subscribe_commands(self, cb):
         self._cmd_cbs.append(cb)
@@ -2478,9 +2493,6 @@ class _PresenceTestGateway(_MockGateway):
     def unsubscribe_commands(self, cb):
         if cb in self._cmd_cbs:
             self._cmd_cbs.remove(cb)
-
-    def speech_activity(self, robot_id: str) -> tuple[bool, float]:
-        return (self.speaking, self.speech_rms if self.speaking else 0.0)
 
     async def publish_command(self, cmd: dict):
         for cb in list(self._cmd_cbs):
@@ -2516,7 +2528,7 @@ class _PresenceTestGateway(_MockGateway):
         return seq
 
 
-class NeuralPosePresenceTests(unittest.IsolatedAsyncioTestCase):
+class NeuralPoseManifoldAndIntentTests(unittest.IsolatedAsyncioTestCase):
     def test_calibrated_carrier_floor_prevents_over_retraction_past_home_cd(self):
         manifold = PoseManifold()
         stand_q = torch.tensor(STAND_ANGLES_DEG, dtype=torch.float64).reshape(1, 4, 3) * (math.pi / 180.0)
@@ -2543,500 +2555,194 @@ class NeuralPosePresenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(outward_deg[6], -30.1)
         self.assertGreaterEqual(outward_deg[9], -30.1)
 
-    def test_sagittal_nod_basis_keeps_all_four_shoulders_at_exact_zero(self):
-        from experiments.freestyle.neural_pose.presence import build_sagittal_nod_basis, speech_presence_goal_deg
+    def test_parameterized_intent_compiles_under_2ms_for_stand_and_sit_and_preserves_seated_stance(self):
+        import time
+        from experiments.freestyle.neural_pose.goals import (
+            CROUCH_ANGLES_DEG,
+            LAY_DOWN_ANGLES_DEG,
+            SIT_ANGLES_DEG,
+            classify_posture_stance,
+            compile_parameterized_intent,
+        )
 
         manifold = PoseManifold()
-        stand_deg, up_deg, down_deg = build_sagittal_nod_basis(manifold, manifold.body)
-        for pose in (stand_deg, up_deg, down_deg):
-            for sh_idx in (0, 3, 6, 9):
-                self.assertAlmostEqual(pose[sh_idx], 0.0, places=3)
-        for phase in (0.0, 0.8, 1.57, 3.14, 4.71):
-            g = speech_presence_goal_deg(stand_deg, up_deg, down_deg, phase_rad=phase, speech_rms=0.75)
-            for sh_idx in (0, 3, 6, 9):
-                self.assertAlmostEqual(g[sh_idx], 0.0, places=3)
+        # Warm NumPy fast body once
+        compile_parameterized_intent({"preset": "orient", "yaw_deg": 0.0}, {"joints": {}}, manifold)
 
-    async def test_talking_presence_runs_neural_pose_zero_shoulder_scrub_and_settles_to_stand(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
+        self.assertEqual(classify_posture_stance(STAND_ANGLES_DEG), "stand")
+        self.assertEqual(classify_posture_stance(SIT_ANGLES_DEG), "sit")
+        self.assertEqual(classify_posture_stance(CROUCH_ANGLES_DEG), "crouch")
+        self.assertEqual(classify_posture_stance(LAY_DOWN_ANGLES_DEG), "prone")
 
-        gw = _PresenceTestGateway()
-        runtime = _DummyRuntime()
-        # Use real active neural-pose policy when present for end-to-end verification
-        active_path = resolve_active_policy_path()
-        live_runtime = NeuralPoseRuntime() if active_path is not None else runtime
-        manifold = live_runtime.load()[1]
-        presence = NeuralPosePresence(gw, runtime=live_runtime)
+        stand_obs = {
+            "joints": {
+                j: {"filtered_model_deg": STAND_ANGLES_DEG[i], "feedback_usable": True}
+                for i, j in enumerate(JOINTS)
+            }
+        }
+        sit_obs = {
+            "joints": {
+                j: {"filtered_model_deg": SIT_ANGLES_DEG[i], "feedback_usable": True}
+                for i, j in enumerate(JOINTS)
+            }
+        }
+
+        # 1. Standing torso orientation toward speaker on right (yaw=-15, pitch=+7 up, roll=+5) in <2 ms
+        t0 = time.perf_counter()
+        stand_res = compile_parameterized_intent(
+            {"preset": "orient", "yaw_deg": -15.0, "pitch_deg": 7.0, "roll_deg": 5.0},
+            stand_obs,
+            manifold,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 2.0, f"Expected <2 ms compile, got {elapsed_ms:.3f} ms")
+        self.assertEqual(stand_res["stance"], "stand")
+        self.assertEqual(stand_res["target_stance"], "stand")
+        pose_ops = [op for op in stand_res["program"] if op["name"] == "pose"]
+        self.assertEqual(len(pose_ops), 1)
+        oriented_stand = pose_ops[0]["arguments"]["angles_deg"]
+        # Positive pitch (+7 up) raises front torso relative to rear torso (front z drops more negative in body frame)
+        q_stand = torch.tensor(STAND_ANGLES_DEG, dtype=torch.float64).reshape(1, 4, 3) * (math.pi / 180.0)
+        q_orient = torch.tensor(oriented_stand, dtype=torch.float64).reshape(1, 4, 3) * (math.pi / 180.0)
+        pts_stand, _ = manifold.body.forward(q_stand)
+        pts_orient, _ = manifold.body.forward(q_orient)
+        front_z_stand = float(pts_stand[0, 2:, 2].mean())
+        rear_z_stand = float(pts_stand[0, :2, 2].mean())
+        front_z_orient = float(pts_orient[0, 2:, 2].mean())
+        rear_z_orient = float(pts_orient[0, :2, 2].mean())
+        self.assertLess(
+            front_z_orient - rear_z_orient,
+            front_z_stand - rear_z_stand - 4.0,
+            "Positive pitch_deg (+up) must extend front legs / lower rear body to pitch nose upward",
+        )
+        # Re-classifying the oriented standing posture must still recognize it as `stand`
+        self.assertEqual(classify_posture_stance(oriented_stand), "stand")
+
+        # 2. Seated orient, head_tilt, nod, and wave MUST stay in `sit` and NEVER stand up (<2 ms each)
+        for intent in (
+            {"preset": "orient", "yaw_deg": -12.0, "pitch_deg": 5.0},
+            {"preset": "head_tilt", "side": "right", "yaw_deg": -10.0},
+            {"preset": "nod", "cycles": 2, "yaw_deg": 8.0},
+            {"preset": "wave", "side": "right", "cycles": 2},
+            {"preset": "bow"},
+            {"preset": "shrug"},
+        ):
+            t0 = time.perf_counter()
+            sit_res = compile_parameterized_intent(intent, sit_obs, manifold)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(dt_ms, 2.0, f"Seated {intent['preset']} took {dt_ms:.3f} ms (>2 ms)")
+            self.assertEqual(sit_res["stance"], "sit")
+            self.assertEqual(sit_res["target_stance"], "sit")
+            self.assertFalse(any(op["name"] == "stand" for op in sit_res["program"]))
+            terminal_poses = [
+                op["arguments"]["angles_deg"]
+                for op in sit_res["program"]
+                if op["name"] == "pose" and len(op["arguments"]["joints"]) == 12
+            ]
+            self.assertTrue(terminal_poses, f"Expected full-body seated terminal pose for {intent}")
+            self.assertEqual(
+                classify_posture_stance(terminal_poses[-1]),
+                "sit",
+                f"Seated {intent['preset']} forced an unrequested stand-up: {terminal_poses[-1]}",
+            )
+
+    async def test_bridge_executes_parameterized_intent_with_ram_sensor_zero_http_rpcs_and_holds_calm_pose(self):
+        from experiments.freestyle.neural_pose.goals import SIT_ANGLES_DEG, classify_posture_stance
+
+        gw = _LiveStreamTestGateway()
+        # Start seated with synced feedback epoch so zero HTTP servo-feedback RPCs are needed
+        for i, j in enumerate(JOINTS):
+            gw.obs["joints"][j]["filtered_model_deg"] = SIT_ANGLES_DEG[i]
+            gw.obs["joints"][j]["model_deg"] = SIT_ANGLES_DEG[i]
+            gw.obs["joints"][j]["commanded_model_deg"] = SIT_ANGLES_DEG[i]
+        gw.obs["received_monotonic_s"] = gw.clock()
+
+        http_calls: list[tuple[str, str]] = []
+
+        class _SpyTransport:
+            async def request(self, robot, endpoint, payload):
+                http_calls.append((robot, endpoint))
+                return {"enabled": True, "stand_enabled": False, "jam_enabled": True, "tolerance_us": 200, "joints": []}
+
+            async def close(self):
+                pass
+
+        gen_calls: list[dict] = []
+
+        async def fake_generate(_endpoint, req, **_kw):
+            gen_calls.append(req)
+            return {"program": [{"name": "stand", "arguments": {}}]}
+
+        runtime = NeuralPoseRuntime() if resolve_active_policy_path() is not None else _DummyRuntime()
+        manifold = runtime.load()[1]
+        bridge = Bridge(gw, _SpyTransport(), generate=fake_generate, neural_pose_runtime=runtime)
+        bridge.synced_feedback_epochs[gw.conn.robot_id] = 1
         try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
-            gw.speaking = True
-            gw.speech_rms = 0.72
-            for _ in range(18):
-                await asyncio.sleep(0.025)
-                if len([c for c in gw.conn.sent if c.get("t") == "walk_target"]) >= 6:
-                    break
+            # 1. Parameterized seated orientation + tilt executes via 50 Hz NeuralPose with 0 LLM calls and 0 HTTP RPCs
+            sub = await bridge.submit(
+                gw.conn.robot_id,
+                "",
+                True,
+                intent={"preset": "orient", "yaw_deg": -12.0, "pitch_deg": 4.0, "roll_deg": 5.0},
+            )
+            res = await bridge.result(sub["job_id"])
+            self.assertEqual(res["state"], "completed", res.get("error"))
+            self.assertEqual(gen_calls, [], "Parameterized intent must bypass :8794/generate 0.8B LLM")
+            self.assertEqual(http_calls, [], "Fresh RAM body_sensor_observation must bypass HTTP servo-feedback RPCs")
 
+            # Verify last streamed walk_target holds the seated oriented posture (not snapped back to neutral Stand!)
             targets = [c for c in gw.conn.sent if c.get("t") == "walk_target"]
-            self.assertGreaterEqual(len(targets), 4, "Talking must stream closed-loop NeuralPose walk_target frames")
-            faces = [c for c in gw.conn.sent if c.get("t") == "intent" and c.get("name") == "face"]
-            self.assertTrue(any(f.get("expr") == "talk_happy" for f in faces))
-
-            # Verify zero lateral shoulder scrub in commanded feet_mm
-            for wt in targets:
-                sent_norm = (
-                    torch.tensor(wt["feet_mm"], dtype=torch.float64).reshape(1, 12)
-                    / manifold.body.scale.repeat(4)
-                )
-                cmd_deg = (manifold.body.decode(sent_norm)[0] * 180.0 / math.pi).tolist()
-                for sh_idx in (0, 3, 6, 9):
-                    self.assertLessEqual(abs(cmd_deg[sh_idx]), 3.5, f"Talking presence scrubbed shoulder {sh_idx}: {cmd_deg}")
-
-            # Stop speaking -> must settle cleanly to Stand and send stop(detach=False) + release face
-            gw.speaking = False
-            gw.speech_rms = 0.0
-            for _ in range(35):
-                await asyncio.sleep(0.025)
-                if any(c.get("t") == "stop" for c in gw.conn.sent):
-                    break
+            self.assertGreaterEqual(len(targets), 2)
+            last_norm = (
+                torch.tensor(targets[-1]["feet_mm"], dtype=torch.float64).reshape(1, 12)
+                / manifold.body.scale.repeat(4)
+            )
+            final_cmd_deg = (manifold.continuous_decode_rad(last_norm)[0] * 180.0 / math.pi).tolist()
+            self.assertEqual(classify_posture_stance(final_cmd_deg), "sit")
             stops = [c for c in gw.conn.sent if c.get("t") == "stop"]
             self.assertEqual(len(stops), 1)
             self.assertFalse(stops[0].get("detach", False))
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "standby")
+
+            # 2. Free-form choreography description with no structured intent still routes to :8794/generate
+            sub_free = await bridge.submit(gw.conn.robot_id, "perform an improvised moonwalk flourish", True)
+            res_free = await bridge.result(sub_free["job_id"])
+            self.assertEqual(res_free["state"], "completed", res_free.get("error"))
+            self.assertEqual(len(gen_calls), 1)
+            self.assertEqual(gen_calls[0]["request"], "perform an improvised moonwalk flourish")
         finally:
-            await presence.close()
+            await bridge.close()
 
-    async def test_no_conflict_when_talking_while_walking_or_freestyle_active_and_preempts_cleanly(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
+    def test_environment_translation_accepts_structured_request_motion_intent_and_rejects_malformed_fields(self):
+        from gateway.environment_adapter.translation import translate_environment_action
 
-        gw = _PresenceTestGateway()
-        runtime = _DummyRuntime()
-        freestyle_busy = {"active": False}
-        presence = NeuralPosePresence(
-            gw,
-            runtime=runtime,
-            freestyle_active_fn=lambda _r: freestyle_busy["active"],
+        # Structured intent without description synthesizes deterministic summary
+        act = translate_environment_action(
+            {"type": "requestMotion", "preset": "nod", "yaw_deg": -14.0, "cycles": 2},
+            model="v2-12servo",
         )
-        try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
+        self.assertIsNotNone(act)
+        self.assertEqual(act.kind, "request_motion")
+        self.assertEqual(act.params["intent"], {"preset": "nod", "yaw_deg": -14.0, "cycles": 2})
+        self.assertIn("nod", str(act.params["description"]))
 
-            # 1. Talking while walking (`neural_walk` active) -> ZERO commands from presence
-            gw.conn.neural_walk = object()
-            gw.speaking = True
-            gw.speech_rms = 0.8
-            await asyncio.sleep(0.12)
-            self.assertEqual(gw.conn.sent, [], "Talking while walking must emit zero presence commands")
-            gw.conn.neural_walk = None
-
-            # 2. Talking while Freestyle / emote job is active -> ZERO commands from presence
-            freestyle_busy["active"] = True
-            await asyncio.sleep(0.12)
-            self.assertEqual(gw.conn.sent, [], "Talking while Freestyle/emote is active must emit zero presence commands")
-            freestyle_busy["active"] = False
-
-            # 3. Once idle, talking starts presence; an incoming walk/emote command preempts WITHOUT sending stop
-            for _ in range(20):
-                await asyncio.sleep(0.025)
-                if any(c.get("t") == "walk_target" for c in gw.conn.sent):
-                    break
-            self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
-            stops_before = len([c for c in gw.conn.sent if c.get("t") == "stop"])
-
-            # Incoming external walk arrives mid-speech
-            await gw.queue_intent("walk", {"dir": "fwd", "steps": 4}, robot_id=gw.conn.robot_id)
-            await asyncio.sleep(0.08)
-            stops_after = len([c for c in gw.conn.sent if c.get("t") == "stop"])
-            self.assertEqual(stops_after, stops_before, "Preemption must drop ownership without sending a conflicting stop")
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "yielded")
-        finally:
-            await presence.close()
-
-    async def test_missing_joint_feedback_telemetry_stays_in_standby_without_crashing(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
-        from gateway.server.service import GatewayError
-
-        gw = _PresenceTestGateway()
-        original_obs = gw.body_sensor_observation
-        missing = {"flag": True}
-
-        def maybe_missing(robot_id: str):
-            if missing["flag"]:
-                raise GatewayError("This robot has not supplied joint feedback telemetry")
-            return original_obs(robot_id)
-
-        gw.body_sensor_observation = maybe_missing
-        presence = NeuralPosePresence(gw, runtime=_DummyRuntime())
-        try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
-            gw.speaking = True
-            gw.speech_rms = 0.7
-            await asyncio.sleep(0.12)
-            task = presence._tasks.get(gw.conn.robot_id)
-            self.assertIsNotNone(task)
-            self.assertFalse(task.done(), "Presence loop must not crash when initial joint feedback is absent")
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "standby")
-
-            # Once telemetry arrives, presence resumes naturally without needing a reconnect
-            missing["flag"] = False
-            for _ in range(20):
-                await asyncio.sleep(0.025)
-                if any(c.get("t") == "walk_target" for c in gw.conn.sent):
-                    break
-            self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
-        finally:
-            await presence.close()
-
-    async def test_wake_word_never_sends_stop_or_walk_during_listening_and_stall_latches_silent(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
-
-        gw = _PresenceTestGateway()
-        runtime = _DummyRuntime()
-        presence = NeuralPosePresence(gw, runtime=runtime)
-        try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
-
-            # 1. Idle `vad_open` + `wake_word` -> ZERO `stop`, ZERO `walk`, ZERO `face` overrides
-            # (ESP32-P4 `AINEKIO_COMMAND_STOP` cancels audio and forces `vad_close`; firmware owns listening face/body)
-            await gw.publish_event({"t": "event", "name": "vad_open", "robot_id": gw.conn.robot_id})
-            await gw.publish_event({"t": "event", "name": "wake_word", "robot_id": gw.conn.robot_id})
-            await asyncio.sleep(0.18)
-            self.assertEqual(gw.conn.sent, [], "Wake word from idle must not emit stop, walk, or face overrides")
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "listening")
-
-            await gw.publish_event({"t": "event", "name": "vad_close", "robot_id": gw.conn.robot_id})
-            await asyncio.sleep(0.08)
-            self.assertEqual(gw.conn.sent, [], "vad_close after silent listening must stay dormant with zero motion")
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "standby")
-
-            # 2. If `wake_word` + `vad_open` arrives while settling from speech, drop walk stream WITHOUT `stop`
-            gw.speaking = True
-            gw.speech_rms = 0.7
-            for _ in range(18):
-                await asyncio.sleep(0.025)
-                if any(c.get("t") == "walk_target" for c in gw.conn.sent):
-                    break
-            self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
-            gw.speaking = False
-            gw.speech_rms = 0.0
-            await asyncio.sleep(0.03)
-            stops_before = len([c for c in gw.conn.sent if c.get("t") == "stop"])
-            await gw.publish_event({"t": "event", "name": "vad_open", "robot_id": gw.conn.robot_id})
-            await gw.publish_event({"t": "event", "name": "wake_word", "robot_id": gw.conn.robot_id})
-            await asyncio.sleep(0.14)
-            stops_after = len([c for c in gw.conn.sent if c.get("t") == "stop"])
-            self.assertEqual(stops_after, stops_before, "Listening yield must never send STOP during active vad_open")
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "listening")
-            await gw.publish_event({"t": "event", "name": "vad_close", "robot_id": gw.conn.robot_id})
-            await asyncio.sleep(0.08)
-
-            # 3. Released servo_stall latches stalled -> speaking the stall apology emits ZERO walk commands
-            gw.conn.sent.clear()
-            await gw.publish_event(
-                {
-                    "t": "event",
-                    "name": "body_event",
-                    "robot_id": gw.conn.robot_id,
-                    "data": {"kind": "servo_stall", "outputs_released": True},
-                }
-            )
-            gw.speaking = True
-            gw.speech_rms = 0.8
-            await asyncio.sleep(0.14)
-            self.assertEqual([c for c in gw.conn.sent if c.get("name") == "walk" or c.get("t") == "walk_target"], [])
-            self.assertEqual(presence.status()["robots"][gw.conn.robot_id]["mode"], "stalled")
-        finally:
-            await presence.close()
-
-    async def test_tipped_robot_shows_face_only_without_sending_walk_commands(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
-
-        gw = _PresenceTestGateway()
-        runtime = _DummyRuntime()
-        # Roll = 60 deg (tipped / picked up)
-        gw.obs["imu"]["orientation_wxyz"] = [math.cos(math.radians(30.0)), math.sin(math.radians(30.0)), 0.0, 0.0]
-        presence = NeuralPosePresence(gw, runtime=runtime)
-        try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
-            gw.speaking = True
-            gw.speech_rms = 0.75
-            await asyncio.sleep(0.14)
-            self.assertEqual([c for c in gw.conn.sent if c.get("name") == "walk" or c.get("t") == "walk_target"], [])
-            faces = [c for c in gw.conn.sent if c.get("name") == "face"]
-            self.assertTrue(any(f.get("expr") == "talk_happy" for f in faces))
-        finally:
-            await presence.close()
-
-    async def test_talking_from_sit_shows_face_only_without_moving_legs(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
-
-        gw = _PresenceTestGateway()
-        runtime = _DummyRuntime()
-        sit_deg = [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79]
-        for i, j in enumerate(JOINTS):
-            gw.obs["joints"][j]["filtered_model_deg"] = sit_deg[i]
-            gw.obs["joints"][j]["model_deg"] = sit_deg[i]
-        presence = NeuralPosePresence(gw, runtime=runtime)
-        try:
-            await gw.publish_event({"t": "connection", "status": "connected", "robot_id": gw.conn.robot_id})
-            gw.speaking = True
-            gw.speech_rms = 0.7
-            await asyncio.sleep(0.14)
-            self.assertEqual([c for c in gw.conn.sent if c.get("name") == "walk" or c.get("t") == "walk_target"], [])
-            faces = [c for c in gw.conn.sent if c.get("name") == "face"]
-            self.assertTrue(any(f.get("expr") == "talk_happy" for f in faces))
-        finally:
-            await presence.close()
-
-    async def test_real_gateway_walk_during_talking_presence_face_releases_without_deadlocking_pong_update_or_stop(self):
-        from experiments.freestyle.neural_pose.presence import NeuralPosePresence
-        from gateway.environment_adapter.server import EnvironmentAdapter, EnvironmentAdapterConfig
-        from gateway.server.service import GatewayClock, GatewayService, GatewayServiceConfig
-        from protocol.control_v1 import (
-            BODY_CAPABILITIES_FEATURE,
-            BODY_COMMANDS_FEATURE,
-            COMMAND_DEADLINE_FEATURE,
-            FACE_FEEDBACK_FEATURE,
-            LOCOMOTION_FEATURE,
-            WALK_NOMINAL_FEATURE,
-            WALK_STEERING_FEATURE,
+        # Free-form description without structured intent keeps intent absent
+        free = translate_environment_action(
+            {"type": "requestMotion", "description": "do a playful spin"},
+            model="v2-12servo",
         )
-        import websockets
+        self.assertIsNotNone(free)
+        self.assertNotIn("intent", free.params)
 
-        now = [100.0]
-        clock = GatewayClock(monotonic_clock=lambda: now[0], wall_clock=lambda: 1796143344.0)
-        service = GatewayService(
-            GatewayServiceConfig(tokens={"ainekio-v2-sim": "sim-token"}),
-            clock_source=clock,
-        )
-        adapter = EnvironmentAdapter(
-            service,
-            EnvironmentAdapterConfig(token="bridge-secret", receipt_path=":memory:", robot_id="ainekio-v2-sim"),
-            clock=service.clock,
-        )
-        self.addCleanup(adapter.receipts.close)
-
-        class BridgeOutSocket:
-            closed = False
-
-            def __init__(self):
-                self.sent: list[dict] = []
-
-            async def send(self, raw: str):
-                self.sent.append(json.loads(raw))
-
-        bridge_ws = BridgeOutSocket()
-        adapter._websocket = bridge_ws
-
-        class SimRobotSocket:
-            def __init__(self):
-                self.closed = False
-                self.incoming: asyncio.Queue[str | None] = asyncio.Queue()
-                self.sent: list[dict] = []
-                self.welcomed = asyncio.Event()
-                self.pong_event = asyncio.Event()
-                self.face_set = asyncio.Event()
-                self.face_released = asyncio.Event()
-                self.incoming.put_nowait(
-                    json.dumps(
-                        {
-                            "t": "hello",
-                            "ver": 1,
-                            "fw": "virtual-v2-sim",
-                            "id": "ainekio-v2-sim",
-                            "auth": "sim-token",
-                            "model": "v2-12servo",
-                            "clock_ms": 164720,
-                            "features": [
-                                BODY_CAPABILITIES_FEATURE,
-                                BODY_COMMANDS_FEATURE,
-                                COMMAND_DEADLINE_FEATURE,
-                                FACE_FEEDBACK_FEATURE,
-                                LOCOMOTION_FEATURE,
-                                WALK_NOMINAL_FEATURE,
-                                WALK_STEERING_FEATURE,
-                                "room_chat_v1",
-                            ],
-                            "capabilities": {
-                                "motion": True,
-                                "display": True,
-                                "camera": True,
-                                "microphone": True,
-                                "speaker": True,
-                                "commands": ["stop", "say", "face", "stand", "walk", "backward", "left", "right"],
-                            },
-                        }
-                    )
-                )
-
-            async def recv(self):
-                item = await self.incoming.get()
-                if item is None:
-                    raise websockets.exceptions.ConnectionClosedOK(None, None)
-                return item
-
-            async def send(self, raw: str):
-                msg = json.loads(raw)
-                self.sent.append(msg)
-                if msg.get("t") == "welcome":
-                    self.welcomed.set()
-                elif msg.get("t") == "pong":
-                    self.pong_event.set()
-                elif msg.get("t") == "intent" and msg.get("name") == "face":
-                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
-                    self.incoming.put_nowait(json.dumps({"t": "done", "seq": msg["seq"]}))
-                    if msg.get("release") is True:
-                        self.face_released.set()
-                    elif msg.get("expr") == "talk_happy":
-                        self.face_set.set()
-                elif msg.get("t") == "intent" and msg.get("name") == "walk":
-                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
-                elif msg.get("t") == "stop":
-                    self.incoming.put_nowait(json.dumps({"t": "ack", "seq": msg["seq"]}))
-                    for prev in self.sent:
-                        if prev.get("t") == "intent" and prev.get("name") == "walk" and "update" not in prev:
-                            self.incoming.put_nowait(
-                                json.dumps({"t": "cancelled", "seq": prev["seq"], "code": "stop"})
-                            )
-
-            async def close(self, code: int = 1000, reason: str = ""):
-                self.closed = True
-                self.incoming.put_nowait(None)
-
-        sim_ws = SimRobotSocket()
-        presence = NeuralPosePresence(service, runtime=_DummyRuntime())
-        handler_task = asyncio.create_task(service.handler(sim_ws, "/robot"))
-        try:
-            await asyncio.wait_for(sim_ws.welcomed.wait(), 1.0)
-            await service.wait_connected("ainekio-v2-sim")
-            await asyncio.sleep(0.02)
-
-            # Seed sit joint feedback so talking presence claims foreground `talk_happy` face (`pr_*` token)
-            sit_deg = [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79]
-            sim_ws.incoming.put_nowait(
-                json.dumps(
-                    {
-                        "t": "event",
-                        "name": "imu",
-                        "data": {
-                            "boot_id": 1,
-                            "timestamp_us": 165000000,
-                            "age_us": 1000,
-                            "available": True,
-                            "fresh": True,
-                            "startup": False,
-                            "calibration_applied": True,
-                            "gyro_recovery": False,
-                            "acceleration_recovery": False,
-                            "accelerometer_ignored": False,
-                            "orientation_wxyz": [1.0, 0.0, 0.0, 0.0],
-                            "acceleration_m_s2": [0.0, 0.0, 9.81],
-                            "angular_rate_rad_s": [0.0, 0.0, 0.0],
-                            "joint_feedback": {
-                                "map": 2,
-                                "device_us": 165000000,
-                                "scan": 1,
-                                "scan_us": 18000,
-                                "revision": 1,
-                                "enabled": True,
-                                "usable_mask": 0xFFF,
-                                "commanded_mask": 0xFFF,
-                                "stalled_joints": 0,
-                                "calibrated_mask": 0xFFF,
-                                "unavailable_mask": 0,
-                                "clipped_mask": 0,
-                                "below_calibration_mask": 0,
-                                "above_calibration_mask": 0,
-                                "sampled_us": [165000000] * 12,
-                                "filtered_model_deg": sit_deg,
-                                "velocity_deg_s": [0.0] * 12,
-                                "commanded_model_deg": sit_deg,
-                            },
-                        },
-                    }
-                )
-            )
-            await asyncio.sleep(0.03)
-
-            # Activate external speech (`0feb57a3`) -> presence owns foreground `talk_happy` face
-            service.set_external_speech("ainekio-v2-sim", "0feb57a3", True, duration_ms=6392)
-            st = presence._state("ainekio-v2-sim")
-            presence._wake_events["ainekio-v2-sim"].set()
-            await asyncio.wait_for(sim_ws.face_set.wait(), 1.0)
-            self.assertTrue(st.foreground_face_owned)
-
-            # Dispatch continuous left-turn walk (`dd8e029a`) while foreground face is owned
-            move_action = {
-                "id": "dd8e029a-test",
-                "type": "move",
-                "direction": "left",
-                "continuous": True,
-                "forward": 0,
-                "turn": 100,
-                "locomotionGoal": {"degrees": 90, "kind": "relativeTurn", "tolerance": 8},
-                "sessionId": adapter.config.session_id,
-                "bodyLease": {"bodyId": "ainekio-01", "executionId": "exec-1", "generation": 1},
-            }
-            adapter.receipts.receive(
-                move_action,
-                {"id": "acc-1", "actionId": "dd8e029a-test", "type": "accepted", "message": "accepted", "timestamp": "2026-12-01T16:42:24Z"},
-            )
-            move_task = asyncio.create_task(adapter._process_environment_action(move_action))
-
-            # Presence must release its foreground face asynchronously on `_robot_loop` without deadlocking `_send_lock`
-            await asyncio.wait_for(sim_ws.face_released.wait(), 1.0)
-            self.assertFalse(st.foreground_face_owned)
-            self.assertEqual(presence.status()["robots"]["ainekio-v2-sim"]["mode"], "yielded")
-
-            # Incoming `ping` (`16:42:25.560Z`) must receive `pong` immediately without blocking reader
-            sim_ws.pong_event.clear()
-            now[0] += 0.4
-            sim_ws.incoming.put_nowait(json.dumps({"t": "ping", "clock_ms": 165720}))
-            await asyncio.wait_for(sim_ws.pong_event.wait(), 1.0)
-
-            # Steering update (`3986c2a0`) must be acknowledged promptly
-            await adapter._schedule_walk_update(
-                {
-                    "type": "environment.action.update",
-                    "version": 1,
-                    "sessionId": adapter.config.session_id,
-                    "gatewayInstance": service.instance_id,
-                    "robotId": "ainekio-v2-sim",
-                    "epoch": 1,
-                    "actionId": "dd8e029a-test",
-                    "bodyLease": move_action["bodyLease"],
-                    "revision": 1,
-                    "validForMs": 1000,
-                    "controls": {"speed": 100, "forward": 0, "turn": 100},
-                },
-                bridge_ws,
-            )
-            await asyncio.wait_for(adapter._walk_update_task, 1.0)
-            upd_res = next(m for m in reversed(bridge_ws.sent) if m.get("type") == "environment.action.update.result")
-            self.assertEqual(upd_res["status"], "acknowledged")
-
-            # Cancellation must dispatch `stop` and confirm original termination (`cancelled`, not `outcome_unknown`)
-            await asyncio.wait_for(
-                adapter._cancel_action(
-                    {
-                        "actionId": "dd8e029a-test",
-                        "cancellationId": "cancel-1",
-                        "bodyLease": move_action["bodyLease"],
-                        "reason": "Cancelled by Ainekio",
-                    }
-                ),
-                1.0,
-            )
-            await asyncio.wait_for(move_task, 1.0)
-            final_receipt = json.loads(adapter.receipts.action("dd8e029a-test")["result"])
-            self.assertEqual(final_receipt["type"], "cancelled")
-        finally:
-            await presence.close()
-            await sim_ws.close()
-            await asyncio.wait_for(handler_task, 2.0)
+        # Invalid preset or boolean masquerading as float is rejected cleanly
+        self.assertIsNone(translate_environment_action({"type": "requestMotion", "preset": "backflip"}))
+        self.assertIsNone(translate_environment_action({"type": "requestMotion", "yaw_deg": True}))
+        self.assertIsNone(translate_environment_action({"type": "requestMotion"}))
 
     async def test_virtual_simulation_body_executes_freestyle_motion_without_http_maintenance(self):
         from experiments.freestyle.compact_wire import ProgramEncoding, model_query
         from experiments.freestyle.motion_space import TOOLS
 
-        gw = _PresenceTestGateway()
+        gw = _LiveStreamTestGateway()
         orig_snapshot = gw.status_snapshot
 
         async def virtual_snapshot():

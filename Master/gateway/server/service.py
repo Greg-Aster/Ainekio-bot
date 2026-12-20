@@ -244,8 +244,6 @@ class GatewayConnection:
         self.speech_command_sequence: int | None = None
         self.profile = service.config.profile
         self.microphone_level = 0.0
-        self.speaker_level = 0.0
-        self.speaker_frame_at = 0.0
         self.audio_input: dict[str, object] | None = None
         self.audio_input_received_at = 0.0
         self.connected_at = service.clock()
@@ -972,14 +970,6 @@ class GatewayConnection:
     async def _send_speaker_frame(self, counter: int, payload: bytes, *, start_sequence: int) -> None:
         self._check_speaker_session(start_sequence)
         frame = encode_binary_frame(SPEAKER_PCM_FRAME_TYPE, counter, payload)
-        if len(payload) >= 2:
-            n_samp = len(payload) // 2
-            samples = struct.unpack(f"<{n_samp}h", payload[: n_samp * 2])
-            self.speaker_level = min(
-                1.0,
-                (math.sqrt(sum(s * s for s in samples) / n_samp) / 32768.0) * 4.5,
-            )
-            self.speaker_frame_at = self.service.clock()
         async with self._send_lock:
             self._check_speaker_session(start_sequence)
             await self.websocket.send(frame)
@@ -1482,7 +1472,6 @@ class GatewayService:
         self.token_store = token_store
         self._connections: dict[str, GatewayConnection] = {}
         self._external_speech: dict[str, dict[str, float]] = {}
-        self._external_speech_envelopes: dict[str, dict[str, tuple[float, tuple[float, ...]]]] = {}
         self._external_speech_callbacks: list[Callable[[str, int, bool], None]] = []
         self._epochs: dict[str, int] = {}
         self._lock = asyncio.Lock()
@@ -1668,7 +1657,8 @@ class GatewayService:
         await connection.wait_acknowledged(sequence, timeout=2.0)
 
     async def request_motion(self, name: str, *, robot_id: str | None = None,
-                             job_id: str | None = None, on_job=None) -> dict[str, object]:
+                             job_id: str | None = None, on_job=None,
+                             intent: Mapping[str, object] | None = None) -> dict[str, object]:
         """Submit a motion request to Freestyle; native commands are manual/primitives.
 
         The Body Control library selector affects its explicit manual controls,
@@ -1679,7 +1669,13 @@ class GatewayService:
         if self.freestyle_motion is None:
             raise GatewayError("Freestyle motion is not loaded")
         await self.ensure_normal_mode(robot_id=robot_id)
-        options = {"job_id": job_id, "on_start": on_job} if job_id is not None or on_job is not None else {}
+        options: dict[str, object] = {}
+        if job_id is not None:
+            options["job_id"] = job_id
+        if on_job is not None:
+            options["on_start"] = on_job
+        if intent is not None:
+            options["intent"] = intent
         result = await self.freestyle_motion(robot_id, name, execute=True, **options)
         return {"system": "freestyle", "jobId": result["job_id"], "state": "submitted"}
 
@@ -1850,33 +1846,6 @@ class GatewayService:
     def external_speech_active(self, robot_id: str) -> bool:
         return bool(self._external_speech.get(robot_id))
 
-    def speech_activity(self, robot_id: str) -> tuple[bool, float]:
-        """Return (speaking_active, live_speech_rms_0_to_1) across robot and host speakers."""
-        now = self.clock()
-        rms = 0.0
-        active = False
-        connection = self._connections.get(robot_id)
-        if connection is not None:
-            if connection._speaker_task is not None and not connection._speaker_task.done():
-                active = True
-                if now - connection.speaker_frame_at <= 0.15:
-                    rms = max(rms, float(connection.speaker_level))
-        owners = self._external_speech.get(robot_id)
-        if owners:
-            active = True
-            envelopes = self._external_speech_envelopes.get(robot_id) or {}
-            for owner, end_at in list(owners.items()):
-                if now <= end_at + 0.15:
-                    env = envelopes.get(owner)
-                    if env is not None:
-                        started_at, bins = env
-                        idx = int(max(0.0, now - started_at) / 0.05)
-                        if 0 <= idx < len(bins):
-                            rms = max(rms, float(bins[idx]))
-                    else:
-                        rms = max(rms, 0.45)
-        return active, rms
-
     def external_speech_remaining_ms(self, robot_id: str) -> int:
         owners = self._external_speech.get(robot_id)
         if not owners:
@@ -1897,34 +1866,17 @@ class GatewayService:
         active: bool,
         *,
         duration_ms: int = 0,
-        pcm: bytes | None = None,
     ) -> None:
         """Audio-only state notification. Never await transport or a body reply."""
         owners = self._external_speech.setdefault(robot_id, {})
-        envelopes = self._external_speech_envelopes.setdefault(robot_id, {})
         before = bool(owners)
         now = self.clock()
         if active:
             owners[owner] = now + duration_ms / 1000
-            if pcm and len(pcm) >= 2:
-                # 16 kHz 16-bit mono PCM -> 50 ms bins (800 samples = 1600 bytes per bin)
-                bin_bytes = 1600
-                bins: list[float] = []
-                for offset in range(0, len(pcm) - 1, bin_bytes):
-                    chunk = pcm[offset : offset + bin_bytes]
-                    cnt = len(chunk) // 2
-                    if cnt > 0:
-                        vals = struct.unpack(f"<{cnt}h", chunk[: cnt * 2])
-                        rms = min(1.0, (math.sqrt(sum(v * v for v in vals) / cnt) / 32768.0) * 4.5)
-                        bins.append(rms)
-                if bins:
-                    envelopes[owner] = (now, tuple(bins))
         else:
             owners.pop(owner, None)
-            envelopes.pop(owner, None)
         if not owners:
             self._external_speech.pop(robot_id, None)
-            self._external_speech_envelopes.pop(robot_id, None)
         if not before and not owners:
             return
         connection = self._connections.get(robot_id)

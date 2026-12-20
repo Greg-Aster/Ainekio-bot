@@ -156,7 +156,6 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self._camera_snapshots: dict[str, tuple[int, bytes, dict]] = {}
         gateway.subscribe_frames(self._record_camera_frame)
         self.freestyle_recorder = None
-        self.presence = None
         self.auto_calibration = AutoCalibrationManager(
             GatewayCalibrationTransport(gateway, lambda rid: self.token_store.snapshot().get(rid)),
             on_event=lambda ev, data: self.audit_log.record(ev, **data),
@@ -187,27 +186,6 @@ class DashboardHttpServer(ThreadingHTTPServer):
         finally:
             super().server_close()
 
-    def start_presence(self):
-        if self.presence is not None or not (FREESTYLE_ROOT / "neural_pose" / "presence.py").is_file():
-            return
-        presence_mod = freestyle_module("neural_pose.presence")
-        shared_runtime = getattr(self.freestyle, "neural_pose", None) if self.freestyle is not None else None
-        self.presence = presence_mod.NeuralPosePresence(
-            self.gateway,
-            runtime=shared_runtime,
-            initial_settings=self.control_settings.get("presence", {}),
-            freestyle_active_fn=lambda rid: bool(
-                self.freestyle is not None and self.freestyle.active.get(rid) in (self.freestyle.tasks or {})
-            ),
-            stop_latched_fn=lambda: bool(self.stop_latched),
-        )
-        threading.Thread(target=self.presence.runtime.load, name="neural-pose-warmup", daemon=True).start()
-
-    async def close_presence(self):
-        if self.presence is not None:
-            await self.presence.close()
-            self.presence = None
-
     def start_freestyle(self):
         if (FREESTYLE_ROOT / "bridge.py").is_file():
             self._setup_freestyle()
@@ -229,6 +207,9 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.gateway.freestyle_motion = self.freestyle.submit
         self.gateway.freestyle_result = self.freestyle.result
         self.gateway.freestyle_cancel = self.freestyle.cancel
+        neural_pose_runtime = getattr(self.freestyle, "neural_pose", None)
+        if neural_pose_runtime is not None:
+            threading.Thread(target=neural_pose_runtime.load, name="neural-pose-warmup", daemon=True).start()
 
     def motion_library(self):
         # HTTP worker threads own dataset I/O, never the gateway event loop.
@@ -290,38 +271,6 @@ class DashboardHttpServer(ThreadingHTTPServer):
         _atomic_secure_json(self.control_settings_path, saved)
         self.control_settings = saved
         self.gateway.body_events.configure(robot_id, settings)
-        return {"robot_id": robot_id, "settings": settings}
-
-    async def presence_status(self):
-        if self.presence is not None:
-            return self.presence.status()
-        presence_mod = freestyle_module("neural_pose.presence")
-        saved = self.control_settings.get("presence", {})
-        return {
-            "defaults": dict(presence_mod.PRESENCE_DEFAULTS),
-            "policy_loaded": False,
-            "policy_path": None,
-            "robots": {
-                rid: {"settings": presence_mod.validate_presence_settings(cfg), "mode": "standby"}
-                for rid, cfg in saved.items()
-            },
-        }
-
-    async def handle_presence(self, payload):
-        presence_mod = freestyle_module("neural_pose.presence")
-        robot_id = _required_string(payload, "robot_id")
-        op = _optional_string(payload, "op") or "configure"
-        if op != "configure":
-            raise ValueError("op must be configure")
-        raw_settings = payload.get("settings")
-        if self.presence is not None:
-            settings = self.presence.configure(robot_id, raw_settings)
-        else:
-            settings = presence_mod.validate_presence_settings(raw_settings)
-        saved = {**self.control_settings, "presence": {
-            **self.control_settings.get("presence", {}), robot_id: settings}}
-        _atomic_secure_json(self.control_settings_path, saved)
-        self.control_settings = saved
         return {"robot_id": robot_id, "settings": settings}
 
     async def request_body_wake(self, robot_id):
@@ -719,7 +668,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         **self.server.control_settings.get("depth_motion", {}),
                     },
                     "body_events": self.server.call_gateway(self.server.body_event_status()),
-                    "presence": self.server.call_gateway(self.server.presence_status()),
                     "person_recognition": self.server.call_gateway(self.server.person_status()),
                     "recognition": self.server.call_gateway(self.server.recognition_status()),
                     "simulation": self.server.simulation.status(
@@ -1114,8 +1062,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/body-events":
             return self.server.call_gateway(self.server.set_body_events(
                 _required_string(payload, "robot_id"), payload.get("settings")))
-        if path == "/api/presence":
-            return self.server.call_gateway(self.server.handle_presence(payload))
         if path == "/api/body-events/good-morning":
             return self.server.call_gateway(self.server.request_body_wake(_required_string(payload, "robot_id")))
         if path == "/api/recognition":

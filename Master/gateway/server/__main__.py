@@ -374,8 +374,6 @@ async def _run_production(args: argparse.Namespace) -> None:
                 adapter.locomotion_measurement = camera.locomotion_measurement
                 adapter.selected_ground_range = camera.selected_ground_range
                 adapter.depth_demand = camera.depth_demand
-        if hasattr(dashboard, "start_presence"):
-            dashboard.start_presence()
         service.subscribe_events(dashboard.restore_camera)
 
         async def route(websocket: object, path: str) -> None:
@@ -497,19 +495,15 @@ async def _run_production(args: argparse.Namespace) -> None:
                             await aclose_adapter()
                     finally:
                         try:
-                            if dashboard is not None and hasattr(dashboard, "close_presence"):
-                                await dashboard.close_presence()
+                            if dashboard is not None:
+                                await dashboard.close_freestyle()
                         finally:
                             try:
-                                if dashboard is not None:
-                                    await dashboard.close_freestyle()
+                                if camera is not None:
+                                    await camera.aclose()
                             finally:
-                                try:
-                                    if camera is not None:
-                                        await camera.aclose()
-                                finally:
-                                    if dashboard is not None:
-                                        await dashboard.host_audio.close()
+                                if dashboard is not None:
+                                    await dashboard.host_audio.close()
 
 
 def _seed_environment_token(token_store: RobotTokenStore) -> None:

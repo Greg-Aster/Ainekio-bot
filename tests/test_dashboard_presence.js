@@ -60,10 +60,8 @@ function fixture() {
     },
   };
   const source = fs.readFileSync(path.join(__dirname, '../Master/gateway/dashboard/static/dashboard.js'), 'utf8')
-    .replace('  if (!setupLogin()) {', `  globalThis.presenceTest = {
-      setup: setupPresenceControls,
+    .replace('  if (!setupLogin()) {', `  globalThis.cockpitStreamTest = {
       setupCockpit,
-      render: renderPresence,
       renderStream: renderCockpitStream,
       select(id) { selectedRobotId = id; },
       csrf(value) { csrfToken = value; },
@@ -72,45 +70,10 @@ function fixture() {
     if (false) {`);
   vm.createContext(context);
   vm.runInContext(source, context);
-  context.presenceTest.setup();
-  context.presenceTest.select('p4');
-  context.presenceTest.csrf('fixture-csrf');
-  const payload = {
-    presence: {
-      defaults,
-      policy_loaded: true,
-      policy_path: '/tmp/neural-pose-active/policy.onnx',
-      robots: {
-        p4: {
-          settings: defaults,
-          mode: 'speaking',
-          active_expression: 'talk_happy',
-          speech_rms: 0.62,
-          stalled_released: false,
-          last_error: null,
-        },
-      },
-    },
-  };
-  const entry = { connection_state: 'online', status: {} };
-  context.presenceTest.render(payload, entry);
-  return { node, requests, api: context.presenceTest, payload, entry };
+  context.cockpitStreamTest.select('p4');
+  context.cockpitStreamTest.csrf('fixture-csrf');
+  return { node, requests, api: context.cockpitStreamTest };
 }
-
-test('cockpit talking presence toggle saves enabled state and reflects speaking and calibration modes', async () => {
-  const f = fixture();
-  assert.equal(f.node('cockpit-presence-toggle').checked, true);
-  assert.equal(f.node('cockpit-presence-state').textContent, 'On · mode: speaking');
-
-  f.node('cockpit-presence-toggle').checked = false;
-  await f.node('cockpit-presence-toggle').fire('change');
-  assert.equal(f.requests.length, 1);
-  assert.equal(f.requests[0].url, '/api/presence');
-  assert.deepEqual(f.requests[0].body, { op: 'configure', robot_id: 'p4', settings: { enabled: false } });
-
-  f.api.render(f.payload, { connection_state: 'online', mode: 'calibrate', status: {} });
-  assert.match(f.node('cockpit-presence-state').textContent, /paused · calibration/);
-});
 
 test('cockpit stream panel renders MetaHuman messages on the right HUD, toggles visibility, and clears cleanly', async () => {
   const f = fixture();

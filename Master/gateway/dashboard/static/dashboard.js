@@ -25,7 +25,6 @@
   let bodyEventsRobot = null;
   let bodyEventsEdited = false;
   let bodyEventsSaving = false;
-  let presenceSaving = false;
   let cockpitStreamOpen = readLocal("ainekio-cockpit-stream-open", true) !== false;
   const cockpitStreamClearedIds = new Set();
   let cockpitStreamLastSignature = "";
@@ -3379,55 +3378,6 @@
     });
   }
 
-  function renderPresence(payload, entry) {
-    const toggle = byId("cockpit-presence-toggle");
-    if (!toggle) return;
-    const presence = payload.presence || {};
-    const robotState = (selectedRobotId && presence.robots?.[selectedRobotId]) || null;
-    const settings = robotState?.settings || presence.defaults;
-    const inCalibrateMode = entry?.mode === "calibrate";
-    const effectiveMode = inCalibrateMode ? "paused · calibration" : (robotState?.mode || "standby");
-    toggle.disabled = !selectedRobotId || presenceSaving;
-    if (settings && !presenceSaving) {
-      toggle.checked = settings.enabled === true;
-      text("cockpit-presence-state", settings.enabled === true
-        ? `On · mode: ${effectiveMode}`
-        : "Off · stationary while talking");
-    }
-  }
-
-  async function savePresenceSettings(settings, toastMessage = null) {
-    if (!selectedRobotId || presenceSaving) return;
-    const robotId = selectedRobotId;
-    presenceSaving = true;
-    try {
-      await request("/api/presence", {
-        method: "POST",
-        body: JSON.stringify({ op: "configure", robot_id: robotId, settings }),
-      });
-      if (robotId === selectedRobotId && toastMessage) {
-        showResult(toastMessage);
-      }
-    } catch (error) {
-      showResult(error.message, true);
-    } finally {
-      presenceSaving = false;
-      void refreshStatus();
-    }
-  }
-
-  function setupPresenceControls() {
-    const toggle = byId("cockpit-presence-toggle");
-    if (!toggle) return;
-    toggle.addEventListener("change", () => {
-      const enabled = toggle.checked;
-      return savePresenceSettings(
-        { enabled },
-        enabled ? "Talking presence enabled" : "Talking presence disabled",
-      );
-    });
-  }
-
   function renderBodyEvents(payload, entry) {
     const form = byId("body-events-form");
     if (bodyEventsRobot !== selectedRobotId) {
@@ -3594,7 +3544,6 @@
     updateRobotSelect(robotIds);
     const entry = selectedRobotId ? robots[selectedRobotId] : null;
     renderBodyEvents(payload, entry);
-    renderPresence(payload, entry);
     renderPeople(payload.person_recognition, recognition?.observation);
     if (cameraSettingsRobotId !== selectedRobotId) {
       text("depth-sample-status", "");
@@ -5148,7 +5097,6 @@
     const session = await request("/api/session");
     csrfToken = session.csrf;
     setupSensingControls();
-    setupPresenceControls();
     byId("robot-select").addEventListener("change", (event) => {
       availableBodyCommands = [];
       selectedRobotId = event.target.value || null;

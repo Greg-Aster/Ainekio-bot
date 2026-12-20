@@ -17,13 +17,71 @@ except ModuleNotFoundError:
     torch = None  # type: ignore[assignment]
 
 from .contract import JOINTS, LEGS, POSE_FOOT_SCALE_MM
+from ..face_contract import available_faces
 
 ROOT = Path(__file__).resolve().parents[3]
 GEOMETRY_PATH = ROOT / "Slave/software/models/v2-12servo/geometry.json"
 DEFAULT_ENV_JSON = ROOT / "build/neural-gait/microduck-v20-studya-p4/environment.json"
 STAND_ANGLES_DEG = (0.0, -5.46, -62.08) * 4
+SIT_ANGLES_DEG = (0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 0.0, 13.74, -65.79, 0.0, 13.74, -65.79)
+CROUCH_ANGLES_DEG = (0.0, -21.5, -36.0) * 4
+REST_ANGLES_DEG = (0.0, -21.8, 19.98) * 4
+LAY_DOWN_ANGLES_DEG = (-28.0, 33.34, 50.91) * 4
+
+PARAMETERIZED_MOTION_PRESETS = (
+    "stand",
+    "sit",
+    "crouch",
+    "lay_down",
+    "rest",
+    "orient",
+    "head_tilt",
+    "nod",
+    "perk_up",
+    "wave",
+    "bow",
+    "stretch",
+    "shrug",
+)
+MOTION_INTENT_FIELDS = frozenset(
+    {
+        "preset",
+        "yaw_deg",
+        "pitch_deg",
+        "roll_deg",
+        "dz_mm",
+        "side",
+        "cycles",
+        "hold_s",
+        "speed_pct",
+        "face",
+    }
+)
+_VALID_FACES: frozenset[str] | None = None
 
 CAD_LEG_ORDER = ("rear_left", "rear_right", "front_left", "front_right")
+
+
+def _valid_face_set() -> frozenset[str]:
+    global _VALID_FACES
+    if _VALID_FACES is None:
+        _VALID_FACES = frozenset(available_faces())
+    return _VALID_FACES
+
+
+def classify_posture_stance(angles_deg: list[float] | tuple[float, ...]) -> str:
+    """Classify current 12-joint configuration into `stand`, `sit`, `crouch`, or `prone`."""
+    if len(angles_deg) != 12:
+        return "stand"
+    rear_cr = 0.5 * (float(angles_deg[2]) + float(angles_deg[5]))
+    front_cr = 0.5 * (float(angles_deg[8]) + float(angles_deg[11]))
+    if rear_cr > -22.0 and front_cr > -22.0:
+        return "prone"
+    if rear_cr > -28.0 and (front_cr <= -35.0 or (front_cr - rear_cr) <= -20.0):
+        return "sit"
+    if -48.0 <= rear_cr <= -22.0 and -48.0 <= front_cr <= -22.0:
+        return "crouch"
+    return "stand"
 
 
 def usable_joint_angles_deg(observation: dict) -> list[float]:
@@ -233,7 +291,7 @@ class _FastNumPyBody:
         q = np.stack((np.arctan2(hs, hc), self._wrap(np.arctan2(dz - self.O[1], dx - self.O[0]) - self.a0), theta), axis=-1)
         return q, valid & crank_ok & (zz >= 0.0) & (ok0 | ok1)
 
-    def bounded(self, q_in: np.ndarray):
+    def bounded(self, q_in: np.ndarray, max_iters: int = 8):
         outside = np.any((q_in < self.low) | (q_in > self.high), axis=-1)
         if not np.any(outside):
             _, valid = self.forward(q_in)
@@ -244,7 +302,7 @@ class _FastNumPyBody:
         shape = (8,) + (1,) * (q.ndim - 1) + (1,)
         fracs = self.projection_fractions.reshape(shape)
         active = outside.copy()
-        for _ in range(8):
+        for _ in range(max_iters):
             position, valid = self.forward(q)
             error = target - position
             cost = np.sum(error * error, axis=-1)
@@ -304,7 +362,13 @@ class _FastNumPyBody:
             (pulse >= 1.0) & (pulse <= 65535.0), axis=-1
         )
 
-    def continuous_decode_rad(self, actions_np: np.ndarray, grid_steps: int = 65, sub_steps: int = 17) -> np.ndarray:
+    def continuous_decode_rad(
+        self,
+        actions_np: np.ndarray,
+        grid_steps: int = 65,
+        sub_steps: int = 17,
+        bounded_iters: int = 8,
+    ) -> np.ndarray:
         act = np.asarray(actions_np, dtype=np.float64).reshape(-1, 4, 3)
         bsz = act.shape[0]
         scale43 = self.scale.reshape(1, 1, 1, 3)
@@ -340,7 +404,7 @@ class _FastNumPyBody:
         # 2. Single electrical-stop projection at the connected geometric endpoint (at most 1 bounded call)
         inb = np.all((q_geom >= self.low) & (q_geom <= self.high), axis=-1)
         if not np.all(inb):
-            proj, pok = self.bounded(q_geom)
+            proj, pok = self.bounded(q_geom, max_iters=bounded_iters)
             q_cand = np.where(inb[..., None], q_geom, proj)
             cand_ok = np.where(inb, True, pok) & self._pulse_valid(q_cand)
         else:
@@ -923,7 +987,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
             physical_start_deg = list(raw_initial_deg) if not posture_initialized else list(cursor_deg)
             from_nonstanding = False
             if not posture_initialized:
-                if name == "body" and _is_nonstanding_posture(raw_initial_deg):
+                if name == "body" and classify_posture_stance(raw_initial_deg) == "prone":
                     cursor_deg, _ = manifold.project_angles_deg(STAND_ANGLES_DEG)
                     from_nonstanding = True
                 elif _is_nonstanding_posture(raw_initial_deg):
@@ -1015,3 +1079,587 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
         raise ValueError(f"Unsupported operation in neural pose sequencer: {name}")
 
     return segments
+
+
+def _finite_number(value: object, field_name: str) -> float:
+    if type(value) not in (int, float) or not math.isfinite(float(value)):
+        raise ValueError(f"{field_name} must be a finite number")
+    return float(value)
+
+
+def validate_motion_intent(raw: dict | None) -> dict[str, object] | None:
+    """Validate and normalize a structured conversational NeuralPose intent.
+
+    Returns `None` when no structured preset or attitude coordinate is present.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("intent must be an object")
+    unknown = set(raw) - MOTION_INTENT_FIELDS
+    if unknown:
+        raise ValueError(f"Unknown motion intent fields: {', '.join(sorted(unknown))}")
+
+    out: dict[str, object] = {}
+    if raw.get("preset") is not None:
+        if not isinstance(raw["preset"], str):
+            raise ValueError("preset must be a string")
+        preset = raw["preset"].strip().lower().replace("-", "_").replace(" ", "_")
+        if preset:
+            if preset not in PARAMETERIZED_MOTION_PRESETS:
+                raise ValueError(f"Unsupported motion intent preset: {preset}")
+            out["preset"] = preset
+
+    for num_key in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm", "hold_s", "speed_pct"):
+        if raw.get(num_key) is not None:
+            val = _finite_number(raw[num_key], num_key)
+            if num_key == "hold_s" and not (0.0 <= val <= 10.0):
+                raise ValueError("hold_s must be between 0 and 10 seconds")
+            if num_key == "speed_pct" and not (10.0 <= val <= 100.0):
+                raise ValueError("speed_pct must be between 10 and 100")
+            out[num_key] = val
+
+    if raw.get("cycles") is not None:
+        if type(raw["cycles"]) is not int or not (1 <= raw["cycles"] <= 6):
+            raise ValueError("cycles must be an integer between 1 and 6")
+        out["cycles"] = int(raw["cycles"])
+
+    if raw.get("side") is not None:
+        if not isinstance(raw["side"], str):
+            raise ValueError("side must be left or right")
+        side = raw["side"].strip().lower()
+        if side:
+            if side not in ("left", "right"):
+                raise ValueError("side must be left or right")
+            out["side"] = side
+
+    if raw.get("face") is not None:
+        if not isinstance(raw["face"], str):
+            raise ValueError("face must be a string")
+        expr = raw["face"].strip()
+        if expr:
+            if expr not in _valid_face_set():
+                raise ValueError(f"Unsupported face expression: {expr}")
+            out["face"] = expr
+
+    has_primary = "preset" in out or any(k in out for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    return out if has_primary else None
+
+
+def describe_motion_intent(intent: dict[str, object]) -> str:
+    """Deterministic human-readable summary for episodes/recordings when description is omitted."""
+    preset = str(intent.get("preset") or "orient")
+    parts: list[str] = []
+    for key, label in (("yaw_deg", "yaw"), ("pitch_deg", "pitch"), ("roll_deg", "roll"), ("dz_mm", "dz")):
+        if key in intent:
+            parts.append(f"{label}={float(intent[key]):.1f}")
+    if "side" in intent:
+        parts.append(f"side={intent['side']}")
+    if "cycles" in intent:
+        parts.append(f"cycles={intent['cycles']}")
+    return f"{preset} ({', '.join(parts)})" if parts else preset
+
+
+def _anchor_state_fast(fb: _FastNumPyBody, base_deg: list[float] | tuple[float, ...]) -> tuple[np.ndarray, np.ndarray]:
+    cache = getattr(fb, "_anchor_state_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(fb, "_anchor_state_cache", cache)
+    key = tuple(round(float(v), 3) for v in base_deg)
+    entry = cache.get(key)
+    if entry is None:
+        q_seed = np.deg2rad(np.asarray(key, dtype=np.float64).reshape(1, 4, 3))
+        q_clamped = np.clip(q_seed, fb.low[None, ...], fb.high[None, ...])
+        q_seed_b, _ = fb.bounded(q_clamped, max_iters=3)
+        feet_np, _ = fb.forward(q_seed_b)
+        entry = (q_seed_b[0], feet_np[0])
+        cache[key] = entry
+    return entry
+
+
+def _decode_local_feet_batch_fast(
+    fb: _FastNumPyBody,
+    desired_feet_batch: np.ndarray,
+    q_anchor_43: np.ndarray,
+) -> np.ndarray:
+    """Decode `(N, 4, 3)` foot targets near `q_anchor_43` in < 0.4 ms, falling back to ray decode if disconnected."""
+    bsz = desired_feet_batch.shape[0]
+    norm_batch = np.clip((desired_feet_batch - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0)
+    clamped_feet = fb.origin[None, ...] + norm_batch * fb.scale[None, ...]
+    q_inv, geom_ok = fb.inverse(clamped_feet)
+    branch_ok = geom_ok & (np.amax(np.abs(q_inv - q_anchor_43[None, ...]), axis=-1) <= math.radians(55.0))
+    if np.all(branch_ok):
+        inb = np.all((q_inv >= fb.low[None, ...]) & (q_inv <= fb.high[None, ...]), axis=-1)
+        if np.all(inb):
+            q_cand = q_inv
+        else:
+            proj, pok = fb.bounded(q_inv, max_iters=2)
+            q_cand = np.where(inb[..., None], q_inv, proj)
+            if not np.all(np.where(inb, True, pok)):
+                return fb.continuous_decode_rad(norm_batch.reshape(bsz, 12), grid_steps=17, sub_steps=9, bounded_iters=2)
+        if np.all(fb._pulse_valid(q_cand)):
+            return q_cand.reshape(bsz, 12)
+    return fb.continuous_decode_rad(norm_batch.reshape(bsz, 12), grid_steps=17, sub_steps=9, bounded_iters=2)
+
+
+def _resolve_spatial_deg_batch_fast(
+    manifold: PoseManifold,
+    base_deg: list[float] | tuple[float, ...],
+    transforms: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+    *,
+    live_body=None,
+) -> list[list[float]]:
+    """< 0.5 ms vectorized pure-NumPy 4-bar manifold solver for 1..N attitude transforms around `base_deg`."""
+    fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
+    q_anchor_43, feet_43 = _anchor_state_fast(fb, base_deg)
+    pivot = getattr(manifold, "_pivot_np", None)
+    if pivot is None:
+        pivot = np.asarray(
+            manifold.geometry.get("continuous_walk", {}).get("body_rotation_pivot_mm", [0.0, 0.0, 65.0]),
+            dtype=np.float64,
+        )
+        setattr(manifold, "_pivot_np", pivot)
+
+    n = len(transforms)
+    desired_batch = np.empty((n, 4, 3), dtype=np.float64)
+    for idx, (translation_mm, rotation_deg) in enumerate(transforms):
+        tx, ty, tz = translation_mm
+        rx, ry, rz = (
+            math.radians(rotation_deg[0]),
+            math.radians(rotation_deg[1]),
+            math.radians(rotation_deg[2]),
+        )
+        cx, sx = math.cos(rx), math.sin(rx)
+        cy, sy = math.cos(ry), math.sin(ry)
+        cz, sz = math.cos(rz), math.sin(rz)
+        rot = np.array(
+            (
+                (cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx),
+                (sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx),
+                (-sy, cy * sx, cy * cx),
+            ),
+            dtype=np.float64,
+        )
+        diff = feet_43 - np.array((tx, ty, tz), dtype=np.float64)[None, :] - pivot[None, :]
+        desired_batch[idx] = pivot[None, :] + diff @ rot
+
+    q_dec = _decode_local_feet_batch_fast(fb, desired_batch, q_anchor_43)
+    return np.round(np.rad2deg(q_dec), 3).tolist()
+
+
+def _resolve_spatial_deg_fast(
+    manifold: PoseManifold,
+    base_deg: list[float] | tuple[float, ...],
+    *,
+    translation_mm: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    live_body=None,
+) -> list[float]:
+    return _resolve_spatial_deg_batch_fast(
+        manifold,
+        base_deg,
+        [(translation_mm, rotation_deg)],
+        live_body=live_body,
+    )[0]
+
+
+def _project_angles_fast(
+    manifold: PoseManifold,
+    angles_deg: list[float] | tuple[float, ...],
+    *,
+    live_body=None,
+) -> list[float]:
+    fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
+    q_anchor_43, pts_43 = _anchor_state_fast(fb, angles_deg)
+    q_dec = _decode_local_feet_batch_fast(fb, pts_43[None, ...], q_anchor_43)
+    return np.round(np.rad2deg(q_dec[0]), 3).tolist()
+
+
+def _pose_op(angles_deg: list[float], speed_pct: float, *, joints: list[str] | None = None, taper_deg: float = 2.0) -> dict:
+    return {
+        "name": "pose",
+        "arguments": {
+            "joints": list(JOINTS) if joints is None else list(joints),
+            "angles_deg": [round(float(v), 3) for v in angles_deg],
+            "reference": "absolute",
+            "speed_pct": round(float(speed_pct), 1),
+            "taper_deg": round(float(taper_deg), 1),
+        },
+    }
+
+
+def _face_op(expr: str) -> dict:
+    return {"name": "face", "arguments": {"expr": expr}}
+
+
+def _hold_op(seconds: float) -> dict:
+    return {"name": "hold", "arguments": {"seconds": round(max(0.02, float(seconds)), 2)}}
+
+
+def compile_parameterized_intent(
+    intent: dict[str, object],
+    observation: dict,
+    manifold: PoseManifold,
+    *,
+    live_body=None,
+) -> dict[str, object]:
+    """Compile a structured conversational NeuralPose intent in < 2 ms without LLM calls.
+
+    Sign conventions (matching Environment Mode perception & V2 body axes):
+    - `yaw_deg`:   `+left / -right` (matches `perception.objects[].bearing_deg`)
+    - `pitch_deg`: `+up / -down` (mapped to `ry = -pitch_deg` around V2 `+Y` left axis)
+    - `roll_deg`:  `+right / -left` curious head/torso roll (`rx = +roll_deg`)
+    - `dz_mm`:     `+up / -down` vertical torso shift in mm
+    """
+    normalized = validate_motion_intent(intent)
+    if normalized is None:
+        raise ValueError("Motion intent requires a preset or attitude offset (yaw_deg, pitch_deg, roll_deg, dz_mm)")
+
+    live_deg = usable_joint_angles_deg(observation)
+    current_stance = classify_posture_stance(live_deg)
+    preset = str(normalized.get("preset") or "orient")
+    speed_pct = float(normalized.get("speed_pct", 70.0))
+    hold_s = float(normalized["hold_s"]) if "hold_s" in normalized else None
+    explicit_face = str(normalized["face"]) if "face" in normalized else None
+
+    has_attitude = any(k in normalized for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    raw_yaw = float(normalized.get("yaw_deg", 0.0))
+    raw_pitch = float(normalized.get("pitch_deg", 0.0))
+    raw_roll = float(normalized.get("roll_deg", 0.0))
+    raw_dz = float(normalized.get("dz_mm", 0.0))
+
+    stance_anchors: dict[str, tuple[float, ...]] = {
+        "stand": STAND_ANGLES_DEG,
+        "sit": SIT_ANGLES_DEG,
+        "crouch": CROUCH_ANGLES_DEG,
+        "rest": REST_ANGLES_DEG,
+        "lay_down": LAY_DOWN_ANGLES_DEG,
+    }
+
+    def clamp_for_stance(stance_name: str, y: float, p: float, r: float, dz: float) -> tuple[float, float, float, float]:
+        if stance_name == "sit":
+            return (
+                max(-15.0, min(15.0, y)),
+                max(-10.0, min(10.0, p)),
+                max(-9.0, min(9.0, r)),
+                max(-10.0, min(10.0, dz)),
+            )
+        return (
+            max(-20.0, min(20.0, y)),
+            max(-12.0, min(12.0, p)),
+            max(-10.0, min(10.0, r)),
+            max(-18.0, min(14.0, dz)),
+        )
+
+    # 1. Explicit stance transitions (`stand`, `sit`, `crouch`, `lay_down`, `rest`)
+    if preset in ("stand", "sit", "crouch", "lay_down", "rest"):
+        target_stance = "prone" if preset in ("lay_down", "rest") else preset
+        face_expr = explicit_face or preset
+        if preset == "stand" and not has_attitude:
+            prog: list[dict] = [_face_op(face_expr), {"name": "stand", "arguments": {}}]
+            if hold_s and hold_s > 0.0:
+                prog.append(_hold_op(hold_s))
+            return {
+                "program": prog,
+                "stance": current_stance,
+                "target_stance": "stand",
+                "intent": normalized,
+            }
+        base_anchor = stance_anchors[preset]
+        if preset in ("stand", "sit", "crouch") and has_attitude:
+            cy, cp, cr, cdz = clamp_for_stance(preset, raw_yaw, raw_pitch, raw_roll, raw_dz)
+            goal_deg = _resolve_spatial_deg_fast(
+                manifold,
+                base_anchor,
+                translation_mm=(0.0, 0.0, cdz),
+                rotation_deg=(cr, -cp, cy),
+                live_body=live_body,
+            )
+        else:
+            goal_deg = _project_angles_fast(manifold, base_anchor, live_body=live_body)
+
+        prog = [_face_op(face_expr)]
+        if preset == "lay_down" and current_stance in ("stand", "sit"):
+            crouch_deg = _project_angles_fast(manifold, CROUCH_ANGLES_DEG, live_body=live_body)
+            prog.append(_pose_op(crouch_deg, min(70.0, speed_pct)))
+        prog.append(_pose_op(goal_deg, speed_pct))
+        if hold_s and hold_s > 0.0:
+            prog.append(_hold_op(hold_s))
+        return {
+            "program": prog,
+            "stance": current_stance,
+            "target_stance": target_stance,
+            "intent": normalized,
+        }
+
+    # 2. Stance-preserving conversational attitudes & gestures (never force an unrequested stand-up from sit!)
+    if current_stance == "sit":
+        active_stance = "sit"
+        base_anchor = SIT_ANGLES_DEG
+    elif current_stance == "crouch":
+        active_stance = "crouch"
+        base_anchor = CROUCH_ANGLES_DEG
+    elif current_stance == "prone":
+        # Full-limb gestures (`wave`, `bow`, `stretch`) require grounded clearance;
+        # subtle conversational cues (`orient`, `head_tilt`, `nod`, `perk_up`, `shrug`) stay low in crouch/rest.
+        if preset in ("wave", "bow", "stretch"):
+            active_stance = "stand"
+            base_anchor = STAND_ANGLES_DEG
+        else:
+            active_stance = "crouch"
+            base_anchor = CROUCH_ANGLES_DEG
+    else:
+        active_stance = "stand"
+        base_anchor = STAND_ANGLES_DEG
+
+    side = str(normalized.get("side") or ("left" if raw_yaw > 4.0 else "right"))
+
+    if preset == "head_tilt":
+        default_roll = 6.5 if side == "right" else -6.5
+        eff_roll = raw_roll if "roll_deg" in normalized else default_roll
+        eff_pitch = raw_pitch if "pitch_deg" in normalized else 3.0
+        eff_dz = raw_dz if "dz_mm" in normalized else 2.5
+        cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, eff_pitch, eff_roll, eff_dz)
+        target_deg = _resolve_spatial_deg_fast(
+            manifold,
+            base_anchor,
+            translation_mm=(0.0, 0.0, cdz),
+            rotation_deg=(cr, -cp, cy),
+            live_body=live_body,
+        )
+        prog = [_face_op(explicit_face or "curious"), _pose_op(target_deg, speed_pct)]
+        if hold_s and hold_s > 0.0:
+            prog.append(_hold_op(hold_s))
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "perk_up":
+        eff_pitch = raw_pitch if "pitch_deg" in normalized else 5.0
+        eff_dz = raw_dz if "dz_mm" in normalized else (6.0 if active_stance == "sit" else 9.0)
+        cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, eff_pitch, raw_roll, eff_dz)
+        target_deg = _resolve_spatial_deg_fast(
+            manifold,
+            base_anchor,
+            translation_mm=(0.0, 0.0, cdz),
+            rotation_deg=(cr, -cp, cy),
+            live_body=live_body,
+        )
+        prog = [_face_op(explicit_face or "happy"), _pose_op(target_deg, speed_pct)]
+        if hold_s and hold_s > 0.0:
+            prog.append(_hold_op(hold_s))
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, raw_pitch, raw_roll, raw_dz)
+
+    if preset == "orient":
+        settled_target_deg = _resolve_spatial_deg_fast(
+            manifold,
+            base_anchor,
+            translation_mm=(0.0, 0.0, cdz),
+            rotation_deg=(cr, -cp, cy),
+            live_body=live_body,
+        )
+        default_face = (
+            explicit_face
+            or ("curious" if abs(cr) >= 3.5 or cp >= 4.0 else ("sit" if active_stance == "sit" else "stand"))
+        )
+        prog = [_face_op(default_face), _pose_op(settled_target_deg, speed_pct)]
+        if hold_s and hold_s > 0.0:
+            prog.append(_hold_op(hold_s))
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "nod":
+        cycles = int(normalized.get("cycles", 1))
+        nod_amp = 6.5 if active_stance == "sit" else 7.0
+        _, down_p, _, down_dz = clamp_for_stance(active_stance, cy, cp - nod_amp, cr, cdz - 2.5)
+        _, up_p, _, up_dz = clamp_for_stance(active_stance, cy, cp + nod_amp * 0.75, cr, cdz + 2.0)
+        settled_target_deg, down_deg, up_deg = _resolve_spatial_deg_batch_fast(
+            manifold,
+            base_anchor,
+            [
+                ((0.0, 0.0, cdz), (cr, -cp, cy)),
+                ((0.0, 0.0, down_dz), (cr, -down_p, cy)),
+                ((0.0, 0.0, up_dz), (cr, -up_p, cy)),
+            ],
+            live_body=live_body,
+        )
+        nod_spd = min(100.0, max(60.0, speed_pct))
+        prog = [_face_op(explicit_face or "nod")]
+        for c_idx in range(cycles):
+            prog.append(_pose_op(down_deg, nod_spd, taper_deg=1.0))
+            if c_idx < cycles - 1:
+                prog.append(_pose_op(up_deg, nod_spd, taper_deg=1.0))
+        prog.append(_pose_op(settled_target_deg, nod_spd, taper_deg=2.0))
+        if hold_s and hold_s > 0.0:
+            prog.append(_hold_op(hold_s))
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "shrug":
+        _, up_p, _, up_dz = clamp_for_stance(active_stance, cy, cp + 3.0, cr, cdz + 7.5)
+        settled_target_deg, shrug_deg = _resolve_spatial_deg_batch_fast(
+            manifold,
+            base_anchor,
+            [
+                ((0.0, 0.0, cdz), (cr, -cp, cy)),
+                ((0.0, 0.0, up_dz), (cr, -up_p, cy)),
+            ],
+            live_body=live_body,
+        )
+        for leg_i, sh_idx in ((2, 6), (3, 9)):
+            lo_deg = PoseManifold.SHOULDER_MECHANICAL_LIMITS_DEG[leg_i][0]
+            shrug_deg[sh_idx] = round(max(lo_deg, shrug_deg[sh_idx] - 10.0), 3)
+        prog = [
+            _face_op(explicit_face or "shrug"),
+            _pose_op(shrug_deg, min(100.0, max(65.0, speed_pct))),
+            _hold_op(hold_s if hold_s is not None else 0.35),
+            _pose_op(settled_target_deg, speed_pct),
+        ]
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "wave":
+        cycles = int(normalized.get("cycles", 2))
+        leg = f"front_{side}"
+        leg_joint_names = [f"{leg}_shoulder", f"{leg}_carrier", f"{leg}_crank"]
+        wave_spd = min(100.0, max(65.0, speed_pct))
+        if active_stance == "sit":
+            settled_target_deg = _resolve_spatial_deg_fast(
+                manifold,
+                base_anchor,
+                translation_mm=(0.0, 0.0, cdz),
+                rotation_deg=(cr, -cp, cy),
+                live_body=live_body,
+            )
+            # Seated native front-paw wave: rear sit brace stays grounded; zero stand-up!
+            prog = [
+                _face_op(explicit_face or "wave"),
+                _pose_op([-25.0, 46.0, 14.0], wave_spd, joints=leg_joint_names, taper_deg=1.0),
+                {
+                    "name": "oscillate",
+                    "arguments": {
+                        "joint": f"{leg}_shoulder",
+                        "amplitude_deg": 20.0,
+                        "cycles": cycles,
+                        "speed_pct": wave_spd,
+                        "taper_deg": 0.0,
+                    },
+                },
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "sit"),
+            ]
+        else:
+            sign = 1.0 if side == "left" else -1.0
+            dx, dy = -8.0, (-8.0 if side == "left" else 8.0)
+            settled_target_deg, shift_deg = _resolve_spatial_deg_batch_fast(
+                manifold,
+                STAND_ANGLES_DEG,
+                [
+                    ((0.0, 0.0, cdz), (cr, -cp, cy)),
+                    ((dx, dy, 0.0), (0.0, 0.0, cy * 0.5)),
+                ],
+                live_body=live_body,
+            )
+            prog = [
+                _face_op(explicit_face or "wave"),
+                _pose_op(shift_deg, wave_spd),
+                {
+                    "name": "feet",
+                    "arguments": {
+                        "legs": [leg],
+                        "offsets_mm": [[20.0, round(sign * 18.0, 1), 50.0]],
+                        "speed_pct": wave_spd,
+                        "taper_deg": 0.0,
+                    },
+                },
+                {
+                    "name": "oscillate",
+                    "arguments": {
+                        "joint": f"{leg}_shoulder",
+                        "amplitude_deg": 20.0,
+                        "cycles": cycles,
+                        "speed_pct": wave_spd,
+                        "taper_deg": 0.0,
+                    },
+                },
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "stand"),
+            ]
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "bow":
+        if active_stance == "sit":
+            _, bow_p, _, bow_dz = clamp_for_stance("sit", cy, cp - 9.5, cr, cdz - 5.0)
+            settled_target_deg, bow_deg = _resolve_spatial_deg_batch_fast(
+                manifold,
+                SIT_ANGLES_DEG,
+                [
+                    ((0.0, 0.0, cdz), (cr, -cp, cy)),
+                    ((0.0, 0.0, bow_dz), (cr, -bow_p, cy)),
+                ],
+                live_body=live_body,
+            )
+            prog = [
+                _face_op(explicit_face or "bow"),
+                _pose_op(bow_deg, speed_pct),
+                _hold_op(hold_s if hold_s is not None else 0.7),
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "sit"),
+            ]
+        else:
+            settled_target_deg = _resolve_spatial_deg_fast(
+                manifold,
+                base_anchor,
+                translation_mm=(0.0, 0.0, cdz),
+                rotation_deg=(cr, -cp, cy),
+                live_body=live_body,
+            )
+            bow_raw = [0.0, 12.0, -68.0, 0.0, 12.0, -68.0, 0.0, -21.0, -28.0, 0.0, -21.0, -28.0]
+            bow_deg = _resolve_spatial_deg_fast(
+                manifold,
+                bow_raw,
+                translation_mm=(0.0, 0.0, 0.0),
+                rotation_deg=(0.0, 0.0, cy),
+                live_body=live_body,
+            )
+            prog = [
+                _face_op(explicit_face or "bow"),
+                _pose_op(bow_deg, speed_pct),
+                _hold_op(hold_s if hold_s is not None else 0.85),
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "stand"),
+            ]
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    if preset == "stretch":
+        settled_target_deg = _resolve_spatial_deg_fast(
+            manifold,
+            base_anchor,
+            translation_mm=(0.0, 0.0, cdz),
+            rotation_deg=(cr, -cp, cy),
+            live_body=live_body,
+        )
+        if active_stance == "sit":
+            stretch_raw = list(SIT_ANGLES_DEG)
+            stretch_raw[6:12] = [-14.0, 44.0, 20.0, -14.0, 44.0, 20.0]
+            stretch_deg = _project_angles_fast(manifold, stretch_raw, live_body=live_body)
+            prog = [
+                _face_op(explicit_face or "stretch"),
+                _pose_op(stretch_deg, max(45.0, speed_pct - 10.0)),
+                _hold_op(hold_s if hold_s is not None else 0.9),
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "sit"),
+            ]
+        else:
+            stage1 = _project_angles_fast(
+                manifold,
+                [0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 48.0, 32.0, 0.0, 48.0, 32.0],
+                live_body=live_body,
+            )
+            prog = [
+                _face_op(explicit_face or "stretch"),
+                _pose_op(stage1, max(45.0, speed_pct - 10.0)),
+                _hold_op(hold_s if hold_s is not None else 1.0),
+                _pose_op(settled_target_deg, speed_pct),
+                _face_op(explicit_face or "stand"),
+            ]
+        return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
+
+    raise ValueError(f"Unsupported motion intent preset: {preset}")

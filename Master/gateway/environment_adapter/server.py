@@ -924,7 +924,7 @@ class EnvironmentAdapter:
                 try:
                     if robot_id:
                         self.gateway.set_external_speech(
-                            robot_id, owner, True, duration_ms=(len(speech.pcm) + 31) // 32, pcm=speech.pcm
+                            robot_id, owner, True, duration_ms=(len(speech.pcm) + 31) // 32
                         )
                     if self._computer_device:
                         await play_computer_speech(speech.pcm, device=self._computer_device)
@@ -1121,8 +1121,17 @@ class EnvironmentAdapter:
                     return self.receipts.dispatch(action_id, {"jobId": job_id, "robotId": robot_id,
                         "epoch": robot_epoch, "kind": "freestyle", "gatewayInstance": self.gateway.instance_id},
                         check_interpretation_owner)
-                submission = await self.gateway.request_motion(translated.params["description"], robot_id=robot_id,
-                    job_id=action_id, on_job=remember_job if receipt is not None else None)
+                motion_opts: dict[str, object] = {
+                    "robot_id": robot_id,
+                    "job_id": action_id,
+                    "on_job": remember_job if receipt is not None else None,
+                }
+                if translated.params.get("intent") is not None:
+                    motion_opts["intent"] = translated.params["intent"]
+                submission = await self.gateway.request_motion(
+                    str(translated.params["description"]),
+                    **motion_opts,
+                )
                 result = await self._await_motion_with_stall_abort(
                     action_id,
                     robot_id,

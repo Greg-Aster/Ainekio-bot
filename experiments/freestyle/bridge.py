@@ -8,6 +8,7 @@ import inspect
 import json
 import multiprocessing
 from pathlib import Path
+import time
 from uuid import uuid4
 
 from .generator import async_remote_generate
@@ -15,6 +16,12 @@ from .recordings import read_records
 from .observations import feedback_geometry
 from .program import JOINTS, calibrated_positions, compile_motion, packets, gait_intents
 from .neural_pose.executor import NeuralPoseRuntime, execute_neural_pose_program
+from .neural_pose.goals import (
+    PoseManifold,
+    compile_parameterized_intent,
+    describe_motion_intent,
+    validate_motion_intent,
+)
 
 OWNER = contextvars.ContextVar('freestyle_job', default=None)
 
@@ -29,6 +36,7 @@ class Bridge:
         self._custom_compiler = compiler is not None
         self.compiler = compiler or self._compile_motion
         self.neural_pose = neural_pose_runtime or NeuralPoseRuntime()
+        self._intent_manifold: PoseManifold | None = None
         self.compiler_pool = None
         self.trajectory_cleanups = set()
         self.feedback_syncs = set()
@@ -253,8 +261,21 @@ class Bridge:
             source={'kind':'correction_trial', 'original_job_id':correction['job_id'],
                     'review_id':review_id})
 
+    def _manifold_for_intent(self) -> PoseManifold:
+        loaded = self.neural_pose.load()
+        if loaded is not None:
+            return loaded[1]
+        if self._intent_manifold is None:
+            self._intent_manifold = PoseManifold()
+        return self._intent_manifold
+
     async def submit(self, robot, request, execute=False, *, job_id=None, on_start=None,
-                     program=None, source=None, start_index=0):
+                     program=None, source=None, start_index=0, intent=None):
+        validated_intent = validate_motion_intent(dict(intent)) if intent is not None else None
+        if intent is not None and validated_intent is None:
+            raise ValueError('Motion intent requires a preset or attitude offset')
+        if (not isinstance(request, str) or not request.strip()) and validated_intent is not None:
+            request = describe_motion_intent(validated_intent)
         setting = self.settings.get(robot, {'endpoint': 'http://127.0.0.1:8794'})
         previous = self.active.get(robot)
         job_id = job_id or uuid4().hex
@@ -268,6 +289,8 @@ class Bridge:
                    'epoch': epoch, 'state': 'generating', 'history': [], 'programs': [], 'receipts': []}
             if program is not None:
                 job.update(supplied_program=copy.deepcopy(program), source=copy.deepcopy(source), start_index=start_index)
+            if validated_intent is not None:
+                job['intent'] = copy.deepcopy(validated_intent)
             self.jobs[job_id] = job
             self.record(job, 'job_started', job)
             if execute:
@@ -360,12 +383,38 @@ class Bridge:
         speed = snapshot.get('motion_speed') or await self.gateway.body_motion_speed('get',robot_id=robot)
         home, commanded = calibrated_positions(calibration)
         joints = {j:{'home_deg':home[j], 'commanded_model_deg':commanded[j]} for j in JOINTS}
+        ram_sensor = None
         if snapshot.get('virtual'):
-            sensor = self.gateway.body_sensor_observation(robot)
+            ram_sensor = self.gateway.body_sensor_observation(robot)
+        elif hasattr(self.gateway, 'body_sensor_observation'):
+            imu_snap = ((snapshot.get('status') or {}).get('imu')) or {}
+            recv_mono = imu_snap.get('received_monotonic_s')
+            clock_fn = getattr(self.gateway, 'clock', None)
+            if (
+                imu_snap.get('fresh') is not False
+                and isinstance(recv_mono, (int, float))
+                and callable(clock_fn)
+                and (clock_fn() - float(recv_mono)) <= 1.0
+            ):
+                try:
+                    candidate = self.gateway.body_sensor_observation(robot)
+                except Exception:
+                    candidate = None
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get('epoch') in (None, snapshot['epoch'])
+                    and isinstance(candidate.get('joints'), dict)
+                    and len(candidate['joints']) >= len(JOINTS)
+                ):
+                    ram_sensor = candidate
+        if ram_sensor is not None:
+            if not snapshot.get('virtual') and self.synced_feedback_epochs.get(robot) != snapshot['epoch']:
+                await self._sync_neural_pose_servo_feedback(robot, epoch=snapshot['epoch'])
+            sensor = ram_sensor
             fb_meta = dict(sensor.get('feedback') or {})
             health = fb_meta.get('health') or {}
             cal_mask = int(health.get('calibrated_mask', 0))
-            status = (await self.gateway.status_snapshot())['robots'][robot].get('status') or {}
+            status = snapshot.get('status') or {}
             tol_us = (((status.get('balance') or {}).get('joint_feedback') or {}).get('tolerance_us')
                       or ((status.get('imu') or {}).get('joint_feedback') or {}).get('tolerance_us')
                       or (180.0 if fb_meta.get('enabled') else None))
@@ -381,13 +430,13 @@ class Bridge:
                 s_joint = (sensor.get('joints') or {}).get(j) or {}
                 mapping = next(v for v in calibration['joints'] if v['id']==idx)
                 cal = bool(cal_mask & (1 << idx))
-                measured = s_joint.get('filtered_model_deg')
+                measured = s_joint.get('filtered_model_deg', s_joint.get('model_deg'))
                 geom = feedback_geometry(mapping, {'id': idx, 'calibrated': cal, 'points': points}, fb_geom)
                 faults = list(s_joint.get('feedback_faults') if 'feedback_faults' in s_joint else geom.get('feedback_faults', []))
                 in_range = cal and not any(f in ('below_calibration', 'above_calibration', 'clipped') for f in faults)
                 joints[j].update({
                     **geom,
-                    'model_deg': measured,
+                    'model_deg': s_joint.get('model_deg', measured),
                     'filtered_model_deg': measured,
                     'commanded_model_deg': s_joint.get('commanded_model_deg', commanded[j]),
                     'velocity_deg_s': s_joint.get('velocity_deg_s', 0.0),
@@ -472,14 +521,51 @@ class Bridge:
             job['observation'] = obs
             if 'initial_observation' not in job:
                 job['initial_observation'] = copy.deepcopy(obs)
-            request = {'request':job['request'],'observation':obs,'event':None,'history':job['history']}
+            request = {
+                'request': job['request'],
+                'observation': obs,
+                'event': None,
+                'history': job['history'],
+                **({'intent': copy.deepcopy(job['intent'])} if 'intent' in job else {}),
+            }
             generation_index = len(job['programs'])
             supplied = 'supplied_program' in job and not job['programs']
+            local_fast_path = supplied
             self.record(job, 'correction_trial_requested' if supplied else 'generation_requested',
                         {'generation_index':generation_index, 'execute':job['execute'],
                          'request':request, **({'source':job['source']} if supplied else {})})
             if supplied:
                 result = {'program':copy.deepcopy(job['supplied_program']), 'source':job['source']}
+            elif 'intent' in job and generation_index == 0:
+                t0 = time.perf_counter()
+                manifold = self._manifold_for_intent()
+                snap = await self.gateway.status_snapshot()
+                cal_joints = (((snap.get('robots') or {}).get(robot) or {}).get('calibration') or {}).get('joints')
+                live_body = manifold.body_for_calibration(cal_joints)
+                compiled_intent = compile_parameterized_intent(
+                    job['intent'],
+                    obs,
+                    manifold,
+                    live_body=live_body,
+                )
+                elapsed_s = time.perf_counter() - t0
+                source_meta = {
+                    'kind': 'parameterized_neural_pose_intent',
+                    'stance': compiled_intent['stance'],
+                    'target_stance': compiled_intent['target_stance'],
+                    'intent': copy.deepcopy(compiled_intent['intent']),
+                }
+                result = {
+                    'program': copy.deepcopy(compiled_intent['program']),
+                    'source': source_meta,
+                    'generator': {
+                        'model_alias': 'neural-pose-manifold-intent',
+                        'provider': 'pose-manifold',
+                        **source_meta,
+                    },
+                    'elapsed_s': elapsed_s,
+                }
+                local_fast_path = True
             else:
                 resolved_posture = None
                 if generation_index == 0 and self.named_posture_resolver is not None:
@@ -499,6 +585,7 @@ class Bridge:
                         },
                         'elapsed_s': 0.0,
                     }
+                    local_fast_path = True
                 elif self.generate is async_remote_generate:
                     result = await self.generate(setting['endpoint'],request,job_id=job['id'])
                 else:
@@ -510,10 +597,16 @@ class Bridge:
             if not job['execute']:
                 job['state']='generated';return
             job['remaining_program'] = copy.deepcopy(result['program'])
-            # Generation survives robot session changes. Compile its result
-            # from current measurements, not the pre-inference body pose.
-            obs = await self.connected_observation(job)
-            job['observation'] = obs
+            # Generation survives robot session changes. Re-sample after external
+            # inference; skip duplicate RPCs when resolved in <2 ms in the same epoch.
+            if local_fast_path:
+                cur_robot = (await self.gateway.status_snapshot())['robots'].get(robot)
+                if not cur_robot or not cur_robot.get('connected', True) or cur_robot.get('epoch') != obs['epoch']:
+                    obs = await self.connected_observation(job)
+                    job['observation'] = obs
+            else:
+                obs = await self.connected_observation(job)
+                job['observation'] = obs
             job['state']='executing'
             program = result['program']
             if self._use_neural_pose(obs):

@@ -8,6 +8,37 @@ from gateway.body_capabilities import CRAB_DIRECTIONS
 from protocol.control_v1 import ProtocolValidationError, validate_walk_controls
 
 LOCOMOTION_GAIT_COMMANDS = frozenset({"walk", "backward", "left", "right", "crawl", "run", *CRAB_DIRECTIONS})
+PARAMETERIZED_MOTION_PRESETS = frozenset(
+    {
+        "stand",
+        "sit",
+        "crouch",
+        "lay_down",
+        "rest",
+        "orient",
+        "head_tilt",
+        "nod",
+        "perk_up",
+        "wave",
+        "bow",
+        "stretch",
+        "shrug",
+    }
+)
+REQUEST_MOTION_INTENT_FIELDS = frozenset(
+    {
+        "preset",
+        "yaw_deg",
+        "pitch_deg",
+        "roll_deg",
+        "dz_mm",
+        "side",
+        "cycles",
+        "hold_s",
+        "speed_pct",
+        "face",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -31,9 +62,7 @@ def _translate_environment_action(action: Mapping[str, object], *, model: str | 
         raise ProtocolValidationError("type:detach")
     action_type = _normalized(action.get("type"))
     if action_type == "requestmotion":
-        description = action.get("description")
-        return (BridgeAction("request_motion", "requestMotion", {"description": description.strip()})
-                if isinstance(description, str) and description.strip() else None)
+        return _translate_request_motion(action)
     if action_type == "faceexpression":
         expression = action.get("expression")
         if action.get("displayRelease") is not True and (not isinstance(expression, str) or not expression.strip()):
@@ -57,6 +86,90 @@ def _translate_environment_action(action: Mapping[str, object], *, model: str | 
     if action_type == "move":
         return _translate_move(action, model=model)
     return None
+
+
+def _translate_request_motion(action: Mapping[str, object]) -> BridgeAction | None:
+    raw_desc = action.get("description")
+    if raw_desc is not None and not isinstance(raw_desc, str):
+        raise ProtocolValidationError("type:description")
+    description = raw_desc.strip() if isinstance(raw_desc, str) else ""
+
+    raw_intent: dict[str, object] = {}
+    nested = action.get("intent")
+    if nested is not None:
+        if not isinstance(nested, Mapping):
+            raise ProtocolValidationError("type:intent")
+        unknown_nested = set(nested) - REQUEST_MOTION_INTENT_FIELDS
+        if unknown_nested:
+            raise ProtocolValidationError("unknown:intent")
+        raw_intent.update(nested)
+    for key in REQUEST_MOTION_INTENT_FIELDS:
+        if key in action and action[key] is not None:
+            raw_intent[key] = action[key]
+
+    intent: dict[str, object] = {}
+    if raw_intent:
+        if raw_intent.get("preset") is not None:
+            if not isinstance(raw_intent["preset"], str):
+                raise ProtocolValidationError("type:preset")
+            preset = raw_intent["preset"].strip().lower().replace("-", "_").replace(" ", "_")
+            if preset:
+                if preset not in PARAMETERIZED_MOTION_PRESETS:
+                    raise ProtocolValidationError("enum:preset")
+                intent["preset"] = preset
+        for num_key in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm", "hold_s", "speed_pct"):
+            if raw_intent.get(num_key) is not None:
+                val = raw_intent[num_key]
+                if type(val) not in (int, float) or not math.isfinite(float(val)):
+                    raise ProtocolValidationError(f"type:{num_key}")
+                fval = float(val)
+                if num_key == "hold_s" and not (0.0 <= fval <= 10.0):
+                    raise ProtocolValidationError("range:hold_s")
+                if num_key == "speed_pct" and not (10.0 <= fval <= 100.0):
+                    raise ProtocolValidationError("range:speed_pct")
+                intent[num_key] = fval
+        if raw_intent.get("cycles") is not None:
+            cval = raw_intent["cycles"]
+            if type(cval) is not int or not (1 <= cval <= 6):
+                raise ProtocolValidationError("range:cycles")
+            intent["cycles"] = int(cval)
+        if raw_intent.get("side") is not None:
+            if not isinstance(raw_intent["side"], str):
+                raise ProtocolValidationError("type:side")
+            side = raw_intent["side"].strip().lower()
+            if side:
+                if side not in ("left", "right"):
+                    raise ProtocolValidationError("enum:side")
+                intent["side"] = side
+        if raw_intent.get("face") is not None:
+            if not isinstance(raw_intent["face"], str) or not raw_intent["face"].strip():
+                raise ProtocolValidationError("type:face")
+            intent["face"] = raw_intent["face"].strip()
+
+    has_structured = "preset" in intent or any(k in intent for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    if not has_structured:
+        if raw_intent:
+            # Modifier-only fields without preset/attitude nor free-form description are invalid when description empty
+            if not description:
+                return None
+        elif not description:
+            return None
+        return BridgeAction("request_motion", "requestMotion", {"description": description})
+
+    if not description:
+        preset_label = str(intent.get("preset") or "orient")
+        parts = [
+            f"{label}={float(intent[k]):.1f}"
+            for k, label in (("yaw_deg", "yaw"), ("pitch_deg", "pitch"), ("roll_deg", "roll"), ("dz_mm", "dz"))
+            if k in intent
+        ]
+        if "side" in intent:
+            parts.append(f"side={intent['side']}")
+        if "cycles" in intent:
+            parts.append(f"cycles={intent['cycles']}")
+        description = f"{preset_label} ({', '.join(parts)})" if parts else preset_label
+
+    return BridgeAction("request_motion", "requestMotion", {"description": description, "intent": intent})
 
 
 def _translate_move(action: Mapping[str, object], *, model: str | None = None) -> BridgeAction | None:
