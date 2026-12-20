@@ -375,6 +375,10 @@ let lastMotionSeq = 0;
 let lastNominalSample = 0;
 let lastFaceName = "default";
 let lastFaceToken = "";
+let lastFaceStyle: "visor" | "cyclops" | "retro_oled" | "mecha_slit" | "aperture" =
+	"visor";
+let lastFaceHueDeg = -1;
+let lastFaceTintAll = false;
 const batteryVoltage = 8.15;
 
 // Embedded production Neural Gait (MicroDuck) & Neural Pose (v7-hysteresis) runtime
@@ -1137,6 +1141,9 @@ async function handleSetRobot(
 	}
 	activeRobotModel = robotModel;
 	fw?._virtual_body_set_face_style?.(robotModel === "v3" ? 1 : 0);
+	lastFaceStyle = robotModel === "v3" ? "cyclops" : "visor";
+	lastFaceHueDeg = -1;
+	lastFaceTintAll = false;
 	lastFaceHash = 0;
 	await loadMujocoModel(
 		obstacles,
@@ -3007,6 +3014,9 @@ function stepV1ControlFrame(): void {
 			token: lastFaceToken,
 			talking: mediaTalking,
 			listening: mediaCapturing,
+			style: lastFaceStyle,
+			hueDeg: lastFaceHueDeg,
+			tintAll: lastFaceTintAll,
 		},
 		camera: {
 			enabled: cameraEnabled,
@@ -3517,6 +3527,9 @@ function stepV3ControlFrame(): void {
 			token: lastFaceToken,
 			talking: mediaTalking,
 			listening: mediaCapturing,
+			style: lastFaceStyle,
+			hueDeg: lastFaceHueDeg,
+			tintAll: lastFaceTintAll,
 		},
 		camera: {
 			enabled: cameraEnabled,
@@ -3702,6 +3715,9 @@ function stepOpenRobotControlFrame(openInst: OpenRobotInstance): void {
 			token: lastFaceToken,
 			talking: mediaTalking,
 			listening: mediaCapturing,
+			style: lastFaceStyle,
+			hueDeg: lastFaceHueDeg,
+			tintAll: lastFaceTintAll,
 		},
 		camera: {
 			enabled: cameraEnabled,
@@ -4081,6 +4097,9 @@ function stepControlFrame(): void {
 			token: lastFaceToken,
 			talking: mediaTalking,
 			listening: mediaCapturing,
+			style: lastFaceStyle,
+			hueDeg: lastFaceHueDeg,
+			tintAll: lastFaceTintAll,
 		},
 		camera: {
 			enabled: cameraEnabled,
@@ -4904,14 +4923,31 @@ self.addEventListener(
 					// virtual_body_receive can return either a single JSON object or a JSON array of replies
 					try {
 						const parsed = JSON.parse(raw) as unknown;
-						if (Array.isArray(parsed)) {
-							for (const item of parsed) {
-								out.push(
-									typeof item === "string" ? item : JSON.stringify(item),
-								);
+						const items = Array.isArray(parsed) ? parsed : [parsed];
+						for (const item of items) {
+							if (item && typeof item === "object") {
+								const obj = item as Record<string, unknown>;
+								if (obj.t === "status") {
+									if (
+										obj.face_style === "visor" ||
+										obj.face_style === "cyclops" ||
+										obj.face_style === "retro_oled" ||
+										obj.face_style === "mecha_slit" ||
+										obj.face_style === "aperture"
+									) {
+										lastFaceStyle = obj.face_style;
+									}
+									if (typeof obj.face_hue === "number") {
+										lastFaceHueDeg = obj.face_hue;
+									}
+									if (typeof obj.face_tint_all === "boolean") {
+										lastFaceTintAll = obj.face_tint_all;
+									}
+								}
 							}
-						} else {
-							out.push(raw);
+							out.push(
+								typeof item === "string" ? item : JSON.stringify(item),
+							);
 						}
 					} catch {
 						out.push(raw);

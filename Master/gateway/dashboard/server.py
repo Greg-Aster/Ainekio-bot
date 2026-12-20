@@ -80,6 +80,8 @@ STATIC_FILES = {
     "/cockpit": ("dashboard.html", "text/html; charset=utf-8", True),
     "/login": ("login.html", "text/html; charset=utf-8", False),
     "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8", False),
+    "/assets/face-theme.js": ("face-theme.js", "text/javascript; charset=utf-8", False),
+    "/assets/face-preview.wasm": ("face-preview.wasm", "application/wasm", False),
     "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8", False),
 }
 # Generated from the same face definitions and C renderer used by the P4.
@@ -1646,7 +1648,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:",
         )
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")

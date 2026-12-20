@@ -220,6 +220,7 @@
     byId("face-preview").src = `/assets/faces/${face.name}.webp`;
     byId("face-preview").alt = `${face.label} expression preview`;
     text("face-preview-name", face.label);
+    window.AinekioFaceTheme?.setExpression?.(face.name);
     document.querySelectorAll("[data-face-expression]").forEach((button) =>
       button.setAttribute("aria-pressed", String(button.dataset.faceExpression === face.name)));
     const robot = selectedRobotId;
@@ -244,7 +245,10 @@
     faceAvailable = available;
     // This gallery previews the P4's wide color library. Legacy S3 V1 retains its
     // manual asset control rather than presenting color previews it cannot display.
-    byId("faces-section").hidden = Boolean(entry && entry.model !== "v2-12servo" && !(entry.features || []).includes("face_feedback_v1"));
+    byId("faces-section").hidden = Boolean(entry && entry.model !== "v2-12servo" &&
+      !(entry.features || []).includes("face_feedback_v1") &&
+      !(entry.features || []).includes("face_style_v1"));
+    window.AinekioFaceTheme?.syncRobot?.(entry, available, selectedRobotId);
     document.querySelectorAll("[data-face-expression]").forEach((button) => {
       button.disabled = !available;
     });
@@ -254,6 +258,11 @@
   }
 
   async function setupFaceLibrary() {
+    window.AinekioFaceTheme?.init?.({
+      sendFaceTheme: (params, description, isCurrent) =>
+        command("/api/intent", { name: "face", params }, description, isCurrent),
+      getSelectedRobotId: () => selectedRobotId,
+    });
     byId("face-search").addEventListener("input", filterFaces);
     byId("face-group").addEventListener("change", filterFaces);
     try {
@@ -278,6 +287,7 @@
         byId("face-library").append(button);
       }
       faceLibraryReady = true;
+      window.AinekioFaceTheme?.setCatalog?.(faceCatalog);
       text("face-count", `${faceCatalog.length} expressions`);
       text("face-library-status", faceAvailable ? `${faceCatalog.length} expressions · no movement required` : "Connect a robot to select an expression.");
       filterFaces();

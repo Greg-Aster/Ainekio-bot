@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Ainekio Body Control</title>
     <link rel="stylesheet" href="/assets/dashboard.css">
+    <script src="/assets/face-theme.js" defer></script>
     <script src="/assets/dashboard.js" defer></script>
   </head>
   <body class="dashboard-page">
@@ -515,10 +516,46 @@
           <span id="face-count" class="muted">Expression previews</span>
         </div>
         <p class="muted">Select an expression to display it without moving the robot. The next motion can change the face.</p>
+        <div id="face-theme-controls" class="face-theme-panel" role="region" aria-label="Face skin and accent theme">
+          <div class="face-theme-header">
+            <span class="face-theme-title">LCD skin &amp; accent theme</span>
+            <span id="face-theme-save-badge" class="face-save-badge" role="status" aria-live="polite">Local preview</span>
+          </div>
+          <div class="face-style-segmented" role="group" aria-label="Procedural face skin">
+            <button type="button" class="face-style-chip" data-face-style="visor" aria-pressed="true">Visor (V2)</button>
+            <button type="button" class="face-style-chip" data-face-style="cyclops" aria-pressed="false">Cyclops (V3)</button>
+            <button type="button" class="face-style-chip" data-face-style="retro_oled" aria-pressed="false">Retro OLED (V1)</button>
+            <button type="button" class="face-style-chip" data-face-style="mecha_slit" aria-pressed="false">Mecha Slit</button>
+            <button type="button" class="face-style-chip" data-face-style="aperture" aria-pressed="false">Aperture</button>
+          </div>
+          <div class="face-accent-controls">
+            <div class="face-hue-presets" role="group" aria-label="Accent hue presets">
+              <button type="button" class="face-hue-chip" data-face-hue-preset="-1" aria-pressed="true">Auto</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="190" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(190 95% 55%)" aria-hidden="true"></span>Cyan</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="38" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(38 95% 55%)" aria-hidden="true"></span>Amber</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="145" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(145 85% 50%)" aria-hidden="true"></span>Emerald</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="215" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(215 95% 60%)" aria-hidden="true"></span>Cobalt</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="275" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(275 90% 65%)" aria-hidden="true"></span>Violet</button>
+              <button type="button" class="face-hue-chip" data-face-hue-preset="350" aria-pressed="false"><span class="face-hue-dot" style="background:hsl(350 90% 58%)" aria-hidden="true"></span>Crimson</button>
+            </div>
+            <label class="face-hue-slider-wrap" for="face-hue-slider">
+              <span>Hue</span>
+              <input id="face-hue-slider" type="range" min="0" max="359" step="1" value="190">
+              <output id="face-hue-value" for="face-hue-slider">Auto</output>
+            </label>
+            <button id="face-hue-auto" type="button" class="face-hue-reset">Reset Auto</button>
+            <div class="face-tint-segmented" role="group" aria-label="Color tint scope">
+              <button type="button" data-face-tint-all="false" aria-pressed="true" title="Tint identity cyan/teal/blue while keeping semantic emotion colors">Identity</button>
+              <button type="button" data-face-tint-all="true" aria-pressed="false" title="Apply monochrome tint across all expressions and accents">Monochrome</button>
+            </div>
+          </div>
+        </div>
         <div class="faces-workspace">
           <div class="face-viewer">
+            <canvas id="face-preview-canvas" width="320" height="170" hidden aria-label="Live procedural LCD face preview"></canvas>
             <img id="face-preview" src="/assets/faces/default.webp" alt="Resting expression preview" width="320" height="170">
             <p id="face-preview-name">Default</p>
+            <label class="face-talk-preview"><input id="face-preview-talking" type="checkbox"><span>Preview speaking animation</span></label>
             <p id="face-library-status" class="field-help" role="status" aria-live="polite">Loading expressions…</p>
           </div>
           <div class="face-browser">

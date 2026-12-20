@@ -47,6 +47,7 @@ from protocol.control_v1 import (
     CAMERA_MOTION_EXPOSURE_FEATURE,
     AUDIO_INPUT_FEATURE,
     FACE_FEEDBACK_FEATURE,
+    FACE_STYLE_FEATURE,
     BODY_CALIBRATION_FEATURE,
     STORAGE_CONTROL_FEATURE,
     ROBOT_SETTINGS_FEATURE,
@@ -787,10 +788,15 @@ class GatewayConnection:
             }.get(message.get("t"))
             if message.get("t") == "intent":
                 capability = {"face": "display", "say": "speaker"}.get(message.get("name"))
-                if message.get("name") == "face" and any(
-                    key in message for key in ("token", "if_token", "timeout_ms", "background", "release")
-                ) and FACE_FEEDBACK_FEATURE not in self.features:
-                    raise GatewayError("Timed/releasable expressions require face_feedback_v1 firmware")
+                if message.get("name") == "face":
+                    if any(
+                        key in message for key in ("token", "if_token", "timeout_ms", "background", "release")
+                    ) and FACE_FEEDBACK_FEATURE not in self.features:
+                        raise GatewayError("Timed/releasable expressions require face_feedback_v1 firmware")
+                    if any(
+                        key in message for key in ("style", "hue_deg", "tint_all", "save")
+                    ) and FACE_STYLE_FEATURE not in self.features:
+                        raise GatewayError("Face skins and hue controls require face_style_v1 firmware")
             if self.is_p4_body and capability and (
                 self.capabilities is None or self.capabilities.get(capability) is not True
             ):

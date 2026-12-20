@@ -38,6 +38,13 @@ static ainekio_p4_calibration_t calibration;
 /* Full-parity simulator peripheral & face state (inert when full_parity=false). */
 static bool full_parity;
 static int sim_face_style;
+static int16_t sim_face_hue_deg = -1;
+static bool sim_face_tint_all;
+static bool sim_face_style_saved;
+static bool sim_has_saved_face_theme;
+static int sim_saved_face_style;
+static int16_t sim_saved_face_hue_deg = -1;
+static bool sim_saved_face_tint_all;
 static ainekio_p4_media_status_t sim_media;
 static ainekio_body_state_t sim_system_state=AINEKIO_STATE_IDLE;
 static float sim_battery_voltage=8.15F;
@@ -263,8 +270,9 @@ static size_t append_sim_motion_diagnostics(char *text,size_t capacity,size_t le
     const ainekio_p4_gyro_calibration_status_t gyro=ainekio_p4_imu_status().gyro_calibration;
     const char *face_name=ainekio_face_name(sim_shown_face);
     if(!face_name)face_name="default";
+    const char *style_name=ainekio_face_style_name((ainekio_face_style_t)sim_face_style);
     const int added=snprintf(text+length-1U,capacity-length+1U,
-        ",\"face\":\"%s\""
+        ",\"face\":\"%s\",\"face_style\":\"%s\",\"face_hue\":%d,\"face_tint_all\":%s,\"face_style_saved\":%s"
         ",\"gait_cadence\":{\"automatic_run\":%s,\"cycles_s\":%.6g,\"requested_cycles_s\":%.6g,\"stride_percent\":%.6g,\"requested_stride_percent\":%.6g},\"speed_limited\":%s,\"joint_speed_limit_deg_s\":%.9g,\"clock_ms\":%" PRIu64 ",\"output_fault\":%u,\"controller_queue_depth\":0,"
         "\"output_timing\":{\"last_io_us\":%" PRIu64 ",\"max_io_us\":%" PRIu64
         ",\"transfers\":%" PRIu32 ",\"failures\":%" PRIu32 ",\"budget_us\":%" PRIu64
@@ -282,7 +290,9 @@ static size_t append_sim_motion_diagnostics(char *text,size_t capacity,size_t le
         "\"trim_deg\":[%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g]},"
         "\"gyro_calibration\":{\"phase\":%u,\"samples\":%u,\"target\":%u,\"error\":%d,"
         "\"bias_rad_s\":[%.6g,%.6g,%.6g],\"deviation_rad_s\":[%.6g,%.6g,%.6g]}}}",
-        face_name,motion.automatic_run?"true":"false",(double)motion.gait_cycles_s,
+        face_name,style_name,(int)sim_face_hue_deg,
+        sim_face_tint_all?"true":"false",sim_face_style_saved?"true":"false",
+        motion.automatic_run?"true":"false",(double)motion.gait_cycles_s,
         (double)motion.gait_requested_cycles_s,(double)motion.stride_percent,(double)motion.requested_stride_percent,
         motion.speed_limited?"true":"false",ainekio_v2_gait_joint_speed_limit(),
         device_us/1000U,(unsigned)output.fault,
@@ -330,7 +340,11 @@ void virtual_body_set_full_parity(int enabled)
 
 void virtual_body_set_face_style(int style)
 {
-    sim_face_style=style==1 ? 1 : 0;
+    sim_face_style=(style>=0 && style<(int)AINEKIO_FACE_STYLE_COUNT)?style:0;
+    sim_face_hue_deg=-1;
+    sim_face_tint_all=false;
+    sim_face_style_saved=false;
+    sim_has_saved_face_theme=false;
 }
 
 void virtual_body_set_media_state(int camera_ready,int microphone_ready,
@@ -703,13 +717,13 @@ int virtual_body_face_frame(uint64_t now_ms,int talking,int capturing,
         snprintf(token_out,token_cap,"%s",tok?tok:"");
     }
     if(rgba_out) {
-        if(sim_face_style==1) {
-            ainekio_face_cyclops_render(sample.face,talking?now_ms:sample.elapsed_ms,
-                talking!=0,sim_face_rgb565);
-        } else {
-            ainekio_face_render(sample.face,talking?now_ms:sample.elapsed_ms,
-                talking!=0,sim_face_rgb565);
-        }
+        const ainekio_face_theme_t theme={
+            .style=(ainekio_face_style_t)sim_face_style,
+            .hue_deg=sim_face_hue_deg,
+            .tint_all=sim_face_tint_all,
+        };
+        ainekio_face_render_themed(sample.face,talking?now_ms:sample.elapsed_ms,
+            talking!=0,&theme,sim_face_rgb565);
         for(size_t i=0;i<AINEKIO_FACE_WIDTH*AINEKIO_FACE_HEIGHT;++i) {
             const uint16_t p=sim_face_rgb565[i];
             const unsigned r5=(p>>11)&31U;
@@ -788,7 +802,7 @@ size_t virtual_body_hello(const char *id,const char *token,uint64_t now,char *te
             "balance_control_v1","balance_tuning_v1","balance_feedback_v1",
             "walking_feedback_v1","servo_feedback_v1",
             "camera_profiles_v1","camera_adaptive_v1",AINEKIO_CAMERA_MOTION_EXPOSURE_FEATURE,
-            "audio_input_v1","face_feedback_v1"
+            "audio_input_v1",AINEKIO_FACE_FEEDBACK_FEATURE,AINEKIO_FACE_STYLE_FEATURE
         };
         const ainekio_hello_t hello={
             .firmware="virtual-p4-sim",.robot_id=id,.auth_token=token,
@@ -964,17 +978,64 @@ size_t virtual_body_receive(const char *wire,uint64_t connection,uint64_t now,ch
     }
     case AINEKIO_COMMAND_INTENT:
         if(cmd->data.intent.kind==AINEKIO_INTENT_FACE) {
-            const ainekio_p4_body_status_t st=ainekio_p4_body_status();
-            if(!ainekio_p4_face_select(&sim_face_selection,&cmd->data.intent.data.face,
-                                       st.face_revision,now/1000U)) {
-                admission.core.state=previous_state;
-                return ainekio_encode_nak(true,message.sequence,AINEKIO_NAK_ASSET_MISSING,
-                    "Unknown face expression",text,capacity);
+            const ainekio_face_selection_t *face_req=&cmd->data.intent.data.face;
+            const bool has_theme=face_req->has_style||face_req->has_hue_deg||face_req->has_tint_all;
+            const bool has_expr=face_req->release||face_req->expression[0]!='\0';
+            if(!face_req->release && face_req->expression[0]!='\0') {
+                size_t unused=0;
+                if(!ainekio_face_find(face_req->expression,&unused)) {
+                    admission.core.state=previous_state;
+                    return ainekio_encode_nak(true,message.sequence,AINEKIO_NAK_ASSET_MISSING,
+                        "Unknown face expression",text,capacity);
+                }
+            }
+            if(has_theme) {
+                if(face_req->has_style)sim_face_style=(int)face_req->style;
+                if(face_req->has_hue_deg)sim_face_hue_deg=face_req->hue_deg;
+                if(face_req->has_tint_all)sim_face_tint_all=face_req->tint_all;
+                if(face_req->save_theme) {
+                    sim_has_saved_face_theme=true;
+                    sim_saved_face_style=sim_face_style;
+                    sim_saved_face_hue_deg=sim_face_hue_deg;
+                    sim_saved_face_tint_all=sim_face_tint_all;
+                    sim_face_style_saved=true;
+                } else {
+                    sim_face_style_saved=sim_has_saved_face_theme &&
+                        sim_saved_face_style==sim_face_style &&
+                        sim_saved_face_hue_deg==sim_face_hue_deg &&
+                        sim_saved_face_tint_all==sim_face_tint_all;
+                }
+            }
+            if(has_expr) {
+                const ainekio_p4_body_status_t st=ainekio_p4_body_status();
+                if(!ainekio_p4_face_select(&sim_face_selection,face_req,
+                                           st.face_revision,now/1000U)) {
+                    admission.core.state=previous_state;
+                    return ainekio_encode_nak(true,message.sequence,AINEKIO_NAK_ASSET_MISSING,
+                        "Unknown face expression",text,capacity);
+                }
             }
             ainekio_p4_body_activity();
             ainekio_encode_ack(message.sequence,0,ack,sizeof ack);
             char done_buf[96];
             ainekio_encode_done(message.sequence,done_buf,sizeof done_buf);
+            if(has_theme && capacity>=8192U) {
+                char status_buf[5120];
+                const size_t st_len=virtual_body_status(now,status_buf,sizeof status_buf);
+                cJSON *packets=cJSON_CreateArray();
+                cJSON *ack_obj=cJSON_Parse(ack);
+                cJSON *done_obj=cJSON_Parse(done_buf);
+                cJSON *st_obj=st_len?cJSON_Parse(status_buf):NULL;
+                if(packets && ack_obj && done_obj && st_obj) {
+                    cJSON_AddItemToArray(packets,ack_obj);
+                    cJSON_AddItemToArray(packets,done_obj);
+                    cJSON_AddItemToArray(packets,st_obj);
+                    const bool ok=cJSON_PrintPreallocated(packets,text,capacity,false);
+                    cJSON_Delete(packets);
+                    return ok?strlen(text):0;
+                }
+                cJSON_Delete(packets);cJSON_Delete(ack_obj);cJSON_Delete(done_obj);cJSON_Delete(st_obj);
+            }
             return encode_pair(ack,cJSON_Parse(done_buf),text,capacity);
         }
         if(cmd->data.intent.kind==AINEKIO_INTENT_SAY) {

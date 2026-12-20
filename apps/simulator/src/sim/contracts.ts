@@ -462,6 +462,25 @@ export const V2_FACE_EXPRESSIONS = [
 	"freaky",
 ] as const;
 
+export const SIM_FACE_STYLES = [
+	{ id: "visor", shortLabel: "Visor", label: "Visor (V2)" },
+	{ id: "cyclops", shortLabel: "Cyclops", label: "Cyclops (V3)" },
+	{ id: "retro_oled", shortLabel: "Retro", label: "Retro OLED (V1)" },
+	{ id: "mecha_slit", shortLabel: "Mecha", label: "Mecha Slit" },
+	{ id: "aperture", shortLabel: "Aperture", label: "Aperture" },
+] as const;
+
+export type SimFaceStyleId = (typeof SIM_FACE_STYLES)[number]["id"];
+
+export const SIM_FACE_HUE_PRESETS = [
+	{ label: "Auto", hueDeg: -1, css: "linear-gradient(135deg,#38bdf8,#f472b6)" },
+	{ label: "Cyan", hueDeg: 190, css: "hsl(190 95% 55%)" },
+	{ label: "Amber", hueDeg: 38, css: "hsl(38 95% 55%)" },
+	{ label: "Emerald", hueDeg: 145, css: "hsl(145 85% 50%)" },
+	{ label: "Violet", hueDeg: 275, css: "hsl(275 90% 65%)" },
+	{ label: "Crimson", hueDeg: 350, css: "hsl(350 90% 58%)" },
+] as const;
+
 export const V2_CLIP_ACTIONS = [
 	"stand",
 	"neutral",
@@ -908,6 +927,9 @@ export type RobotTelemetryState = {
 		readonly token: string;
 		readonly talking: boolean;
 		readonly listening: boolean;
+		readonly style?: SimFaceStyleId | undefined;
+		readonly hueDeg?: number | undefined;
+		readonly tintAll?: boolean | undefined;
 	};
 	readonly camera: {
 		readonly enabled: boolean;

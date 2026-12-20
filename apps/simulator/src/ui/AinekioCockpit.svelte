@@ -9,7 +9,10 @@ import {
 	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
 	SIM_FACE_HEIGHT,
+	SIM_FACE_HUE_PRESETS,
+	SIM_FACE_STYLES,
 	SIM_FACE_WIDTH,
+	type SimFaceStyleId,
 	type SimulatorCameraMode,
 	type SimulatorLevelId,
 	type SimulatorUiSnapshot,
@@ -2516,6 +2519,61 @@ const bodyControlStatusText = $derived(
 								</button>
 							</div>
 						</div>
+						<div class="face-theme-strip" data-testid="sim-face-theme">
+							<div class="face-skin-pills" role="group" aria-label="LCD face skin">
+								{#each SIM_FACE_STYLES as skin (skin.id)}
+									{@const activeSkin =
+										(telemetry?.face.style ??
+											(activeRobot.id === "v3" ? "cyclops" : "visor")) ===
+										skin.id}
+									<button
+										type="button"
+										class="skin-pill"
+										class:active={activeSkin}
+										data-testid={`sim-skin-${skin.id}`}
+										title={skin.label}
+										onclick={() =>
+											controller?.sendFaceTheme({ style: skin.id })}
+									>
+										{skin.shortLabel}
+									</button>
+								{/each}
+							</div>
+							<div class="face-hue-row">
+								<div class="face-hue-dots" role="group" aria-label="LCD accent hue">
+									{#each SIM_FACE_HUE_PRESETS as preset (preset.hueDeg)}
+										{@const activeHue =
+											(telemetry?.face.hueDeg ?? -1) === preset.hueDeg}
+										<button
+											type="button"
+											class="hue-dot-btn"
+											class:active={activeHue}
+											data-testid={`sim-hue-${preset.hueDeg}`}
+											title={`Hue: ${preset.label}`}
+											aria-label={`Face hue ${preset.label}`}
+											onclick={() =>
+												controller?.sendFaceTheme({ hueDeg: preset.hueDeg })}
+										>
+											<span class="hue-swatch" style={`background:${preset.css}`}
+											></span>
+										</button>
+									{/each}
+								</div>
+								<button
+									type="button"
+									class="skin-pill mono-pill"
+									class:active={Boolean(telemetry?.face.tintAll)}
+									data-testid="sim-face-mono"
+									title="Toggle Monochrome vs Identity emotion tint"
+									onclick={() =>
+										controller?.sendFaceTheme({
+											tintAll: !Boolean(telemetry?.face.tintAll),
+										})}
+								>
+									Mono
+								</button>
+							</div>
+						</div>
 					</section>
 				{/if}
 
@@ -4643,6 +4701,78 @@ const bodyControlStatusText = $derived(
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 8px;
+	}
+	.face-theme-strip {
+		margin-top: 6px;
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+	.face-skin-pills {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+		gap: 3px;
+	}
+	.skin-pill {
+		appearance: none;
+		border: 1px solid rgba(148, 163, 184, 0.24);
+		border-radius: 5px;
+		background: rgba(15, 23, 42, 0.75);
+		color: #94a3b8;
+		font-size: 9px;
+		font-weight: 600;
+		padding: 3px 2px;
+		cursor: pointer;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+	}
+	.skin-pill:hover {
+		border-color: rgba(56, 189, 248, 0.5);
+		color: #e2e8f0;
+	}
+	.skin-pill.active {
+		border-color: rgba(56, 189, 248, 0.85);
+		background: rgba(14, 116, 144, 0.35);
+		color: #e0f2fe;
+	}
+	.face-hue-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+	}
+	.face-hue-dots {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.hue-dot-btn {
+		appearance: none;
+		width: 16px;
+		height: 16px;
+		padding: 2px;
+		border-radius: 999px;
+		border: 1px solid rgba(148, 163, 184, 0.3);
+		background: rgba(15, 23, 42, 0.8);
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.hue-dot-btn.active {
+		border-color: #f8fafc;
+		box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.75);
+	}
+	.hue-swatch {
+		width: 100%;
+		height: 100%;
+		border-radius: 999px;
+		display: block;
+	}
+	.mono-pill {
+		padding: 2px 7px;
 	}
 	.face-box,
 	.cam-box {

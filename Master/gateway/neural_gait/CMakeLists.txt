@@ -12,7 +12,8 @@ set(GAIT_NATIVE_SOURCES
   native.c virtual_body.c "${PCA}/pca9685.c" "${P4}/joint_calibration.c"
   "${P4}/servo_feedback_model.c" "${P4}/servo_feedback_position.c"
   "${P4}/controller_motion.c" "${P4}/body_readings.c" "${P4}/trajectory_program.c" "${P4}/imu_telemetry.c"
-  "${P4}/face_timeline.c" "${FACES}/face.c" "${FACES}/face_cyclops.c" "${JSON}/cJSON.c"
+  "${P4}/face_timeline.c" "${FACES}/face.c" "${FACES}/face_cyclops.c"
+  "${FACES}/face_retro_oled.c" "${FACES}/face_mecha_slit.c" "${FACES}/face_aperture.c" "${JSON}/cJSON.c"
   "${IMU}/imu.c" "${IMU}/vendor/Fusion/Fusion/FusionAhrs.c")
 set(GAIT_NATIVE_INCLUDES
   "${PCA}/include" "${P4}" "${IMU}/include" "${FACES}/include"

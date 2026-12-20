@@ -27,6 +27,7 @@ import {
 	PROTOCOL_BIN_SPEAKER_PCM,
 	type RobotModelId,
 	type RobotTelemetryState,
+	type SimFaceStyleId,
 	type SimulatorCameraMode,
 	type SimulatorCommsMessage,
 	type SimulatorLaunchConfig,
@@ -1070,6 +1071,56 @@ export class AinekioSimulatorController {
 		}
 		this.#sendStandaloneWire(msg);
 		this.#lastCommandLog = `Face -> ${expr}`;
+		this.#emitSnapshot();
+	}
+
+	sendFaceTheme(options: {
+		readonly style?: SimFaceStyleId;
+		readonly hueDeg?: number | "auto";
+		readonly tintAll?: boolean;
+		readonly save?: boolean;
+	}): void {
+		if (!this.#ready) {
+			return;
+		}
+		const msg: Record<string, unknown> = {
+			t: "intent",
+			seq: this.#nextSeq(),
+			epoch: STANDALONE_EPOCH,
+			name: "face",
+		};
+		let hasTheme = false;
+		if (options.style !== undefined) {
+			msg.style = options.style;
+			hasTheme = true;
+		}
+		if (options.hueDeg !== undefined) {
+			msg.hue_deg = options.hueDeg;
+			hasTheme = true;
+		}
+		if (options.tintAll !== undefined) {
+			msg.tint_all = options.tintAll;
+			hasTheme = true;
+		}
+		if (!hasTheme) {
+			return;
+		}
+		msg.save = options.save ?? true;
+		this.#worldAudio.playSfx("soft");
+		this.#sendStandaloneWire(msg);
+		const parts: string[] = [];
+		if (options.style) parts.push(options.style);
+		if (options.hueDeg !== undefined) {
+			parts.push(
+				options.hueDeg === "auto" || options.hueDeg < 0
+					? "hue=auto"
+					: `hue=${options.hueDeg}°`,
+			);
+		}
+		if (options.tintAll !== undefined) {
+			parts.push(options.tintAll ? "mono" : "identity");
+		}
+		this.#lastCommandLog = `Face theme -> ${parts.join(" ")}`;
 		this.#emitSnapshot();
 	}
 
