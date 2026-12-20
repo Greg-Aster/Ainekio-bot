@@ -21,47 +21,20 @@ from uuid import uuid4
 
 import numpy as np
 
+if __package__:
+    from .compute_policy import (
+        configure_worker_cuda_visibility as _shared_configure_worker_cuda_visibility,
+        is_cuda_oom as _is_cuda_oom,
+    )
+    from .depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
+else:  # Existing worker launches this file in its own interpreter.
+    from compute_policy import (
+        configure_worker_cuda_visibility as _shared_configure_worker_cuda_visibility,
+        is_cuda_oom as _is_cuda_oom,
+    )
+    from depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
+
 DEFAULT_MIN_FREE_VRAM_MIB = 700.0
-
-
-def _min_free_vram_mib(env=None) -> float:
-    source = os.environ if env is None else env
-    raw = source.get("AINEKIO_DEPTH_MIN_FREE_VRAM_MIB")
-    if raw is None or not str(raw).strip():
-        return DEFAULT_MIN_FREE_VRAM_MIB
-    try:
-        value = float(raw)
-        return value if math.isfinite(value) and value >= 0.0 else DEFAULT_MIN_FREE_VRAM_MIB
-    except ValueError:
-        return DEFAULT_MIN_FREE_VRAM_MIB
-
-
-def _query_nvidia_smi_free_mib() -> list[tuple[int, float]]:
-    try:
-        completed = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if completed.returncode != 0:
-        return []
-    devices: list[tuple[int, float]] = []
-    for line in completed.stdout.splitlines():
-        parts = [part.strip() for part in line.split(",")]
-        if len(parts) != 2:
-            continue
-        try:
-            idx = int(parts[0])
-            free_mib = float(parts[1])
-        except ValueError:
-            continue
-        if idx >= 0 and math.isfinite(free_mib):
-            devices.append((idx, free_mib))
-    return devices
 
 
 def configure_worker_cuda_visibility(
@@ -69,79 +42,20 @@ def configure_worker_cuda_visibility(
     *,
     gpu_free_mib: list[tuple[int, float]] | None = None,
     min_free_mib: float | None = None,
+    log: bool = False,
 ) -> str:
-    """Select the GPU with the most free VRAM before Torch/ComfyUI initializes CUDA.
-
-    Running before importing Torch avoids creating a CUDA primary context on an
-    already-full GPU (e.g., GPU 0 hosting llama-server) and falls back cleanly
-    to CPU when no visible GPU meets the minimum free-VRAM threshold.
-    """
-    target_env = os.environ if env is None else env
-    forced = str(target_env.get("AINEKIO_DEPTH_DEVICE") or "").strip().lower()
-    if forced == "cpu":
-        target_env["CUDA_VISIBLE_DEVICES"] = ""
-        return "cpu"
-
-    raw_visible = target_env.get("CUDA_VISIBLE_DEVICES")
-    if raw_visible is not None and not raw_visible.strip():
-        return "cpu"
-
-    devices = _query_nvidia_smi_free_mib() if gpu_free_mib is None else list(gpu_free_mib)
-    if not devices:
-        return "auto"
-
-    allowed_indices: set[int] | None = None
-    if raw_visible is not None:
-        parsed_indices: set[int] = set()
-        for token in raw_visible.split(","):
-            token = token.strip()
-            if not token:
-                continue
-            if token.isdigit():
-                parsed_indices.add(int(token))
-            else:
-                # Non-numeric UUID/MIG token: preserve operator setting verbatim.
-                return f"cuda:{raw_visible.strip()}"
-        if parsed_indices:
-            allowed_indices = parsed_indices
-
-    candidates = [
-        (idx, free_mib)
-        for idx, free_mib in devices
-        if allowed_indices is None or idx in allowed_indices
-    ]
-    if not candidates:
-        target_env["CUDA_VISIBLE_DEVICES"] = ""
-        return "cpu"
-
-    threshold = _min_free_vram_mib(target_env) if min_free_mib is None else float(min_free_mib)
-    qualifying = [(idx, free_mib) for idx, free_mib in candidates if free_mib >= threshold]
-    if qualifying:
-        # Best-fit across qualifying GPUs: place the ~655 MiB fp16 MoGe-2 worker on the
-        # smallest GPU that comfortably fits it, keeping the largest GPU open for
-        # primary LLM weights even if the LLM is currently idle/unloaded.
-        best_idx, _ = min(qualifying, key=lambda item: (item[1], -item[0]))
-        target_env["CUDA_VISIBLE_DEVICES"] = str(best_idx)
-        return f"cuda:{best_idx}"
-    target_env["CUDA_VISIBLE_DEVICES"] = ""
-    return "cpu"
-
-
-def _is_cuda_oom(error: BaseException) -> bool:
-    name = type(error).__name__.lower()
-    if "outofmemory" in name:
-        return True
-    message = str(error).lower()
-    return (
-        "cuda out of memory" in message
-        or "cuda error: out of memory" in message
-        or "cudaerrormemoryallocation" in message
+    """Select the smallest GPU meeting free-VRAM requirements before Torch/ComfyUI initializes CUDA."""
+    return _shared_configure_worker_cuda_visibility(
+        env,
+        gpu_free_mib=gpu_free_mib,
+        min_free_mib=min_free_mib,
+        default_min_free_mib=DEFAULT_MIN_FREE_VRAM_MIB,
+        policy_env_var="AINEKIO_DEPTH_DEVICE",
+        min_free_env_var="AINEKIO_DEPTH_MIN_FREE_VRAM_MIB",
+        strategy="smallest_fit",
+        workload="depth-motion",
+        log=log,
     )
-
-if __package__:
-    from .depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
-else:  # Existing worker launches this file in its own interpreter.
-    from depth_motion import EgocentricObstacleRing, align_source_gray, spatial_depth, track_ground_contact
 
 
 OPTICAL_TO_FORWARD = np.array([[0., 0, 1, 0], [-1., 0, 0, 0],
@@ -306,7 +220,7 @@ class FeatureMap:
 
 class Estimator:
     def __init__(self):
-        self.device_label = configure_worker_cuda_visibility()
+        self.device_label = configure_worker_cuda_visibility(log=True)
         import torch
         from safetensors.torch import load_file
         root = Path(os.environ.get("AINEKIO_DEPTH_COMFY_ROOT", Path.home()/"ComfyUI"))

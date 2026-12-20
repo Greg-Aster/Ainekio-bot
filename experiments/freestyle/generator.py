@@ -4,9 +4,11 @@ import asyncio
 import copy
 import json
 import hashlib
+import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -71,7 +73,7 @@ def _optional_positive_int(value):
 
 
 class Generator:
-    def __init__(self, endpoint, model, contract, model_file=None, adapter_file=None, *, big_brother=None, max_tokens=None):
+    def __init__(self, endpoint, model, contract, model_file=None, adapter_file=None, *, big_brother=None, max_tokens=None, compute_telemetry=None):
         self.endpoint, self.model = endpoint.rstrip('/'), model
         model_path = _optional_path(model_file)
         adapter_path = _optional_path(adapter_file)
@@ -92,7 +94,8 @@ class Generator:
         self.identity = {'model_alias':model,
                          'contract_sha256':hashlib.sha256(self.system.encode()).hexdigest(),
                          'tools_sha256':hashlib.sha256((Path(contract)/'tools.json').read_bytes()).hexdigest(),
-                         **({'max_tokens': self.max_tokens} if self.max_tokens is not None else {})}
+                         **({'max_tokens': self.max_tokens} if self.max_tokens is not None else {}),
+                         **({'compute': dict(compute_telemetry)} if compute_telemetry is not None else {})}
         if model_path is not None:
             with model_path.open('rb') as stream:
                 self.identity['configured_model_sha256']=hashlib.file_digest(stream,'sha256').hexdigest()
@@ -322,7 +325,141 @@ async def _async_json(endpoint, request=None, method='POST', extra_headers=None)
         writer.close()
 
 
-def create_app(generator, recorder=None):
+def _load_compute_policy():
+    try:
+        from gateway import compute_policy
+        return compute_policy
+    except ModuleNotFoundError:
+        master_dir = str(Path(__file__).resolve().parents[2] / 'Master')
+        if master_dir not in sys.path:
+            sys.path.insert(0, master_dir)
+        from gateway import compute_policy
+        return compute_policy
+
+
+def build_standalone_llama_server_command(
+    binary,
+    *,
+    model_file,
+    alias,
+    port,
+    host='127.0.0.1',
+    adapter_file=None,
+    ctx_size=2240,
+    threads=None,
+    device_policy='auto',
+    required_vram_mib=1155.0,
+    min_free_vram_mib=768.0,
+    gpus=None,
+    env=None,
+    log=True,
+):
+    """Build standalone llama-server CLI command using adaptive smallest-fit GPU/CPU policy."""
+    binary_path = Path(binary).expanduser().resolve(strict=True)
+    model_path = Path(model_file).expanduser().resolve(strict=True)
+    compute_policy = _load_compute_policy()
+    device_args, selection = compute_policy.resolve_llama_server_device_args(
+        device_policy,
+        required_vram_mib=required_vram_mib,
+        min_free_vram_mib=min_free_vram_mib,
+        strategy='smallest_fit',
+        gpus=gpus,
+        env=env,
+        workload='freestyle-0.8b',
+        log=log,
+    )
+    cpu_threads = int(threads) if threads is not None else min(8, max(2, (os.cpu_count() or 4) // 2))
+    command = [
+        str(binary_path),
+        '--host', str(host),
+        '--port', str(int(port)),
+        '--alias', str(alias),
+        '--model', str(model_path),
+        '--ctx-size', str(int(ctx_size)),
+        '--cache-type-k', 'q8_0',
+        '--cache-type-v', 'q8_0',
+        '--batch-size', '512',
+        '--ubatch-size', '512',
+        '--parallel', '1',
+        '--kv-unified',
+        '--jinja',
+        '--reasoning', 'off',
+        '--threads', str(cpu_threads),
+        '--threads-batch', str(cpu_threads),
+        *device_args,
+    ]
+    if adapter_file is not None:
+        adapter_path = Path(adapter_file).expanduser().resolve(strict=True)
+        command.extend(['--lora-scaled', f'{adapter_path}:0'])
+    return command, selection.telemetry()
+
+
+class ManagedLlamaServer:
+    """Lifecycle owner for a standalone local Freestyle llama-server instance."""
+
+    def __init__(
+        self,
+        binary,
+        *,
+        model_file,
+        alias,
+        host='127.0.0.1',
+        port=0,
+        adapter_file=None,
+        device_policy='auto',
+        min_free_vram_mib=768.0,
+        startup_timeout_s=60.0,
+    ):
+        if int(port) == 0:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind((host, 0))
+                port = sock.getsockname()[1]
+        self.host = host
+        self.port = int(port)
+        self.endpoint = f'http://{self.host}:{self.port}/v1'
+        self.command, self.telemetry = build_standalone_llama_server_command(
+            binary,
+            model_file=model_file,
+            alias=alias,
+            port=self.port,
+            host=self.host,
+            adapter_file=adapter_file,
+            device_policy=device_policy,
+            min_free_vram_mib=min_free_vram_mib,
+            log=True,
+        )
+        child_env = os.environ.copy()
+        bin_dir = str(Path(self.command[0]).parent)
+        existing_ld = child_env.get('LD_LIBRARY_PATH', '')
+        child_env['LD_LIBRARY_PATH'] = f'{bin_dir}:{existing_ld}' if existing_ld else bin_dir
+        self._process = subprocess.Popen(self.command, env=child_env)
+        deadline = time.monotonic() + float(startup_timeout_s)
+        health_url = f'http://{self.host}:{self.port}/health'
+        while time.monotonic() < deadline:
+            if self._process.poll() is not None:
+                raise RuntimeError(f'Standalone Freestyle llama-server exited early ({self._process.returncode})')
+            try:
+                with urllib.request.urlopen(health_url, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.15)
+        self.close()
+        raise TimeoutError(f'Standalone Freestyle llama-server did not become ready within {startup_timeout_s}s')
+
+    def close(self):
+        proc = getattr(self, '_process', None)
+        if proc is None or proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+
+
+def create_app(generator, recorder=None, managed_server=None):
     from aiohttp import web
 
     async def generate(request):
@@ -361,12 +498,16 @@ def create_app(generator, recorder=None):
         async def cleanup(app):
             await asyncio.to_thread(recorder.close)
         app.on_cleanup.append(cleanup)
+    if managed_server is not None:
+        async def cleanup_server(app):
+            await asyncio.to_thread(managed_server.close)
+        app.on_cleanup.append(cleanup_server)
     return app
 
 
-def serve(generator, host, port, recorder=None):
+def serve(generator, host, port, recorder=None, managed_server=None):
     from aiohttp import web
-    web.run_app(create_app(generator, recorder), host=host, port=port,
+    web.run_app(create_app(generator, recorder, managed_server), host=host, port=port,
                 handler_cancellation=True, print=None)
 
 
@@ -374,6 +515,8 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     provider = p.add_mutually_exclusive_group(required=True)
     provider.add_argument('--endpoint')
+    provider.add_argument('--llama-server', type=_optional_path,
+                          help='Standalone llama-server binary for self-hosted Body Control')
     provider.add_argument('--big-brother-ssh', help='SSH target of the installed Ainekio OS Big Brother owner')
     p.add_argument('--metahuman-root', help='Ainekio OS checkout on the SSH host')
     p.add_argument('--profile', help='Existing Ainekio OS profile used for Big Brother configuration')
@@ -382,18 +525,47 @@ if __name__ == '__main__':
     p.add_argument('--contract',type=Path,required=True)
     p.add_argument('--model-file',type=_optional_path,help='Configured artifact identity for saved trial provenance')
     p.add_argument('--adapter-file',type=_optional_path,help='LoRA selected only for each Freestyle inference request')
+    p.add_argument('--device-policy', default=os.environ.get('FREESTYLE_DEVICE_POLICY', 'auto'),
+                   help='Compute policy for standalone --llama-server (auto, gpu, cpu, cuda:N)')
+    p.add_argument('--min-free-vram-mib', type=float,
+                   default=float(os.environ.get('FREESTYLE_MIN_FREE_VRAM_MIB', '768')))
+    p.add_argument('--llama-port', type=int, default=0,
+                   help='Local port for standalone --llama-server (0 selects an ephemeral port)')
     p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8794)
     p.add_argument('--recordings',type=Path,help='Local SQLite store for requests and generated outputs')
     p.add_argument('--max-tokens',type=_optional_positive_int,default=None,help='Optional maximum generated token budget per motion program')
     a=p.parse_args()
     big_brother = None
+    managed_llama = None
+    endpoint = a.endpoint or ''
+    compute_telemetry = None
     if a.big_brother_ssh:
         if not a.metahuman_root or not a.profile:
             p.error('--big-brother-ssh requires --metahuman-root and --profile')
         from .big_brother import BigBrotherClient
         big_brother = BigBrotherClient(a.big_brother_ssh, a.metahuman_root, a.profile,
                                       [part for option in a.ssh_option for part in ('-o',option)])
+    elif a.llama_server:
+        if not a.model_file:
+            p.error('--llama-server requires --model-file')
+        managed_llama = ManagedLlamaServer(
+            a.llama_server,
+            model_file=a.model_file,
+            alias=a.model,
+            port=a.llama_port,
+            adapter_file=a.adapter_file,
+            device_policy=a.device_policy,
+            min_free_vram_mib=a.min_free_vram_mib,
+        )
+        endpoint = managed_llama.endpoint
+        compute_telemetry = managed_llama.telemetry
     from .recordings import Recorder
-    serve(Generator(a.endpoint or '',a.model,a.contract,a.model_file,a.adapter_file,
-                    big_brother=big_brother,max_tokens=a.max_tokens),a.host,a.port,
-          Recorder(a.recordings) if a.recordings else None)
+    try:
+        serve(Generator(endpoint,a.model,a.contract,a.model_file,a.adapter_file,
+                        big_brother=big_brother,max_tokens=a.max_tokens,
+                        compute_telemetry=compute_telemetry),a.host,a.port,
+              Recorder(a.recordings) if a.recordings else None,
+              managed_server=managed_llama)
+    finally:
+        if managed_llama is not None:
+            managed_llama.close()

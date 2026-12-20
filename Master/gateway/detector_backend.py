@@ -13,102 +13,19 @@ import tempfile
 from uuid import uuid4
 
 from protocol.binary_helpers import MAX_JPEG_BYTES
+from .compute_policy import (
+    DEFAULT_SAFETY_RESERVE_MIB,
+    import_onnxruntime as _import_onnxruntime,
+    is_cuda_oom as _is_cuda_oom,
+    onnx_providers_for_device as _onnx_providers_for_device,
+    preload_ort_cuda_dlls as _preload_ort_cuda_dlls,
+    resolve_compute_device,
+)
 from .perception import MAX_OBJECTS, RecognitionResult, parse_recognition
 
 
-_ORT_CUDA_DLLS_PRELOADED = False
-
-
-def _preload_ort_cuda_dlls(ort) -> None:
-    """Resolve wheel-bundled CUDA/cuDNN shared libraries (e.g. nvidia-cudnn in venv) for ONNX Runtime."""
-    global _ORT_CUDA_DLLS_PRELOADED
-    if _ORT_CUDA_DLLS_PRELOADED:
-        return
-    _ORT_CUDA_DLLS_PRELOADED = True
-    preload = getattr(ort, "preload_dlls", None)
-    if callable(preload):
-        try:
-            preload(cuda=True, cudnn=True)
-        except TypeError:
-            try:
-                preload()
-            except Exception:
-                pass
-        except Exception:
-            pass
-
-
-def _onnx_providers_for_device(device: str) -> list[object]:
-    normalized = str(device or "cpu").strip().lower()
-    if normalized == "cuda" or normalized.startswith("cuda:"):
-        device_id = 0
-        if ":" in normalized:
-            suffix = normalized.split(":", 1)[1].strip()
-            if not suffix.isdigit():
-                raise ValueError(f"Invalid CUDA device specification: {device!r}")
-            device_id = int(suffix)
-        return [
-            (
-                "CUDAExecutionProvider",
-                {
-                    "device_id": device_id,
-                    "arena_extend_strategy": "kSameAsRequested",
-                    "cudnn_conv_algo_search": "HEURISTIC",
-                },
-            ),
-            "CPUExecutionProvider",
-        ]
-    return ["CPUExecutionProvider"]
-
-
-def _import_onnxruntime():
-    """Import onnxruntime without printing spurious virtual-DRM (evdi) sysfs probe warnings."""
-    existing = sys.modules.get("onnxruntime")
-    if existing is not None:
-        _preload_ort_cuda_dlls(existing)
-        return existing
-    saved_fd = None
-    capture_file = None
-    try:
-        sys.stderr.flush()
-        saved_fd = os.dup(2)
-        capture_file = tempfile.TemporaryFile(mode="w+b")
-        os.dup2(capture_file.fileno(), 2)
-    except OSError:
-        if saved_fd is not None:
-            try:
-                os.close(saved_fd)
-            except OSError:
-                pass
-            saved_fd = None
-        if capture_file is not None:
-            capture_file.close()
-            capture_file = None
-
-    try:
-        import onnxruntime as ort
-    finally:
-        if saved_fd is not None:
-            try:
-                sys.stderr.flush()
-                os.dup2(saved_fd, 2)
-            finally:
-                os.close(saved_fd)
-            if capture_file is not None:
-                capture_file.seek(0)
-                captured = capture_file.read()
-                capture_file.close()
-                for line in captured.splitlines(keepends=True):
-                    if b"device_discovery.cc" in line and b"/sys/class/drm/" in line and b"device/vendor" in line:
-                        continue
-                    os.write(2, line)
-
-    try:
-        ort.set_default_logger_severity(3)
-    except Exception:
-        pass
-    _preload_ort_cuda_dlls(ort)
-    return ort
+RTDETRV2_REQUIRED_VRAM_MIB = 440.0
+OWLV2_REQUIRED_VRAM_MIB = 420.0
 
 
 def _iou_matrix(boxes_a, boxes_b):
@@ -436,8 +353,51 @@ class DetectorBackend:
             if type(thresh_val) not in (int, float) or not math.isfinite(thresh_val) or not 0 <= thresh_val <= 1:
                 raise ValueError(f"Detector {thresh_name} must be between 0 and 1")
 
-        self.device = device
-        self.open_vocab_device = open_vocab_device or device
+        raw_detector_policy = str(device or "cpu").strip()
+        raw_open_vocab_policy = str(open_vocab_device).strip() if open_vocab_device else raw_detector_policy
+        min_free_reserve = DEFAULT_SAFETY_RESERVE_MIB
+        raw_reserve = os.environ.get("AINEKIO_VISION_MIN_FREE_VRAM_MIB")
+        if raw_reserve is not None and raw_reserve.strip():
+            try:
+                parsed_res = float(raw_reserve)
+                if math.isfinite(parsed_res) and parsed_res >= 0.0:
+                    min_free_reserve = parsed_res
+            except ValueError:
+                pass
+
+        is_onnx_detector = path.is_file() and path.suffix.lower() == ".onnx"
+        if raw_detector_policy.lower() in {"cpu", "none"}:
+            self.device = "cpu"
+        elif raw_detector_policy.lower() == "cuda":
+            self.device = "cuda"
+        else:
+            det_selection = resolve_compute_device(
+                raw_detector_policy,
+                required_vram_mib=RTDETRV2_REQUIRED_VRAM_MIB,
+                min_free_vram_mib=min_free_reserve,
+                runtime="onnxruntime" if is_onnx_detector else "torch",
+                workload="vision-detector",
+                log=True,
+            )
+            self.device = det_selection.selected_device
+
+        if raw_open_vocab_policy.lower() in {"cpu", "none"}:
+            self.open_vocab_device = "cpu"
+        elif raw_open_vocab_policy.lower() == "cuda":
+            self.open_vocab_device = "cuda"
+        elif open_vocab_model:
+            ov_selection = resolve_compute_device(
+                raw_open_vocab_policy,
+                required_vram_mib=OWLV2_REQUIRED_VRAM_MIB,
+                min_free_vram_mib=min_free_reserve,
+                runtime="torch",
+                workload="vision-open-vocab",
+                log=True,
+            )
+            self.open_vocab_device = ov_selection.selected_device
+        else:
+            self.open_vocab_device = self.device
+
         self.image_size = image_size
         self.confidence = float(confidence)
         self.search_confidence = float(search_confidence)
@@ -448,7 +408,7 @@ class DetectorBackend:
         self._hf_detector = None
         self._hf_processor = None
 
-        if path.is_file() and path.suffix.lower() == ".onnx":
+        if is_onnx_detector:
             meta_path = path.with_suffix(".json")
             if not meta_path.is_file():
                 raise ValueError(f"ONNX detector requires metadata sidecar {meta_path.name}")
@@ -467,14 +427,53 @@ class DetectorBackend:
             options = ort.SessionOptions()
             options.intra_op_num_threads = int(os.environ.get("AINEKIO_VISION_THREADS", "4"))
             options.inter_op_num_threads = 1
-            providers = _onnx_providers_for_device(device)
-            self._onnx_session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
+            providers = _onnx_providers_for_device(self.device)
+            try:
+                self._onnx_session = ort.InferenceSession(str(path), sess_options=options, providers=providers)
+            except Exception as error:
+                if self.device != "cpu":
+                    print(
+                        f"[vision-detector] ONNX CUDA initialization failed on {self.device} ({error}); falling back to cpu",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    self.device = "cpu"
+                    self._onnx_session = ort.InferenceSession(
+                        str(path),
+                        sess_options=options,
+                        providers=["CPUExecutionProvider"],
+                    )
+                else:
+                    raise
+            get_active_providers = getattr(self._onnx_session, "get_providers", None)
+            if self.device != "cpu" and callable(get_active_providers):
+                active_providers = get_active_providers()
+                if active_providers and "CUDAExecutionProvider" not in active_providers:
+                    print(
+                        f"[vision-detector] CUDAExecutionProvider inactive on {self.device}; running on cpu",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    self.device = "cpu"
             self._onnx_meta = meta
             self._base_classes = {int(k): str(v) for k, v in sorted(raw_classes.items(), key=lambda kv: int(kv[0]))}
         elif path.is_dir() and (path / "config.json").is_file():
             from transformers import AutoImageProcessor, AutoModelForObjectDetection
             self._hf_processor = AutoImageProcessor.from_pretrained(str(path), local_files_only=True)
-            self._hf_detector = AutoModelForObjectDetection.from_pretrained(str(path), local_files_only=True).to(device).eval()
+            model_hf = AutoModelForObjectDetection.from_pretrained(str(path), local_files_only=True)
+            try:
+                self._hf_detector = model_hf.to(self.device).eval()
+            except RuntimeError as error:
+                if self.device != "cpu" and _is_cuda_oom(error):
+                    print(
+                        f"[vision-detector] HF detector OOM on {self.device} ({error}); falling back to cpu",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    self.device = "cpu"
+                    self._hf_detector = model_hf.to("cpu").eval()
+                else:
+                    raise
             self._base_classes = {
                 int(k): str(v)
                 for k, v in sorted(self._hf_detector.config.id2label.items(), key=lambda kv: int(kv[0]))
@@ -549,7 +548,21 @@ class DetectorBackend:
         if detector is not None and hasattr(detector, "to"):
             resident = getattr(self, "_open_vocab_resident_device", None)
             if resident != target:
-                moved = detector.to(target)
+                try:
+                    moved = detector.to(target)
+                except RuntimeError as error:
+                    if target != "cpu" and _is_cuda_oom(error):
+                        print(
+                            f"[vision-open-vocab] OWLv2 CUDA OOM on {target} ({error}); falling back to cpu",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        import torch
+                        moved = detector.to(device="cpu", dtype=torch.float32)
+                        self.open_vocab_device = "cpu"
+                        target = "cpu"
+                    else:
+                        raise
                 if moved is not None:
                     self._open_vocab_detector = moved
                 self._open_vocab_resident_device = target

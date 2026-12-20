@@ -221,6 +221,8 @@ class DetectorBackendTests(unittest.TestCase):
             self.assertEqual(args.vision_open_vocab_model, "/local/owlv2")
             self.assertEqual(args.vision_max_frame_age_s, 2.5)
             self.assertEqual(_parser().parse_args(["--vision-detector-image-size", "640"]).vision_detector_image_size, 640)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_parser().parse_args([]).vision_detector_device, "auto")
 
     def test_gateway_rejects_ambiguous_backend_selection_before_startup(self):
         from gateway.server.__main__ import _run_production

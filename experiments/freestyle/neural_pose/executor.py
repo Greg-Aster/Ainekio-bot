@@ -45,8 +45,6 @@ class NeuralPoseRuntime:
         self._manifold: PoseManifold | None = None
 
     def load(self) -> tuple[NeuralPoseActor, PoseManifold] | None:
-        if torch is None:
-            return None
         policy_path = resolve_active_policy_path()
         if policy_path is None:
             return None
@@ -54,9 +52,12 @@ class NeuralPoseRuntime:
         stat = resolved.stat()
         key = (str(resolved), int(stat.st_mtime_ns))
         if self._cached_key != key or self._actor is None or self._manifold is None:
-            actor = NeuralPoseActor(resolved)
-            env_json = resolved.parent / "environment.json"
-            manifold = PoseManifold(env_json) if env_json.exists() else PoseManifold()
+            try:
+                actor = NeuralPoseActor(resolved)
+                env_json = resolved.parent / "environment.json"
+                manifold = PoseManifold(env_json) if env_json.exists() else PoseManifold()
+            except ImportError:
+                return None
             self._actor = actor
             self._manifold = manifold
             self._cached_key = key

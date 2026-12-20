@@ -147,7 +147,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--vision-model", default=os.environ.get("AINEKIO_VISION_MODEL"))
     parser.add_argument("--vision-detector-weights", default=os.environ.get("AINEKIO_VISION_DETECTOR_WEIGHTS"),
                         help="Explicit local Apache-2.0 RT-DETRv2 .onnx file or directory; optional offline detector instead of the configured URL")
-    parser.add_argument("--vision-detector-device", default=os.environ.get("AINEKIO_VISION_DETECTOR_DEVICE", "cpu"))
+    parser.add_argument("--vision-detector-device", default=os.environ.get("AINEKIO_VISION_DETECTOR_DEVICE", "auto"))
     parser.add_argument("--vision-detector-image-size", type=int, default=os.environ.get("AINEKIO_VISION_DETECTOR_IMAGE_SIZE", "640"))
     parser.add_argument("--vision-detector-tracker", default=os.environ.get("AINEKIO_VISION_DETECTOR_TRACKER"),
                         help="Optional IoU continuity tracker ('iou' or local .json config)")

@@ -315,6 +315,24 @@ class Runtime:
             path.mkdir()
             save_json(path / "environment.json", asdict(config))
             iterations = math.ceil(steps / (workers * 24))
+            requested_device = str(
+                payload.get("device")
+                or prior.get("device")
+                or (self.device if self.device and self.device != "cpu" else "auto")
+            ).strip()
+            if requested_device.lower() in {"auto", "gpu"}:
+                from gateway.compute_policy import resolve_compute_device
+                training_device = resolve_compute_device(
+                    requested_device,
+                    required_vram_mib=2048.0,
+                    min_free_vram_mib=768.0,
+                    strategy="most_free",
+                    runtime="any",
+                    workload="neural-gait-trainer",
+                    log=True,
+                ).selected_device
+            else:
+                training_device = requested_device
             command = [
                 python,
                 "-m",
@@ -328,7 +346,7 @@ class Runtime:
                 "--num-envs",
                 str(workers),
                 "--device",
-                str(payload.get("device", prior.get("device", "cuda:0"))),
+                training_device,
                 "--seed",
                 str(payload.get("seed", prior.get("seed", 1))),
             ]
