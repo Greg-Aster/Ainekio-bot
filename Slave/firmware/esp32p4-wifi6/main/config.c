@@ -44,6 +44,42 @@ typedef struct {
     uint32_t version, enabled;
     ainekio_v2_balance_tuning_t tuning;
 } balance_record_t;
+typedef struct {
+    uint32_t version;
+    uint8_t style;
+    uint8_t tint_all;
+    int16_t hue_deg;
+} face_theme_record_t;
+_Static_assert(sizeof(face_theme_record_t) == 8U, "Face theme NVS record layout mismatch");
+#ifdef CONFIG_AINEKIO_DISPLAY_ILI9341
+#define AINEKIO_P4_DEFAULT_FACE_STYLE ((uint32_t)AINEKIO_PROTOCOL_FACE_STYLE_CYCLOPS)
+#else
+#define AINEKIO_P4_DEFAULT_FACE_STYLE ((uint32_t)AINEKIO_PROTOCOL_FACE_STYLE_VISOR)
+#endif
+static _Atomic uint32_t face_theme_packed = (0xFFFFU << 16U) | AINEKIO_P4_DEFAULT_FACE_STYLE;
+static face_theme_record_t committed_face_theme;
+static bool has_committed_face_theme;
+
+static uint32_t pack_face_theme(ainekio_p4_face_theme_t theme)
+{
+    const uint32_t hue_bits = (uint32_t)(uint16_t)theme.hue_deg;
+    return (uint32_t)theme.style |
+           (theme.tint_all ? (1U << 8U) : 0U) |
+           (theme.saved ? (1U << 9U) : 0U) |
+           (hue_bits << 16U);
+}
+
+static ainekio_p4_face_theme_t unpack_face_theme(uint32_t packed)
+{
+    const uint16_t hue_u = (uint16_t)(packed >> 16U);
+    const int16_t hue = hue_u >= 0x8000U ? (int16_t)((int32_t)hue_u - 0x10000) : (int16_t)hue_u;
+    return (ainekio_p4_face_theme_t){
+        .style = (uint8_t)(packed & 0xFFU),
+        .hue_deg = hue,
+        .tint_all = ((packed >> 8U) & 1U) != 0U,
+        .saved = ((packed >> 9U) & 1U) != 0U,
+    };
+}
 static bool tuning_valid(const ainekio_v2_balance_tuning_t *t)
 {
     return isfinite(t->strength) && t->strength>=0.F && isfinite(t->damping) && t->damping>=0.F &&
@@ -193,6 +229,20 @@ esp_err_t ainekio_p4_config_init(void)
         atomic_store(&balance_enabled,level_config.enabled!=0);
         atomic_store(&balance_saved,true);
     }
+    face_theme_record_t theme_record = {0};
+    const bool theme_valid = blob("face_theme", &theme_record, sizeof(theme_record), false) == AINEKIO_STORE_OK &&
+        theme_record.version == 1U &&
+        theme_record.style < (uint8_t)AINEKIO_PROTOCOL_FACE_STYLE_COUNT &&
+        theme_record.tint_all <= 1U &&
+        theme_record.hue_deg >= -1 && theme_record.hue_deg <= 359;
+    has_committed_face_theme = theme_valid;
+    committed_face_theme = theme_valid ? theme_record : (face_theme_record_t){0};
+    atomic_store(&face_theme_packed, pack_face_theme((ainekio_p4_face_theme_t){
+        .style = theme_valid ? theme_record.style : (uint8_t)AINEKIO_P4_DEFAULT_FACE_STYLE,
+        .hue_deg = theme_valid ? theme_record.hue_deg : -1,
+        .tint_all = theme_valid && theme_record.tint_all != 0U,
+        .saved = theme_valid,
+    }));
     const bool defaults_valid = ainekio_p4_joint_defaults(calibration.joints);
     const ainekio_store_result_t saved = blob("joint_mapping", &committed, sizeof(committed), false);
     if (saved == AINEKIO_STORE_OK && committed.version == 1 && joints_valid(committed.joints)) {
@@ -215,6 +265,58 @@ esp_err_t ainekio_p4_idle_rest_save(uint32_t seconds)
     if(blob("idle_rest_s",&seconds,sizeof seconds,true)!=AINEKIO_STORE_OK)return ESP_FAIL;
     atomic_store(&idle_rest_seconds,seconds);
     atomic_store(&idle_rest_saved,true);
+    return ESP_OK;
+}
+
+ainekio_p4_face_theme_t ainekio_p4_face_theme(void)
+{
+    return unpack_face_theme(atomic_load(&face_theme_packed));
+}
+
+const char *ainekio_p4_face_style_key(uint8_t style)
+{
+    static const char *const keys[AINEKIO_PROTOCOL_FACE_STYLE_COUNT] = {
+        "visor", "cyclops", "retro_oled", "mecha_slit", "aperture"
+    };
+    return style < (uint8_t)AINEKIO_PROTOCOL_FACE_STYLE_COUNT ? keys[style] : "visor";
+}
+
+esp_err_t ainekio_p4_face_theme_configure(const uint8_t *style, const int16_t *hue_deg,
+                                          const bool *tint_all, bool save)
+{
+    if (!style && !hue_deg && !tint_all) return ESP_ERR_INVALID_ARG;
+    if (style && *style >= (uint8_t)AINEKIO_PROTOCOL_FACE_STYLE_COUNT) return ESP_ERR_INVALID_ARG;
+    if (hue_deg && (*hue_deg < -1 || *hue_deg > 359)) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(config_lock, portMAX_DELAY);
+    ainekio_p4_face_theme_t next = unpack_face_theme(atomic_load(&face_theme_packed));
+    if (style) next.style = *style;
+    if (hue_deg) next.hue_deg = *hue_deg;
+    if (tint_all) next.tint_all = *tint_all;
+    const face_theme_record_t candidate = {
+        .version = 1U,
+        .style = next.style,
+        .tint_all = next.tint_all ? 1U : 0U,
+        .hue_deg = next.hue_deg,
+    };
+    const bool matches_committed = has_committed_face_theme &&
+        committed_face_theme.style == candidate.style &&
+        committed_face_theme.tint_all == candidate.tint_all &&
+        committed_face_theme.hue_deg == candidate.hue_deg;
+    if (save) {
+        if (!matches_committed) {
+            if (blob("face_theme", (void *)&candidate, sizeof(candidate), true) != AINEKIO_STORE_OK) {
+                xSemaphoreGive(config_lock);
+                return ESP_FAIL;
+            }
+            committed_face_theme = candidate;
+            has_committed_face_theme = true;
+        }
+        next.saved = true;
+    } else {
+        next.saved = matches_committed;
+    }
+    atomic_store(&face_theme_packed, pack_face_theme(next));
+    xSemaphoreGive(config_lock);
     return ESP_OK;
 }
 

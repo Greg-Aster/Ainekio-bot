@@ -1588,6 +1588,35 @@
             },
             "release": {
               "type": "boolean"
+            },
+            "style": {
+              "type": "string",
+              "enum": [
+                "visor",
+                "cyclops",
+                "retro_oled",
+                "mecha_slit",
+                "aperture"
+              ]
+            },
+            "hue_deg": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 359
+                },
+                {
+                  "type": "string",
+                  "const": "auto"
+                }
+              ]
+            },
+            "tint_all": {
+              "type": "boolean"
+            },
+            "save": {
+              "type": "boolean"
             }
           },
           "oneOf": [
@@ -1599,6 +1628,59 @@
                 "release": {
                   "const": false
                 }
+              },
+              "if": {
+                "required": [
+                  "save"
+                ]
+              },
+              "then": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "style"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "hue_deg"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "tint_all"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "style"
+                  ]
+                },
+                {
+                  "required": [
+                    "hue_deg"
+                  ]
+                },
+                {
+                  "required": [
+                    "tint_all"
+                  ]
+                }
+              ],
+              "properties": {
+                "expr": false,
+                "release": {
+                  "const": false
+                },
+                "token": false,
+                "if_token": false,
+                "timeout_ms": false,
+                "background": false
               }
             },
             {
@@ -1609,7 +1691,11 @@
               "properties": {
                 "release": {
                   "const": true
-                }
+                },
+                "style": false,
+                "hue_deg": false,
+                "tint_all": false,
+                "save": false
               }
             }
           ]
@@ -2514,6 +2600,30 @@
           "$ref": "#/$defs/assetName"
         },
         "wake_ready": {
+          "type": "boolean"
+        },
+        "face": {
+          "$ref": "#/$defs/assetName"
+        },
+        "face_style": {
+          "type": "string",
+          "enum": [
+            "visor",
+            "cyclops",
+            "retro_oled",
+            "mecha_slit",
+            "aperture"
+          ]
+        },
+        "face_hue": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 359
+        },
+        "face_tint_all": {
+          "type": "boolean"
+        },
+        "face_style_saved": {
           "type": "boolean"
         }
       }

@@ -891,19 +891,77 @@ static ainekio_decode_result_t decode_intent(
     } else if (strcmp(name, "face") == 0) {
         intent->kind = AINEKIO_INTENT_FACE;
         ainekio_face_selection_t *face = &intent->data.face;
+        const bool has_expr = object_get(parser, root, "expr") >= 0;
+        const bool has_token = object_get(parser, root, "token") >= 0;
+        const bool has_if_token = object_get(parser, root, "if_token") >= 0;
+        const bool has_timeout = object_get(parser, root, "timeout_ms") >= 0;
+        const bool has_background = object_get(parser, root, "background") >= 0;
+        const bool has_style = object_get(parser, root, "style") >= 0;
+        const int hue_tok = object_get(parser, root, "hue_deg");
+        const bool has_hue = hue_tok >= 0;
+        const bool has_tint_all = object_get(parser, root, "tint_all") >= 0;
+        const bool has_save = object_get(parser, root, "save") >= 0;
+        const bool has_theme = has_style || has_hue || has_tint_all;
+
         ainekio_decode_result_t result = optional_boolean(parser, root, "release", false, &face->release);
-        if (result == AINEKIO_DECODE_OK)
-            result = optional_boolean(parser, root, "background", false, &face->background);
-        if (result == AINEKIO_DECODE_OK && (!face->release || object_get(parser, root, "expr") >= 0))
+        if (result != AINEKIO_DECODE_OK) return result;
+        if (face->release && (has_theme || has_save)) return AINEKIO_DECODE_VALUE;
+        if (!face->release && !has_expr) {
+            if (!has_theme || has_token || has_if_token || has_timeout || has_background)
+                return AINEKIO_DECODE_MISSING;
+        }
+        if (has_save && !has_theme) return AINEKIO_DECODE_VALUE;
+
+        result = optional_boolean(parser, root, "background", false, &face->background);
+        if (result == AINEKIO_DECODE_OK && has_expr)
             result = asset_string(parser, root, "expr", face->expression);
-        if (result == AINEKIO_DECODE_OK && (face->release || object_get(parser, root, "token") >= 0))
+        if (result == AINEKIO_DECODE_OK && (face->release || has_token))
             result = asset_string(parser, root, "token", face->token);
-        if (result == AINEKIO_DECODE_OK && object_get(parser, root, "if_token") >= 0)
+        if (result == AINEKIO_DECODE_OK && has_if_token)
             result = asset_string(parser, root, "if_token", face->if_token);
-        if (result == AINEKIO_DECODE_OK && object_get(parser, root, "timeout_ms") >= 0) {
+        if (result == AINEKIO_DECODE_OK && has_timeout) {
             int64_t timeout = 0;
             result = required_integer(parser, root, "timeout_ms", 0, UINT32_MAX, &timeout);
             face->timeout_ms = (uint32_t)timeout;
+        }
+        if (result == AINEKIO_DECODE_OK && has_style) {
+            static const char *const style_names[AINEKIO_PROTOCOL_FACE_STYLE_COUNT] = {
+                "visor", "cyclops", "retro_oled", "mecha_slit", "aperture"
+            };
+            char style_str[16];
+            result = required_string(parser, root, "style", style_str, sizeof(style_str), 1U, 15U);
+            if (result == AINEKIO_DECODE_OK) {
+                unsigned s = 0;
+                while (s < AINEKIO_PROTOCOL_FACE_STYLE_COUNT && strcmp(style_str, style_names[s]) != 0) ++s;
+                if (s == AINEKIO_PROTOCOL_FACE_STYLE_COUNT) result = AINEKIO_DECODE_VALUE;
+                else {
+                    face->has_style = true;
+                    face->style = (uint8_t)s;
+                }
+            }
+        }
+        if (result == AINEKIO_DECODE_OK && has_hue) {
+            if (parser->tokens[hue_tok].type == JSON_TOKEN_STRING) {
+                if (!token_string_equal(parser, hue_tok, "auto")) result = AINEKIO_DECODE_VALUE;
+                else {
+                    face->has_hue_deg = true;
+                    face->hue_deg = -1;
+                }
+            } else {
+                int64_t hue = -1;
+                result = required_integer(parser, root, "hue_deg", -1, 359, &hue);
+                if (result == AINEKIO_DECODE_OK) {
+                    face->has_hue_deg = true;
+                    face->hue_deg = (int16_t)hue;
+                }
+            }
+        }
+        if (result == AINEKIO_DECODE_OK && has_tint_all) {
+            result = required_boolean(parser, root, "tint_all", &face->tint_all);
+            if (result == AINEKIO_DECODE_OK) face->has_tint_all = true;
+        }
+        if (result == AINEKIO_DECODE_OK && has_theme) {
+            result = optional_boolean(parser, root, "save", true, &face->save_theme);
         }
         return result;
     } else if (strcmp(name, "say") == 0) {
@@ -1859,6 +1917,12 @@ static ainekio_decode_result_t decode_control(
     case AINEKIO_MESSAGE_INTENT:
         result = decode_intent(&parser, root, message);
         if (result == AINEKIO_DECODE_OK && !body_extensions && message->command.data.intent.playback_rate)
+            return AINEKIO_DECODE_VALUE;
+        if (result == AINEKIO_DECODE_OK && !body_extensions &&
+            message->command.data.intent.kind == AINEKIO_INTENT_FACE &&
+            (message->command.data.intent.data.face.has_style ||
+             message->command.data.intent.data.face.has_hue_deg ||
+             message->command.data.intent.data.face.has_tint_all))
             return AINEKIO_DECODE_VALUE;
         if (result == AINEKIO_DECODE_OK && !walk_controls && message->command.data.intent.kind == AINEKIO_INTENT_WALK &&
             (message->command.data.intent.data.walk.host_nominal || message->command.data.intent.data.walk.controls || message->command.data.intent.data.walk.steering || message->command.data.intent.data.walk.update_sequence ||

@@ -12,6 +12,8 @@
 #define AINEKIO_WALK_NOMINAL_FEATURE "walk_nominal_v1"
 #define AINEKIO_WALK_GEOMETRY_BYTES 96U
 #define AINEKIO_GATEWAY_SWITCHING_FEATURE "gateway_switching_v1"
+#define AINEKIO_FACE_FEEDBACK_FEATURE "face_feedback_v1"
+#define AINEKIO_FACE_STYLE_FEATURE "face_style_v1"
 #define AINEKIO_MOTION_RATE_DEFAULT 2.F
 #define AINEKIO_ASSET_NAME_MAX 32U
 #define AINEKIO_WAKE_MODEL_MAX AINEKIO_ASSET_NAME_MAX
@@ -220,6 +222,15 @@ typedef struct {
     ainekio_motion_plan_frame_t frames[AINEKIO_MOTION_PLAN_MAX_FRAMES];
 } ainekio_motion_plan_t;
 
+typedef enum {
+    AINEKIO_PROTOCOL_FACE_STYLE_VISOR = 0,
+    AINEKIO_PROTOCOL_FACE_STYLE_CYCLOPS = 1,
+    AINEKIO_PROTOCOL_FACE_STYLE_RETRO_OLED = 2,
+    AINEKIO_PROTOCOL_FACE_STYLE_MECHA_SLIT = 3,
+    AINEKIO_PROTOCOL_FACE_STYLE_APERTURE = 4,
+    AINEKIO_PROTOCOL_FACE_STYLE_COUNT = 5,
+} ainekio_protocol_face_style_t;
+
 typedef struct {
     char expression[AINEKIO_ASSET_NAME_MAX + 1U];
     char token[AINEKIO_ASSET_NAME_MAX + 1U];
@@ -227,6 +238,13 @@ typedef struct {
     uint32_t timeout_ms; /* zero disables expiry */
     bool release;
     bool background; /* yield to actual speech and movement */
+    bool has_style;
+    bool has_hue_deg;
+    bool has_tint_all;
+    bool save_theme; /* defaults true when any theme field is present */
+    uint8_t style;   /* ainekio_protocol_face_style_t */
+    int16_t hue_deg; /* -1 = auto authored palette; 0..359 = HSV hue */
+    bool tint_all;
 } ainekio_face_selection_t;
 
 typedef struct {

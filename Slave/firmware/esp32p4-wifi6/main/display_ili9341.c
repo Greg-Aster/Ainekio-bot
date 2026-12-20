@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "config.h"
 #include "display.h"
 #include "face_timeline.h"
 #include "system.h"
@@ -10,6 +11,7 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -38,6 +40,13 @@ static atomic_bool ready;
 static atomic_uint shown_face, frames, render_max_us;
 static portMUX_TYPE selection_lock = portMUX_INITIALIZER_UNLOCKED;
 static ainekio_p4_face_selection_t selection;
+_Static_assert((int)AINEKIO_PROTOCOL_FACE_STYLE_VISOR == (int)AINEKIO_FACE_STYLE_VISOR &&
+               (int)AINEKIO_PROTOCOL_FACE_STYLE_CYCLOPS == (int)AINEKIO_FACE_STYLE_CYCLOPS &&
+               (int)AINEKIO_PROTOCOL_FACE_STYLE_RETRO_OLED == (int)AINEKIO_FACE_STYLE_RETRO_OLED &&
+               (int)AINEKIO_PROTOCOL_FACE_STYLE_MECHA_SLIT == (int)AINEKIO_FACE_STYLE_MECHA_SLIT &&
+               (int)AINEKIO_PROTOCOL_FACE_STYLE_APERTURE == (int)AINEKIO_FACE_STYLE_APERTURE &&
+               (int)AINEKIO_PROTOCOL_FACE_STYLE_COUNT == (int)AINEKIO_FACE_STYLE_COUNT,
+               "Protocol and renderer face style enums must match");
 
 #if CONFIG_AINEKIO_LCD_ENABLED
 static esp_lcd_panel_io_handle_t io;
@@ -73,13 +82,33 @@ esp_err_t ainekio_p4_display_expression(const char *name)
 
 esp_err_t ainekio_p4_display_select(const ainekio_face_selection_t *request)
 {
+    if (!request) return ESP_ERR_INVALID_ARG;
     if (!atomic_load(&ready)) return ESP_ERR_INVALID_STATE;
-    const ainekio_p4_body_status_t body = ainekio_p4_body_status();
-    portENTER_CRITICAL(&selection_lock);
-    const bool found = ainekio_p4_face_select(&selection, request, body.face_revision,
-        esp_timer_get_time() / 1000);
-    portEXIT_CRITICAL(&selection_lock);
-    return found ? ESP_OK : ESP_ERR_NOT_FOUND;
+    const bool has_theme = request->has_style || request->has_hue_deg || request->has_tint_all;
+    const bool has_expr = request->release || request->expression[0] != '\0';
+    if (!has_theme && !has_expr) return ESP_ERR_INVALID_ARG;
+    if (!request->release && request->expression[0] != '\0') {
+        size_t unused = 0;
+        if (!ainekio_face_find(request->expression, &unused)) return ESP_ERR_NOT_FOUND;
+    }
+    if (has_theme) {
+        const uint8_t style = (uint8_t)request->style;
+        const esp_err_t err = ainekio_p4_face_theme_configure(
+            request->has_style ? &style : NULL,
+            request->has_hue_deg ? &request->hue_deg : NULL,
+            request->has_tint_all ? &request->tint_all : NULL,
+            request->save_theme);
+        if (err != ESP_OK) return err;
+    }
+    if (has_expr) {
+        const ainekio_p4_body_status_t body = ainekio_p4_body_status();
+        portENTER_CRITICAL(&selection_lock);
+        const bool found = ainekio_p4_face_select(&selection, request, body.face_revision,
+            esp_timer_get_time() / 1000);
+        portEXIT_CRITICAL(&selection_lock);
+        if (!found) return ESP_ERR_NOT_FOUND;
+    }
+    return ESP_OK;
 }
 
 #if CONFIG_AINEKIO_LCD_ENABLED
@@ -257,8 +286,16 @@ static void display_task(void *unused)
                 gateway == AINEKIO_SCREEN_GATEWAY_PROTOCOL_FAILED ? 3 : 0);
             if (phase != connection_phase) { connection_phase = phase; connection_since = now; }
             if (!updating) ainekio_connection_page(&network, gateway, now - connection_since, &page);
-            if (page.face_visible)
-                ainekio_face_cyclops_render(sample.face, talking ? now : sample.elapsed_ms, talking, pixels);
+            if (page.face_visible) {
+                const ainekio_p4_face_theme_t active_theme = ainekio_p4_face_theme();
+                const ainekio_face_theme_t render_theme = {
+                    .style = (ainekio_face_style_t)active_theme.style,
+                    .hue_deg = active_theme.hue_deg,
+                    .tint_all = active_theme.tint_all,
+                };
+                ainekio_face_render_themed(sample.face, talking ? now : sample.elapsed_ms,
+                    talking, &render_theme, pixels);
+            }
             ainekio_connection_render(&page, pixels);
             if (page.face_visible) {
                 const ainekio_pca_fault_t fault = ainekio_pca_status(ainekio_p4_output()).fault;
@@ -311,7 +348,7 @@ esp_err_t ainekio_p4_display_start(void)
     if (result != ESP_OK) goto fail;
     result = ili_init_panel();
     if (result != ESP_OK) goto fail;
-    if (xTaskCreate(display_task, "face_ili9341", 4096, NULL, 2, NULL) != pdPASS) {
+    if (xTaskCreate(display_task, "face_ili9341", 6144, NULL, 2, NULL) != pdPASS) {
         result = ESP_ERR_NO_MEM;
         goto fail;
     }
@@ -332,17 +369,67 @@ fail:
 #endif
 }
 
+static int handle_theme_console(int argc, char **argv)
+{
+    if (!strcmp(argv[1], "styles")) {
+        for (size_t i = 0; i < AINEKIO_FACE_STYLE_COUNT; ++i)
+            puts(ainekio_face_style_name((ainekio_face_style_t)i));
+        return 0;
+    }
+    if (!strcmp(argv[1], "style")) {
+        if (argc < 3 || argc > 4) { puts("usage: face style <visor|cyclops|retro_oled|mecha_slit|aperture> [nosave]"); return 1; }
+        ainekio_face_style_t parsed;
+        if (!ainekio_face_style_find(argv[2], &parsed)) { puts("unknown face style"); return 1; }
+        bool save = true;
+        if (argc == 4) {
+            if (!strcmp(argv[3], "nosave")) save = false;
+            else { puts("usage: face style <name> [nosave]"); return 1; }
+        }
+        const uint8_t u8 = (uint8_t)parsed;
+        const esp_err_t e = ainekio_p4_face_theme_configure(&u8, NULL, NULL, save);
+        if (e != ESP_OK) { puts(esp_err_to_name(e)); return 1; }
+        return 0;
+    }
+    if (!strcmp(argv[1], "hue")) {
+        if (argc < 3 || argc > 5) { puts("usage: face hue <auto|-1|0..359> [all|identity] [nosave]"); return 1; }
+        int16_t hue = -1;
+        if (strcmp(argv[2], "auto") != 0) {
+            char *end = NULL;
+            const long v = strtol(argv[2], &end, 10);
+            if (!argv[2][0] || *end || v < -1 || v > 359) { puts("hue must be auto or -1..359"); return 1; }
+            hue = (int16_t)v;
+        }
+        bool has_tint = false, tint_all = false, save = true;
+        for (int i = 3; i < argc; ++i) {
+            if (!strcmp(argv[i], "all")) { has_tint = true; tint_all = true; }
+            else if (!strcmp(argv[i], "identity")) { has_tint = true; tint_all = false; }
+            else if (!strcmp(argv[i], "nosave")) save = false;
+            else { puts("usage: face hue <auto|-1|0..359> [all|identity] [nosave]"); return 1; }
+        }
+        const esp_err_t e = ainekio_p4_face_theme_configure(NULL, &hue, has_tint ? &tint_all : NULL, save);
+        if (e != ESP_OK) { puts(esp_err_to_name(e)); return 1; }
+        return 0;
+    }
+    return -1;
+}
+
 int ainekio_p4_display_command(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "auto")) ainekio_p4_display_restore();
     else if (argc > 1 && !strcmp(argv[1], "list")) {
         for (size_t i = 0; i < ainekio_face_count(); ++i) puts(ainekio_face_name(i));
     } else if (argc > 1) {
-        const esp_err_t e = ainekio_p4_display_expression(argv[1]);
-        if (e != ESP_OK) { puts(esp_err_to_name(e)); return 1; }
+        const int tr = handle_theme_console(argc, argv);
+        if (tr > 0) return tr;
+        if (tr < 0) {
+            const esp_err_t e = ainekio_p4_display_expression(argv[1]);
+            if (e != ESP_OK) { puts(esp_err_to_name(e)); return 1; }
+        }
     }
-    printf("display=ili9341_320x240 driver_ready=%d face=%s frames=%u max_render_us=%u\n",
+    const ainekio_p4_face_theme_t theme = ainekio_p4_face_theme();
+    printf("display=ili9341_320x240 driver_ready=%d face=%s style=%s hue=%d tint_all=%d saved=%d frames=%u max_render_us=%u\n",
         ainekio_p4_display_ready(), ainekio_p4_display_face(),
-        atomic_load(&frames), atomic_load(&render_max_us));
+        ainekio_p4_face_style_key(theme.style), (int)theme.hue_deg,
+        theme.tint_all, theme.saved, atomic_load(&frames), atomic_load(&render_max_us));
     return 0;
 }

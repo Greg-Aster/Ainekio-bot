@@ -51,4 +51,18 @@ esp_err_t ainekio_p4_balance_configure(bool enabled,const ainekio_v2_balance_tun
 uint32_t ainekio_p4_idle_rest_seconds(void);
 bool ainekio_p4_idle_rest_saved(void);
 esp_err_t ainekio_p4_idle_rest_save(uint32_t seconds);
+
+/* Lock-free procedural face skin and HSV hue theme; updates never disarm PWM. */
+typedef struct {
+    uint8_t style;   /* ainekio_protocol_face_style_t (0..4) */
+    int16_t hue_deg; /* -1 = authored default; 0..359 = HSV hue */
+    bool tint_all;
+    bool saved;
+} ainekio_p4_face_theme_t;
+
+ainekio_p4_face_theme_t ainekio_p4_face_theme(void);
+const char *ainekio_p4_face_style_key(uint8_t style);
+esp_err_t ainekio_p4_face_theme_configure(const uint8_t *style, const int16_t *hue_deg,
+                                          const bool *tint_all, bool save);
+
 int ainekio_p4_config_command(int argc, char **argv);

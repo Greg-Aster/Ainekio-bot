@@ -222,8 +222,9 @@ static size_t append_motion_diagnostics(char *text, size_t capacity, size_t leng
     const ainekio_p4_body_timing_t timing = ainekio_p4_body_timing();
     const ainekio_p4_body_status_t motion = ainekio_p4_body_status();
     const ainekio_p4_gyro_calibration_status_t gyro=ainekio_p4_imu_status().gyro_calibration;
+    const ainekio_p4_face_theme_t face_theme = ainekio_p4_face_theme();
     const int added = snprintf(text + length - 1U, capacity - length + 1U,
-        ",\"face\":\"%s\""
+        ",\"face\":\"%s\",\"face_style\":\"%s\",\"face_hue\":%d,\"face_tint_all\":%s,\"face_style_saved\":%s"
         ",\"gait_cadence\":{\"automatic_run\":%s,\"cycles_s\":%.6g,\"requested_cycles_s\":%.6g,\"stride_percent\":%.6g,\"requested_stride_percent\":%.6g},\"speed_limited\":%s,\"joint_speed_limit_deg_s\":%.9g,\"clock_ms\":%" PRIu64 ",\"output_fault\":%u,\"controller_queue_depth\":%u,"
         "\"output_timing\":{\"last_io_us\":%" PRIu64 ",\"max_io_us\":%" PRIu64
         ",\"transfers\":%" PRIu32 ",\"failures\":%" PRIu32 ",\"budget_us\":%" PRIu64
@@ -241,7 +242,10 @@ static size_t append_motion_diagnostics(char *text, size_t capacity, size_t leng
         "\"trim_deg\":[%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g,%.4g]},"
         "\"gyro_calibration\":{\"phase\":%u,\"samples\":%u,\"target\":%u,\"error\":%d,"
         "\"bias_rad_s\":[%.6g,%.6g,%.6g],\"deviation_rad_s\":[%.6g,%.6g,%.6g]}}}",
-        ainekio_p4_display_face(), motion.automatic_run ? "true" : "false", (double)motion.gait_cycles_s,
+        ainekio_p4_display_face(), ainekio_p4_face_style_key(face_theme.style),
+        (int)face_theme.hue_deg, face_theme.tint_all ? "true" : "false",
+        face_theme.saved ? "true" : "false",
+        motion.automatic_run ? "true" : "false", (double)motion.gait_cycles_s,
         (double)motion.gait_requested_cycles_s, (double)motion.stride_percent, (double)motion.requested_stride_percent,
         motion.speed_limited ? "true" : "false", ainekio_v2_gait_joint_speed_limit(),
         now_us()/1000U, (unsigned)output.fault, (unsigned)uxQueueMessagesWaiting(requests),
@@ -355,7 +359,7 @@ static void hello(uint64_t connection)
     const ainekio_p4_calibration_t calibration = ainekio_p4_calibration();
     const char *commands[BASE_COMMAND_COUNT + ainekio_v2_clip_count];
     const ainekio_capabilities_t caps = capabilities(&media, &calibration, commands);
-    const char *features[] = {AINEKIO_MOTION_TARGETS_FEATURE, AINEKIO_MOTION_CURVES_FEATURE, "command_deadline_v1", "body_capabilities_v1", "body_commands_v1", "body_calibration_v2", "storage_control_v1", "walk_controls_v2", AINEKIO_WALK_STEERING_FEATURE, AINEKIO_WALK_LATERAL_FEATURE, AINEKIO_WALK_NOMINAL_FEATURE, "run_gait_v1", "crab_gait_v1", "motion_speed_v1", "joint_speed_limit_v1", "balance_control_v1", "balance_tuning_v1", "balance_feedback_v1", "walking_feedback_v1", "servo_feedback_v1", "robot_settings_v1", "camera_profiles_v1", "camera_adaptive_v1", AINEKIO_CAMERA_MOTION_EXPOSURE_FEATURE, AINEKIO_GATEWAY_SWITCHING_FEATURE, "audio_input_v1", "face_feedback_v1"};
+    const char *features[] = {AINEKIO_MOTION_TARGETS_FEATURE, AINEKIO_MOTION_CURVES_FEATURE, "command_deadline_v1", "body_capabilities_v1", "body_commands_v1", "body_calibration_v2", "storage_control_v1", "walk_controls_v2", AINEKIO_WALK_STEERING_FEATURE, AINEKIO_WALK_LATERAL_FEATURE, AINEKIO_WALK_NOMINAL_FEATURE, "run_gait_v1", "crab_gait_v1", "motion_speed_v1", "joint_speed_limit_v1", "balance_control_v1", "balance_tuning_v1", "balance_feedback_v1", "walking_feedback_v1", "servo_feedback_v1", "robot_settings_v1", "camera_profiles_v1", "camera_adaptive_v1", AINEKIO_CAMERA_MOTION_EXPOSURE_FEATURE, AINEKIO_GATEWAY_SWITCHING_FEATURE, "audio_input_v1", AINEKIO_FACE_FEEDBACK_FEATURE, AINEKIO_FACE_STYLE_FEATURE};
     const ainekio_hello_t message = {.firmware=esp_app_get_description()->version,
         .robot_id=config->robot_id, .auth_token=config->robot_token,
         .features=features, .feature_count=sizeof(features)/sizeof(features[0]),
@@ -1302,8 +1306,14 @@ static void control_task(void *arg)
                 ainekio_encode_ack(command->sequence,
                     command->kind == AINEKIO_COMMAND_STATE ? command->data.state.sleep_seconds : 0, text, sizeof(text));
                 reply(request->connection, text);
-                if (command->kind == AINEKIO_COMMAND_INTENT && command->data.intent.kind == AINEKIO_INTENT_FACE)
+                if (command->kind == AINEKIO_COMMAND_INTENT && command->data.intent.kind == AINEKIO_INTENT_FACE) {
                     done(request->connection, command->sequence);
+                    const ainekio_face_selection_t *face = &command->data.intent.data.face;
+                    if (face->has_style || face->has_hue_deg || face->has_tint_all) {
+                        atomic_store(&telemetry_requested, true);
+                        wake_link();
+                    }
+                }
                 if (command->kind == AINEKIO_COMMAND_BODY_CALIBRATION) calibration_status(request);
                 if (command->kind == AINEKIO_COMMAND_STORAGE) storage_status(request);
                 if (command->kind == AINEKIO_COMMAND_ROBOT_SETTINGS) robot_settings_status(request);

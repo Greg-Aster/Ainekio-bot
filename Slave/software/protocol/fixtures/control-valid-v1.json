@@ -1351,6 +1351,55 @@
           }
         ]
       }
+    },
+    {
+      "name": "intent_face_style_only",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 73,
+        "name": "face",
+        "style": "cyclops",
+        "hue_deg": 38,
+        "tint_all": true,
+        "save": true
+      }
+    },
+    {
+      "name": "intent_face_style_auto_hue_with_expr",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 74,
+        "name": "face",
+        "expr": "curious",
+        "style": "aperture",
+        "hue_deg": "auto",
+        "tint_all": false,
+        "save": false
+      }
+    },
+    {
+      "name": "status_with_face_style_telemetry",
+      "receiver": "gateway",
+      "message": {
+        "t": "status",
+        "vbat": 8.15,
+        "rssi": -48,
+        "state": "idle",
+        "uptime": 120,
+        "heap": 15728640,
+        "sd": true,
+        "cam_drops": 0,
+        "spk_underruns": 0,
+        "mic_drops": 0,
+        "display_ready": true,
+        "face": "curious",
+        "face_style": "aperture",
+        "face_hue": -1,
+        "face_tint_all": false,
+        "face_style_saved": true
+      }
     }
   ]
 }

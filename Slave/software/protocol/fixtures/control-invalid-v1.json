@@ -1697,6 +1697,76 @@
         ]
       },
       "reason": "duplicate network slot"
+    },
+    {
+      "name": "intent_face_unknown_style",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 75,
+        "name": "face",
+        "style": "hologram_9000"
+      },
+      "reason": "value:style"
+    },
+    {
+      "name": "intent_face_hue_out_of_range",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 76,
+        "name": "face",
+        "hue_deg": 360
+      },
+      "reason": "range:hue_deg"
+    },
+    {
+      "name": "intent_face_hue_invalid_string",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 77,
+        "name": "face",
+        "hue_deg": "rainbow"
+      },
+      "reason": "value:hue_deg"
+    },
+    {
+      "name": "intent_face_save_without_theme",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 78,
+        "name": "face",
+        "expr": "happy",
+        "save": true
+      },
+      "reason": "unexpected:save"
+    },
+    {
+      "name": "intent_face_release_with_style",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 79,
+        "name": "face",
+        "release": true,
+        "token": "tok1",
+        "style": "visor"
+      },
+      "reason": "unexpected:face_theme"
+    },
+    {
+      "name": "intent_face_style_only_with_token",
+      "receiver": "body",
+      "message": {
+        "t": "intent",
+        "seq": 80,
+        "name": "face",
+        "style": "retro_oled",
+        "token": "tok1"
+      },
+      "reason": "missing:expr"
     }
   ]
 }

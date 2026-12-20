@@ -32,6 +32,8 @@ CAMERA_CONTROLS_FEATURE = "camera_controls_v1"
 CAMERA_MOTION_EXPOSURE_FEATURE = "camera_motion_exposure_v1"
 AUDIO_INPUT_FEATURE = "audio_input_v1"
 FACE_FEEDBACK_FEATURE = "face_feedback_v1"
+FACE_STYLE_FEATURE = "face_style_v1"
+FACE_STYLES = frozenset({"visor", "cyclops", "retro_oled", "mecha_slit", "aperture"})
 BODY_CALIBRATION_FEATURE = "body_calibration_v2"
 MAX_CALIBRATION_PULSE_US = (1 << 16) - 1  # Wire representation, not a servo travel limit.
 ROBOT_SETTINGS_FEATURE = "robot_settings_v1"
@@ -380,16 +382,43 @@ def _validate_intent(message: Mapping[str, object]) -> None:
     elif name == "face":
         if "release" in message:
             _boolean(message, "release")
-        if message.get("release") is not True or "expr" in message:
-            _asset(message, "expr")
-        if message.get("release") is True or "token" in message:
+        has_theme = any(key in message for key in ("style", "hue_deg", "tint_all"))
+        if message.get("release") is True:
+            if has_theme or "save" in message:
+                _fail("unexpected:face_theme")
+            if "expr" in message:
+                _asset(message, "expr")
             _asset(message, "token")
+        else:
+            if "expr" in message:
+                _asset(message, "expr")
+            elif not has_theme or any(
+                key in message for key in ("token", "if_token", "background", "timeout_ms")
+            ):
+                _fail("missing:expr")
+            if "token" in message:
+                _asset(message, "token")
         if "if_token" in message:
             _asset(message, "if_token")
         if "background" in message:
             _boolean(message, "background")
         if "timeout_ms" in message:
             _integer(message, "timeout_ms", minimum=0, maximum=0xFFFFFFFF)
+        if "style" in message:
+            _string(message, "style", allowed=FACE_STYLES)
+        if "hue_deg" in message:
+            hue_val = message["hue_deg"]
+            if isinstance(hue_val, str):
+                if hue_val != "auto":
+                    _fail("value:hue_deg")
+            else:
+                _integer(message, "hue_deg", minimum=-1, maximum=359)
+        if "tint_all" in message:
+            _boolean(message, "tint_all")
+        if "save" in message:
+            if not has_theme:
+                _fail("unexpected:save")
+            _boolean(message, "save")
     elif name == "say":
         _asset(message, "asset")
 
@@ -870,9 +899,16 @@ def _validate_status(message: Mapping[str, object]) -> None:
     if "mode" in message:
         _string(message, "mode", allowed=frozenset({"normal", "calibrate"}))
     for field in ("output_ready", "output_armed", "calibration_dirty", "calibration_saved",
-                  "power_monitor_ready", "microphone_ready", "speaker_ready", "display_ready"):
+                  "power_monitor_ready", "microphone_ready", "speaker_ready", "display_ready",
+                  "face_tint_all", "face_style_saved"):
         if field in message:
             _boolean(message, field)
+    if "face" in message:
+        _asset(message, "face")
+    if "face_style" in message:
+        _string(message, "face_style", allowed=FACE_STYLES)
+    if "face_hue" in message:
+        _integer(message, "face_hue", minimum=-1, maximum=359)
     _optional_integer(message, "output_fault", minimum=0, maximum=255)
 
 

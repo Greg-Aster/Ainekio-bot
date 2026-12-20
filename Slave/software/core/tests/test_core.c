@@ -330,6 +330,7 @@ static void test_face_feedback_decode(void)
     const ainekio_face_selection_t *face=&m.command.data.intent.data.face;
     assert(!strcmp(face->expression,"thinking") && !strcmp(face->token,"turn1"));
     assert(face->timeout_ms==60000 && face->background && !face->release);
+    assert(!face->has_style && !face->has_hue_deg && !face->has_tint_all && !face->save_theme);
     const char *off="{\"t\":\"intent\",\"name\":\"face\",\"seq\":2,\"release\":true,\"token\":\"turn1\"}";
     assert(ainekio_control_decode_for_body(off,strlen(off),&m)==AINEKIO_DECODE_OK);
     assert(face->release && !strcmp(face->token,"turn1") && !face->expression[0]);
@@ -338,6 +339,35 @@ static void test_face_feedback_decode(void)
     const char *legacy="{\"t\":\"intent\",\"name\":\"face\",\"seq\":4,\"expr\":\"bow\"}";
     assert(ainekio_control_decode_for_body(legacy,strlen(legacy),&m)==AINEKIO_DECODE_OK);
     assert(!strcmp(m.command.data.intent.data.asset,"bow") && !face->timeout_ms && !face->token[0]);
+
+    const char *theme_only="{\"t\":\"intent\",\"name\":\"face\",\"seq\":5,\"style\":\"aperture\",\"hue_deg\":38,\"tint_all\":true}";
+    assert(ainekio_control_decode_for_body(theme_only,strlen(theme_only),&m)==AINEKIO_DECODE_OK);
+    assert(!face->expression[0] && !face->release);
+    assert(face->has_style && face->style==AINEKIO_PROTOCOL_FACE_STYLE_APERTURE);
+    assert(face->has_hue_deg && face->hue_deg==38);
+    assert(face->has_tint_all && face->tint_all);
+    assert(face->save_theme);
+    assert(ainekio_control_decode(theme_only,strlen(theme_only),&m)!=AINEKIO_DECODE_OK);
+
+    const char *combined="{\"t\":\"intent\",\"name\":\"face\",\"seq\":6,\"expr\":\"happy\",\"style\":\"mecha_slit\",\"hue_deg\":\"auto\",\"save\":false}";
+    assert(ainekio_control_decode_for_body(combined,strlen(combined),&m)==AINEKIO_DECODE_OK);
+    assert(!strcmp(face->expression,"happy"));
+    assert(face->has_style && face->style==AINEKIO_PROTOCOL_FACE_STYLE_MECHA_SLIT);
+    assert(face->has_hue_deg && face->hue_deg==-1);
+    assert(!face->has_tint_all && !face->save_theme);
+    assert(ainekio_control_decode(combined,strlen(combined),&m)!=AINEKIO_DECODE_OK);
+
+    const char *bad_theme[]={
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":7}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":8,\"expr\":\"happy\",\"save\":true}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":9,\"release\":true,\"token\":\"turn1\",\"style\":\"visor\"}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":10,\"style\":\"visor\",\"token\":\"turn1\"}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":11,\"hue_deg\":360}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":12,\"hue_deg\":-2}",
+        "{\"t\":\"intent\",\"name\":\"face\",\"seq\":13,\"style\":\"bogus\"}",
+    };
+    for(unsigned i=0;i<sizeof(bad_theme)/sizeof(bad_theme[0]);++i)
+        assert(ainekio_control_decode_for_body(bad_theme[i],strlen(bad_theme[i]),&m)!=AINEKIO_DECODE_OK);
 }
 
 static void test_camera_chunk_transfer(void)

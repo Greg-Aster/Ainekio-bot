@@ -407,6 +407,47 @@ class ControlSchemaTests(unittest.TestCase):
                 with self.assertRaises(ProtocolValidationError):
                     validate_control_message(message)
 
+    def test_face_style_v1_schema_and_runtime_agree(self) -> None:
+        from protocol.control_v1 import FACE_STYLES, FACE_STYLE_FEATURE, ProtocolValidationError
+
+        hello = {
+            "t": "hello",
+            "ver": 1,
+            "fw": "0.9.0",
+            "id": "p4",
+            "auth": "REDACTED-TOKEN",
+            "features": ["face_feedback_v1", FACE_STYLE_FEATURE],
+        }
+        validate_control_message(hello)
+        assert_matches_schema(hello, self.schema, self.schema)
+
+        for style in FACE_STYLES:
+            for msg in (
+                {"t": "intent", "seq": 1, "name": "face", "style": style},
+                {"t": "intent", "seq": 2, "name": "face", "expr": "happy", "style": style, "hue_deg": 180, "tint_all": True, "save": False},
+                {"t": "intent", "seq": 3, "name": "face", "hue_deg": "auto", "tint_all": False},
+                {"t": "status", "vbat": 8.0, "rssi": -40, "state": "idle", "uptime": 5, "heap": 1000,
+                 "sd": False, "cam_drops": 0, "spk_underruns": 0, "mic_drops": 0,
+                 "face": "default", "face_style": style, "face_hue": 38, "face_tint_all": True, "face_style_saved": True},
+            ):
+                validate_control_message(msg)
+                assert_matches_schema(msg, self.schema, self.schema)
+
+        for bad in (
+            {"t": "intent", "seq": 1, "name": "face"},
+            {"t": "intent", "seq": 1, "name": "face", "hue_deg": -2},
+            {"t": "intent", "seq": 1, "name": "face", "hue_deg": True},
+            {"t": "intent", "seq": 1, "name": "face", "tint_all": "yes"},
+            {"t": "status", "vbat": 8.0, "rssi": -40, "state": "idle", "uptime": 5, "heap": 1000,
+             "sd": False, "cam_drops": 0, "spk_underruns": 0, "mic_drops": 0, "face_hue": 360},
+            {"t": "status", "vbat": 8.0, "rssi": -40, "state": "idle", "uptime": 5, "heap": 1000,
+             "sd": False, "cam_drops": 0, "spk_underruns": 0, "mic_drops": 0, "face_style": "unknown"},
+        ):
+            with self.assertRaises(ProtocolValidationError):
+                validate_control_message(bad)
+            with self.assertRaises(SchemaMismatch):
+                assert_matches_schema(bad, self.schema, self.schema)
+
 
 class BinaryContractTests(unittest.TestCase):
     @classmethod
