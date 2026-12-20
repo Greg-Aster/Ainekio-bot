@@ -2268,6 +2268,209 @@ class GoalLocomotionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(payload["vision"]["frameId"])
         self.assertNotIn("visual", payload)
 
+    async def test_fresh_perception_rejects_615s_stale_analysis_when_camera_offline_or_timed_out(self):
+        from gateway.plugins import CameraAnalysis, CameraFramePlugin
+        from gateway.perception import RecognitionResult, RecognizedObject
+
+        now_s = [100.0]
+        base_utc = datetime(2026, 12, 20, 0, 45, 17, tzinfo=timezone.utc)
+        camera_ready = [True]
+
+        class LiveCameraGateway(FakeGateway):
+            def clock(self) -> float:
+                return now_s[0]
+
+            def unsubscribe_frames(self, callback: object) -> None:
+                if callback in self.frame_callbacks:
+                    self.frame_callbacks.remove(callback)
+
+            async def _publish_event(self, event: dict[str, object]) -> None:
+                for callback in self.event_callbacks:
+                    await callback(event)
+
+            def status(self) -> dict[str, object]:
+                state = super().status()
+                robot = state["robots"]["test-body"]
+                robot["connection_state"] = "online"
+                robot["status"] = {"camera_ready": camera_ready[0], "cam_drops": 0 if camera_ready[0] else 6}
+                return state
+
+        gateway = LiveCameraGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: now_s[0],
+            utcnow=lambda: base_utc + timedelta(seconds=now_s[0] - 100.0),
+        )
+        self.addCleanup(adapter.receipts.close)
+
+        async def recognize(_jpeg: bytes) -> RecognitionResult:
+            return RecognitionResult(
+                "fixture",
+                "detector",
+                "person visible",
+                (RecognizedObject("person", 0.91, (0.1, 0.1, 0.6, 0.8), None),),
+                (),
+            )
+
+        camera = CameraFramePlugin(gateway, recognize)
+        self.addCleanup(lambda: asyncio.run(camera.aclose()) if not camera._closed else None)
+        adapter.camera_analysis = camera.latest_analysis
+        adapter.camera_analysis_by_frame_id = camera.analysis_by_frame_id
+
+        try:
+            jpeg = b"\xff\xd8\xfe\x00\xff\xd9"
+            # Seed frame 1-289 at t=100.0s (00:45:17Z) exactly as retained by CameraFramePlugin.
+            seeded = CameraAnalysis(
+                "test-body",
+                1,
+                289,
+                100.0,
+                100.1,
+                await recognize(jpeg),
+                jpeg=jpeg,
+            )
+            camera._latest_analysis = seeded
+            camera._recent_analyses.append(seeded)
+            adapter._latest_camera_frame = {
+                "robot_id": "test-body",
+                "epoch": 1,
+                "counter": 289,
+                "received_at": 100.0,
+                "payload": jpeg,
+            }
+            self.assertIs(camera.latest_analysis("test-body"), seeded)
+
+            # 1) At +2.2s while camera_ready is True, expiresAt is strictly observedAt + 2.5s (not extended by 0.5s floor).
+            now_s[0] = 102.2
+            socket = FakeWebSocket()
+            adapter._websocket = socket
+            await adapter._read_camera_visual(
+                {
+                    "version": 1,
+                    "requestId": "read-near-expiry",
+                    "sessionId": adapter.config.session_id,
+                    "operation": "freshPerception",
+                    "includeVisual": True,
+                },
+                websocket=socket,
+            )
+            near_expiry = json.loads(socket.sent[-1])["vision"]["perception"]
+            observed_dt = datetime.fromisoformat(near_expiry["observedAt"])
+            expires_dt = datetime.fromisoformat(near_expiry["expiresAt"])
+            self.assertAlmostEqual((expires_dt - observed_dt).total_seconds(), 2.5, places=3)
+
+            # 2) Even a recent raw frame (0.4s old) is rejected once camera_ready drops to False.
+            adapter._latest_camera_frame["received_at"] = 101.8
+            camera_ready[0] = False
+            self.assertFalse(
+                adapter._is_fresh_camera_frame(
+                    adapter._latest_camera_frame,
+                    robot_id="test-body",
+                    epoch=1,
+                )
+            )
+
+            # 3) 615s later (00:55:32Z) with camera_ready=False: returns None immediately without 1.8s timeout or stale frame.
+            now_s[0] = 715.0
+            adapter._latest_camera_frame["received_at"] = 100.0
+            await asyncio.wait_for(
+                adapter._read_camera_visual(
+                    {
+                        "version": 1,
+                        "requestId": "read-offline-615s",
+                        "sessionId": adapter.config.session_id,
+                        "operation": "freshPerception",
+                        "includeVisual": True,
+                    },
+                    websocket=socket,
+                ),
+                timeout=0.2,
+            )
+            offline_payload = json.loads(socket.sent[-1])
+            self.assertEqual(
+                offline_payload["vision"],
+                {"operation": "freshPerception", "frameId": None, "perception": None},
+            )
+            self.assertNotIn("visual", offline_payload)
+            self.assertFalse(any(call[0] == "snap" for call in gateway.calls))
+
+            # 4) Timeout fallback when camera_ready=True must also reject the 615s-old analysis.
+            camera_ready[0] = True
+            timed_out = await adapter._await_fresh_camera_analysis(
+                "test-body",
+                1,
+                timeout_s=0.02,
+            )
+            self.assertIsNone(timed_out)
+        finally:
+            await camera.aclose()
+
+    async def test_camera_ready_status_transition_pushes_observation_once_per_flip(self):
+        camera_ready = [True]
+
+        class StatusFlipGateway(FakeGateway):
+            def status(self) -> dict[str, object]:
+                state = super().status()
+                state["robots"]["test-body"]["status"] = {
+                    "camera_ready": camera_ready[0],
+                    "cam_drops": 0 if camera_ready[0] else 6,
+                }
+                return state
+
+        gateway = StatusFlipGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+        )
+        self.addCleanup(adapter.receipts.close)
+        socket = FakeWebSocket()
+        adapter._websocket = socket
+        adapter._bridge_ready = True
+        await adapter._send_observation()
+        initial_obs = json.loads(socket.sent[-1])["observation"]
+        self.assertTrue(initial_obs["capabilities"]["visual"])
+        self.assertTrue(initial_obs["state"]["body"]["cameraReady"])
+        socket.sent.clear()
+
+        # Steady camera_ready=True status sends telemetry only.
+        await adapter._handle_gateway_event(
+            {"t": "status", "robot_id": "test-body", "epoch": 1, "camera_ready": True, "cam_drops": 0}
+        )
+        self.assertEqual([json.loads(m)["type"] for m in socket.sent], ["environment.telemetry"])
+        socket.sent.clear()
+
+        # Flip True -> False pushes telemetry + updated environment.observation.
+        camera_ready[0] = False
+        await adapter._handle_gateway_event(
+            {"t": "status", "robot_id": "test-body", "epoch": 1, "camera_ready": False, "cam_drops": 6}
+        )
+        messages = [json.loads(m) for m in socket.sent]
+        self.assertEqual([m["type"] for m in messages], ["environment.telemetry", "environment.observation"])
+        dropped_obs = messages[1]["observation"]
+        self.assertFalse(dropped_obs["capabilities"]["visual"])
+        self.assertNotIn("captureImage", dropped_obs["capabilities"]["actions"])
+        self.assertFalse(dropped_obs["state"]["body"]["cameraReady"])
+        socket.sent.clear()
+
+        # Repeated camera_ready=False status does not spam observations.
+        await adapter._handle_gateway_event(
+            {"t": "status", "robot_id": "test-body", "epoch": 1, "camera_ready": False, "cam_drops": 6}
+        )
+        self.assertEqual([json.loads(m)["type"] for m in socket.sent], ["environment.telemetry"])
+        socket.sent.clear()
+
+        # Flip False -> True pushes recovery observation.
+        camera_ready[0] = True
+        await adapter._handle_gateway_event(
+            {"t": "status", "robot_id": "test-body", "epoch": 1, "camera_ready": True, "cam_drops": 6}
+        )
+        recovered = [json.loads(m) for m in socket.sent]
+        self.assertEqual([m["type"] for m in recovered], ["environment.telemetry", "environment.observation"])
+        self.assertTrue(recovered[1]["observation"]["capabilities"]["visual"])
+        self.assertIn("captureImage", recovered[1]["observation"]["capabilities"]["actions"])
+        self.assertTrue(recovered[1]["observation"]["state"]["body"]["cameraReady"])
+
     async def test_mark_obstructed_blocks_sector_and_validates_inputs(self):
         import math
 

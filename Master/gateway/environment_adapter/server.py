@@ -173,6 +173,7 @@ class EnvironmentAdapter:
         ] = {}
         self._walk_update_task: asyncio.Task[None] | None = None
         self._bridge_ready = False
+        self._announced_camera_ready: tuple[str, int | None, bool] | None = None
         self._preferred_robot_id: str | None = None
         self._settings_requests: dict[str, asyncio.Future[dict[str, object]]] = {}
         self._audio_utterances = AudioUtterancePlugin(
@@ -187,6 +188,7 @@ class EnvironmentAdapter:
 
     async def aclose(self) -> None:
         self._bridge_ready = False
+        self._announced_camera_ready = None
         self._disconnect_settings()
         self._cancel_orphan_walk_timer()
         unsubscribe_events = getattr(self.gateway, "unsubscribe_events", None)
@@ -415,6 +417,7 @@ class EnvironmentAdapter:
         previous_microphone_level_task = self._microphone_level_task
         self._websocket = websocket
         self._bridge_ready = False
+        self._announced_camera_ready = None
         self._camera_delivery_queue = asyncio.Queue(
             maxsize=CAMERA_DELIVERY_QUEUE_LENGTH
         )
@@ -434,16 +437,18 @@ class EnvironmentAdapter:
         if previous is not None and previous is not websocket:
             await previous.close(code=4000, reason="new authenticated environment connection")
 
+        initial_observation = self._observation()
         ready_sent = await self._send(
             {
                 "type": "bridge.ready",
                 "version": ADAPTER_PROTOCOL_VERSION,
                 "sessionId": self.config.session_id,
-                "observation": self._observation(),
+                "observation": initial_observation,
             }
         )
         self._bridge_ready = ready_sent
         if ready_sent:
+            self._record_announced_camera_ready(initial_observation)
             self._cancel_orphan_walk_timer()
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -461,6 +466,7 @@ class EnvironmentAdapter:
                     await self.depth_demand(robot_id, consumer_id, False)
             if self._websocket is websocket:
                 self._bridge_ready = False
+                self._announced_camera_ready = None
                 self._disconnect_settings()
                 self._websocket = None
                 if self._camera_delivery_task is not None:
@@ -1550,6 +1556,21 @@ class EnvironmentAdapter:
                     }
                 },
             )
+            if self._bridge_ready and "camera_ready" in event:
+                robot_id, robot = self._selected_robot()
+                if (
+                    isinstance(robot_id, str)
+                    and robot is not None
+                    and event.get("robot_id") == robot_id
+                    and event.get("epoch") == robot.get("epoch")
+                ):
+                    epoch = robot.get("epoch") if type(robot.get("epoch")) is int else None
+                    current_ready = self._camera_ready()
+                    previous = self._announced_camera_ready
+                    if previous is None or previous[:2] != (robot_id, epoch):
+                        self._announced_camera_ready = (robot_id, epoch, current_ready)
+                    elif previous[2] != current_ready:
+                        await self._send_observation()
             return
         if event.get("t") == "cam_meta":
             counter = event.get("counter_base")
@@ -1943,9 +1964,12 @@ class EnvironmentAdapter:
                 visual["metadata"]["recognition"] = {**self._camera_recognition(analysis), "observedAt": visual["timestamp"]}
         return visual
 
+    def _gateway_clock(self) -> float:
+        return self.gateway.clock() if hasattr(self.gateway, "clock") else self.clock()
+
     def _frame_timestamp(self, frame: Mapping[str, object]) -> str:
         received_at = frame.get("received_at")
-        now_s = self.gateway.clock() if hasattr(self.gateway, "clock") else self.clock()
+        now_s = self._gateway_clock()
         age = now_s - received_at if isinstance(received_at, (int, float)) else 0
         return (self.utcnow() - timedelta(seconds=age)).isoformat()
 
@@ -1980,6 +2004,7 @@ class EnvironmentAdapter:
             frame is None
             or robot_id is None
             or epoch is None
+            or not self._camera_ready()
             or frame.get("robot_id") != robot_id
             or frame.get("epoch") != epoch
         ):
@@ -1987,7 +2012,7 @@ class EnvironmentAdapter:
         received_at = frame.get("received_at")
         if not isinstance(received_at, (int, float)):
             return False
-        now_s = self.gateway.clock() if hasattr(self.gateway, "clock") else self.clock()
+        now_s = self._gateway_clock()
         age_s = now_s - float(received_at)
         if age_s < -0.05 or age_s > max_age_s:
             return False
@@ -2068,8 +2093,9 @@ class EnvironmentAdapter:
         query_id: str | None = None,
         min_observed_at: str | None = None,
         timeout_s: float = 1.8,
+        max_age_s: float = 2.5,
     ) -> CameraAnalysis | None:
-        if robot_id is None or epoch is None:
+        if robot_id is None or epoch is None or not self._camera_ready():
             return None
         if self.camera_analysis is None and self.camera_capture is None:
             return None
@@ -2081,19 +2107,26 @@ class EnvironmentAdapter:
                 min_ts = None
 
         def matches(candidate: CameraAnalysis) -> bool:
-            if candidate.error is not None or candidate.robot_id != robot_id or candidate.epoch != epoch:
+            if (
+                candidate.error is not None
+                or candidate.robot_id != robot_id
+                or candidate.epoch != epoch
+                or not self._camera_ready()
+            ):
+                return False
+            age = self._gateway_clock() - candidate.received_at
+            if not (0.0 <= age <= max_age_s):
                 return False
             if query_id is not None and getattr(candidate.result, "query_id", None) != query_id:
                 return False
             if min_ts is not None:
-                age = max(0.0, self.gateway.clock() - candidate.received_at)
                 observed_s = (self.utcnow() - timedelta(seconds=age)).timestamp()
                 if observed_s < min_ts - 0.002:
                     return False
             return True
 
         current = self.camera_analysis(robot_id) if self.camera_analysis else None
-        if current is not None and matches(current) and 0 <= self.gateway.clock() - current.received_at <= 2.5:
+        if current is not None and matches(current):
             return current
 
         waiter: asyncio.Future[CameraAnalysis] = asyncio.get_running_loop().create_future()
@@ -2107,9 +2140,9 @@ class EnvironmentAdapter:
                 and latest_raw.get("robot_id") == robot_id
                 and latest_raw.get("epoch") == epoch
                 and isinstance(latest_raw.get("received_at"), (int, float))
-                and 0 <= self.gateway.clock() - float(latest_raw["received_at"]) <= 0.6
+                and 0 <= self._gateway_clock() - float(latest_raw["received_at"]) <= min(0.6, max_age_s)
             ):
-                raw_age = max(0.0, self.gateway.clock() - float(latest_raw["received_at"]))
+                raw_age = max(0.0, self._gateway_clock() - float(latest_raw["received_at"]))
                 raw_observed_s = (self.utcnow() - timedelta(seconds=raw_age)).timestamp()
                 if min_ts is None or raw_observed_s >= min_ts - 0.002:
                     capture_fut = self.camera_capture(latest_raw)
@@ -2353,11 +2386,20 @@ class EnvironmentAdapter:
                     analysis = await self._await_fresh_camera_analysis(
                         robot_id, epoch, min_observed_at=min_obs,
                     )
-                    if analysis is not None and isinstance(analysis.result, RecognitionResult):
-                        age = max(0.0, self.gateway.clock() - analysis.received_at)
+                    analysis_age = (
+                        self._gateway_clock() - analysis.received_at
+                        if analysis is not None and isinstance(analysis.result, RecognitionResult)
+                        else None
+                    )
+                    if (
+                        analysis is not None
+                        and isinstance(analysis.result, RecognitionResult)
+                        and analysis_age is not None
+                        and 0.0 <= analysis_age <= 2.5
+                    ):
                         perception = {
                             **self._camera_recognition(analysis),
-                            "expiresAt": (self.utcnow() + timedelta(seconds=max(0.5, 2.5 - age))).isoformat(),
+                            "expiresAt": (self.utcnow() + timedelta(seconds=2.5 - analysis_age)).isoformat(),
                         }
                         frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
                         response["vision"] = {"operation": "freshPerception", "frameId": frame_id, "perception": perception}
@@ -2422,19 +2464,20 @@ class EnvironmentAdapter:
                             robot_id, epoch, query_id=qid, min_observed_at=min_obs,
                         )
                         if analysis is not None and isinstance(analysis.result, RecognitionResult):
-                            age = max(0.0, self.gateway.clock() - analysis.received_at)
-                            perception = {
-                                **self._camera_recognition(analysis),
-                                "expiresAt": (self.utcnow() + timedelta(seconds=max(0.5, 2.5 - age))).isoformat(),
-                            }
-                            frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
-                            vision_receipt = {**vision_receipt, "frameId": frame_id, "perception": perception}
-                            if include_visual and perception.get("objects") and analysis.jpeg is not None:
-                                response["visual"] = self._camera_visual({
-                                    "robot_id": analysis.robot_id, "epoch": analysis.epoch,
-                                    "counter": analysis.counter, "received_at": analysis.received_at,
-                                    "payload": analysis.jpeg,
-                                }, {})
+                            age = self._gateway_clock() - analysis.received_at
+                            if 0.0 <= age <= 2.5:
+                                perception = {
+                                    **self._camera_recognition(analysis),
+                                    "expiresAt": (self.utcnow() + timedelta(seconds=2.5 - age)).isoformat(),
+                                }
+                                frame_id = f"ainekio-camera-{self.gateway.instance_id}-{analysis.robot_id}-{analysis.epoch}-{analysis.counter}"
+                                vision_receipt = {**vision_receipt, "frameId": frame_id, "perception": perception}
+                                if include_visual and perception.get("objects") and analysis.jpeg is not None:
+                                    response["visual"] = self._camera_visual({
+                                        "robot_id": analysis.robot_id, "epoch": analysis.epoch,
+                                        "counter": analysis.counter, "received_at": analysis.received_at,
+                                        "payload": analysis.jpeg,
+                                    }, {})
                     response["vision"] = vision_receipt
             except Exception as error:
                 response["error"] = str(error)
@@ -2536,7 +2579,7 @@ class EnvironmentAdapter:
 
     def _camera_recognition(self, analysis: CameraAnalysis) -> dict[str, object]:
         # Frame-bound evidence retains its receipt time; it is not a new observation.
-        age = self.gateway.clock() - analysis.received_at
+        age = self._gateway_clock() - analysis.received_at
         return {"version": 1, "robotId": analysis.robot_id, "epoch": analysis.epoch,
             "gatewayInstance": self.gateway.instance_id, "frameCounter": analysis.counter,
             "timeBasis": "gateway_receipt", "observedAt": (self.utcnow() - timedelta(seconds=age)).isoformat(),
@@ -2595,6 +2638,19 @@ class EnvironmentAdapter:
         await self._send_telemetry("vision.recognition", {"perception": perception,
             **({"processing": analysis.processing} if analysis.processing is not None else {})})
 
+    def _record_announced_camera_ready(self, observation: Mapping[str, object]) -> None:
+        state = observation.get("state")
+        body = state.get("body") if isinstance(state, Mapping) else None
+        robot_id = body.get("robotId") if isinstance(body, Mapping) else None
+        if isinstance(robot_id, str) and robot_id:
+            gateway_state = state.get("gateway") if isinstance(state, Mapping) else None
+            robots = gateway_state.get("robots") if isinstance(gateway_state, Mapping) else None
+            robot = robots.get(robot_id) if isinstance(robots, Mapping) else None
+            epoch = robot.get("epoch") if isinstance(robot, Mapping) and type(robot.get("epoch")) is int else None
+            self._announced_camera_ready = (robot_id, epoch, bool(body.get("cameraReady") is True))
+        else:
+            self._announced_camera_ready = None
+
     async def _send_observation(
         self,
         *,
@@ -2611,6 +2667,7 @@ class EnvironmentAdapter:
         if not action_id and (websocket is None or websocket.closed):
             return
         observation = self._observation(text=text, visual=visual, body_event=body_event, metadata=metadata, feedback=feedback)
+        self._record_announced_camera_ready(observation)
         observation["id"] = str(uuid4())
         envelope = {
                 "type": "environment.observation",
