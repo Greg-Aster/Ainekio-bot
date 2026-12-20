@@ -58,6 +58,7 @@ MAX_WALK_UPDATE_VALIDITY_MS = 2000
 WALK_UPDATE_ACK_TIMEOUT_SECONDS = 2.0
 CANCELLATION_TIMEOUT_SECONDS = 2.0
 CONTINUOUS_LOCOMOTION_ORPHAN_TIMEOUT_SECONDS = 8.0
+EXTERNAL_SPEECH_MAX_LEASE_SECONDS = 90.0
 
 
 @dataclass(frozen=True)
@@ -106,12 +107,14 @@ class EnvironmentAdapter:
         clock: Callable[[], float] = monotonic,
         utcnow: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         continuous_locomotion_orphan_timeout_s: float = CONTINUOUS_LOCOMOTION_ORPHAN_TIMEOUT_SECONDS,
+        external_speech_max_lease_s: float = EXTERNAL_SPEECH_MAX_LEASE_SECONDS,
     ) -> None:
         self.gateway = gateway
         self.config = config
         self.clock = clock
         self.utcnow = utcnow
         self._continuous_orphan_timeout_s = continuous_locomotion_orphan_timeout_s
+        self._external_speech_max_lease_s = external_speech_max_lease_s
         self._orphan_walk_task: asyncio.Task[None] | None = None
         self.receipts = ActionReceipts(config.receipt_path)
         self._speech_settings_path = Path(config.receipt_path).with_name('speech-output.json') if config.receipt_path != ':memory:' else None
@@ -120,6 +123,10 @@ class EnvironmentAdapter:
         self._computer_device = (_read_json(self._speech_settings_path).get('computerDevice', '')
             if self._speech_settings_path and self._speech_settings_path.exists() else '')
         self._computer_speech: dict[str, asyncio.Task[None]] = {}
+        self._bridge_external_speech: dict[
+            int,
+            dict[str, tuple[str, asyncio.Task[None] | None]],
+        ] = {}
         self._locomotion_yaw: dict[str, dict[str, object]] = {}
         self._spatial_curiosity = SpatialCuriosityTracker()
         self._ground_range_selection: dict[str, object] | None = None
@@ -189,6 +196,7 @@ class EnvironmentAdapter:
     async def aclose(self) -> None:
         self._bridge_ready = False
         self._announced_camera_ready = None
+        self._release_bridge_external_speech()
         self._disconnect_settings()
         self._cancel_orphan_walk_timer()
         unsubscribe_events = getattr(self.gateway, "unsubscribe_events", None)
@@ -435,6 +443,7 @@ class EnvironmentAdapter:
                 return_exceptions=True,
             )
         if previous is not None and previous is not websocket:
+            self._release_bridge_external_speech(id(previous))
             await previous.close(code=4000, reason="new authenticated environment connection")
 
         initial_observation = self._observation()
@@ -461,6 +470,7 @@ class EnvironmentAdapter:
                     if recovery is not None:
                         recovery.cancel()
         finally:
+            self._release_bridge_external_speech(id(websocket))
             if self.depth_demand is not None:
                 for consumer_id, robot_id in self._depth_consumers.pop(id(websocket), {}).items():
                     await self.depth_demand(robot_id, consumer_id, False)
@@ -677,6 +687,9 @@ class EnvironmentAdapter:
                             }
                         )
                 continue
+            if message.get("type") == "environment.external_speech":
+                self._handle_external_speech(message, websocket)
+                continue
             if message.get("type") == "environment.observation.ack":
                 if message.get("admitted") is True and isinstance(message.get("observationId"), str):
                     await asyncio.to_thread(self.receipts.acknowledge, message["observationId"])
@@ -715,6 +728,130 @@ class EnvironmentAdapter:
                         "sessionId": self.config.session_id, "feedback": self._feedback(action_id, "rejected", str(error))})
                     continue
                 await self._send_feedback(accepted)
+
+    def _handle_external_speech(self, message: Mapping[str, object], websocket: Any) -> None:
+        if (
+            type(message.get("version")) is not int
+            or message.get("version") != ADAPTER_PROTOCOL_VERSION
+            or message.get("sessionId") != self.config.session_id
+            or type(message.get("active")) is not bool
+        ):
+            return
+        if self._websocket is not websocket or getattr(websocket, "closed", False):
+            return
+        raw_owner = message.get("owner")
+        raw_source = message.get("source")
+        owner_token = (
+            raw_owner.strip()
+            if isinstance(raw_owner, str) and raw_owner.strip()
+            else (
+                raw_source.strip()
+                if isinstance(raw_source, str) and raw_source.strip()
+                else "browser-tts"
+            )
+        )[:80]
+        ws_id = id(websocket)
+        scoped_owner = f"bridge:{ws_id}:{owner_token}"
+        active = bool(message["active"])
+        socket_leases = self._bridge_external_speech.get(ws_id)
+        existing = socket_leases.pop(scoped_owner, None) if socket_leases is not None else None
+        if existing is not None and existing[1] is not None and not existing[1].done():
+            existing[1].cancel()
+        if socket_leases is not None and not socket_leases:
+            self._bridge_external_speech.pop(ws_id, None)
+
+        if not active:
+            if existing is not None:
+                self.gateway.set_external_speech(existing[0], scoped_owner, False)
+            return
+
+        selected_id, _ = self._selected_robot()
+        raw_robot_id = message.get("robotId")
+        msg_robot_id = (
+            raw_robot_id.strip()
+            if isinstance(raw_robot_id, str) and raw_robot_id.strip()
+            else None
+        )
+        robot_id = selected_id or msg_robot_id or self.config.robot_id
+        if not isinstance(robot_id, str) or not robot_id:
+            if existing is not None:
+                self.gateway.set_external_speech(existing[0], scoped_owner, False)
+            return
+        if existing is not None and existing[0] != robot_id:
+            self.gateway.set_external_speech(existing[0], scoped_owner, False)
+
+        raw_duration = message.get("durationMs")
+        if (
+            isinstance(raw_duration, (int, float))
+            and not isinstance(raw_duration, bool)
+            and math.isfinite(float(raw_duration))
+            and float(raw_duration) > 0
+        ):
+            duration_ms = int(round(float(raw_duration)))
+        else:
+            duration_ms = 0
+
+        self.gateway.set_external_speech(
+            robot_id,
+            scoped_owner,
+            True,
+            duration_ms=duration_ms,
+        )
+        lease_s = max(0.0, float(self._external_speech_max_lease_s))
+        expiry_task: asyncio.Task[None] | None = None
+        if lease_s > 0.0:
+            expiry_task = asyncio.create_task(
+                self._expire_bridge_external_speech(ws_id, scoped_owner, robot_id, lease_s)
+            )
+        self._bridge_external_speech.setdefault(ws_id, {})[scoped_owner] = (robot_id, expiry_task)
+
+    async def _expire_bridge_external_speech(
+        self,
+        websocket_id: int,
+        scoped_owner: str,
+        robot_id: str,
+        lease_s: float,
+    ) -> None:
+        try:
+            await asyncio.sleep(lease_s)
+        except asyncio.CancelledError:
+            return
+        socket_leases = self._bridge_external_speech.get(websocket_id)
+        if not socket_leases:
+            return
+        current = socket_leases.get(scoped_owner)
+        if current is None or current[0] != robot_id or current[1] is not asyncio.current_task():
+            return
+        socket_leases.pop(scoped_owner, None)
+        if not socket_leases:
+            self._bridge_external_speech.pop(websocket_id, None)
+        self.gateway.set_external_speech(robot_id, scoped_owner, False)
+
+    def _release_bridge_external_speech(self, websocket_id: int | None = None) -> None:
+        target_ids = (
+            [websocket_id]
+            if websocket_id is not None
+            else list(self._bridge_external_speech.keys())
+        )
+        for ws_id in target_ids:
+            socket_leases = self._bridge_external_speech.pop(ws_id, None)
+            if not socket_leases:
+                continue
+            for scoped_owner, (leased_robot_id, expiry_task) in list(socket_leases.items()):
+                if expiry_task is not None and not expiry_task.done():
+                    expiry_task.cancel()
+                self.gateway.set_external_speech(leased_robot_id, scoped_owner, False)
+
+    def _release_unselected_bridge_external_speech(self, active_robot_id: str | None) -> None:
+        for ws_id, socket_leases in list(self._bridge_external_speech.items()):
+            for scoped_owner, (leased_robot_id, expiry_task) in list(socket_leases.items()):
+                if leased_robot_id != active_robot_id:
+                    socket_leases.pop(scoped_owner, None)
+                    if expiry_task is not None and not expiry_task.done():
+                        expiry_task.cancel()
+                    self.gateway.set_external_speech(leased_robot_id, scoped_owner, False)
+            if not socket_leases:
+                self._bridge_external_speech.pop(ws_id, None)
 
     async def _schedule_walk_update(self, request: dict[str, Any], websocket: Any) -> None:
         # Backpressure is explicit: one in-flight update, no update task queue.
@@ -1469,6 +1606,7 @@ class EnvironmentAdapter:
                     ):
                         # Automatically hand control from virtual standby body to physical hardware.
                         self._preferred_robot_id = None
+            self._release_unselected_bridge_external_speech(self._selected_robot()[0])
             await self._publish_availability()
         if event.get("t") == "motion_system":
             if event.get("robot_id") == self._selected_robot()[0]:
@@ -2949,10 +3087,11 @@ class EnvironmentAdapter:
     async def select_robot(self, robot_id: str | None) -> dict[str, object]:
         normalized = robot_id.strip() if isinstance(robot_id, str) and robot_id.strip() else None
         self._preferred_robot_id = normalized
+        active_id, active_robot = self._selected_robot()
+        self._release_unselected_bridge_external_speech(active_id)
         await self._publish_availability()
         if self._bridge_ready and self._websocket is not None:
             await self._send_observation()
-        active_id, active_robot = self._selected_robot()
         return {
             "robotId": active_id,
             "connected": active_robot is not None,

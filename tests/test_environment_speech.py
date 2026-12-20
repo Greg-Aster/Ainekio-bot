@@ -382,6 +382,417 @@ class EnvironmentSpeechTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 reopened.close()
 
+    async def test_bridge_external_speech_toggles_p4_duplex_suppression_with_committed_schema(self) -> None:
+        from gateway.server.service import GatewayConnection, GatewayService, GatewayServiceConfig
+        from protocol.binary_helpers import MIC_PCM_FRAME_TYPE, encode_binary_frame
+
+        now = [10.0]
+        robot_id = "ainekio-p4-e6ebe5"
+        session_id = "ainekio-gateway-01"
+        service = GatewayService(
+            GatewayServiceConfig(tokens={robot_id: "robot-secret"}, ping_interval_s=1.0),
+            clock=lambda: now[0],
+        )
+
+        class P4Socket:
+            closed = False
+
+            def __init__(self) -> None:
+                self.sent: list[dict[str, object]] = []
+
+            async def send(self, raw: str) -> None:
+                self.sent.append(json.loads(raw))
+
+        p4_socket = P4Socket()
+        connection = GatewayConnection(service, p4_socket, robot_id, 1, model="v2-12servo")
+        service._connections[robot_id] = connection
+        published_frames: list[dict[str, object]] = []
+        service.subscribe_frames(published_frames.append)
+
+        class BridgeStreamSocket:
+            def __init__(self) -> None:
+                self.closed = False
+                self.sent: list[str] = []
+                self.ready_received = asyncio.Event()
+                self._inbox: asyncio.Queue[str | None] = asyncio.Queue()
+
+            def push(self, payload: dict[str, object]) -> None:
+                self._inbox.put_nowait(json.dumps(payload))
+
+            def finish(self) -> None:
+                self._inbox.put_nowait(None)
+
+            async def recv(self) -> str:
+                item = await self._inbox.get()
+                assert item is not None
+                return item
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self) -> str:
+                item = await self._inbox.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+            async def send(self, raw: str) -> None:
+                self.sent.append(raw)
+                if '"bridge.ready"' in raw:
+                    self.ready_received.set()
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed = True
+                self._inbox.put_nowait(None)
+
+        adapter = EnvironmentAdapter(
+            service,
+            EnvironmentAdapterConfig(
+                receipt_path=":memory:",
+                token="adapter-secret",
+                session_id=session_id,
+            ),
+            clock=lambda: now[0],
+        )
+        self.addCleanup(adapter.receipts.close)
+
+        bridge_ws = BridgeStreamSocket()
+        bridge_ws.push({"type": "bridge.connect", "version": 1, "token": "adapter-secret"})
+        handler_task = asyncio.create_task(adapter.handler(bridge_ws))
+        try:
+            await asyncio.wait_for(bridge_ws.ready_received.wait(), 1.0)
+
+            # Mismatched sessionId or invalid version is ignored safely.
+            bridge_ws.push({
+                "type": "environment.external_speech",
+                "version": 1,
+                "sessionId": "wrong-session",
+                "robotId": robot_id,
+                "active": True,
+                "source": "browser-tts",
+                "timestamp": "2026-12-20T20:10:00.000Z",
+                "durationMs": 2450,
+            })
+            await asyncio.sleep(0.02)
+            self.assertFalse(service.external_speech_active(robot_id))
+
+            # Exact committed Session 3 payload activates P4 external_speech suppression.
+            bridge_ws.push({
+                "type": "environment.external_speech",
+                "version": 1,
+                "sessionId": session_id,
+                "robotId": robot_id,
+                "active": True,
+                "source": "browser-tts",
+                "timestamp": "2026-12-20T20:10:00.000Z",
+                "durationMs": 2450,
+            })
+            for _ in range(20):
+                if service.external_speech_active(robot_id):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(service.external_speech_active(robot_id))
+            self.assertEqual(service.external_speech_remaining_ms(robot_id), 4450)
+            if connection._external_speech_notification is not None:
+                await connection._external_speech_notification
+            self.assertEqual(
+                p4_socket.sent[-1],
+                {"t": "pong", "external_speech": True, "external_speech_ms": 4450},
+            )
+
+            # P4 mic frames are dropped while browser-tts is active.
+            await connection._handle_binary(encode_binary_frame(MIC_PCM_FRAME_TYPE, 1, bytes(640)))
+            self.assertEqual(published_frames, [])
+
+            # Sending active=False releases P4 mic immediately.
+            bridge_ws.push({
+                "type": "environment.external_speech",
+                "version": 1,
+                "sessionId": session_id,
+                "robotId": robot_id,
+                "active": False,
+                "source": "browser-tts",
+                "timestamp": "2026-12-20T20:10:02.450Z",
+                "durationMs": 2450,
+            })
+            for _ in range(20):
+                if not service.external_speech_active(robot_id):
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(service.external_speech_active(robot_id))
+            if connection._external_speech_notification is not None:
+                await connection._external_speech_notification
+            self.assertEqual(p4_socket.sent[-1], {"t": "pong", "external_speech": False})
+
+            await connection._handle_binary(encode_binary_frame(MIC_PCM_FRAME_TYPE, 2, bytes(640)))
+            self.assertEqual(len(published_frames), 1)
+        finally:
+            bridge_ws.finish()
+            await asyncio.wait_for(handler_task, 1.0)
+
+    async def test_bridge_external_speech_overlaps_cleanly_with_local_computer_speech(self) -> None:
+        from gateway.server.service import GatewayConnection, GatewayService, GatewayServiceConfig
+
+        robot_id = "ainekio-p4-e6ebe5"
+        service = GatewayService(GatewayServiceConfig(tokens={robot_id: "robot-secret"}))
+
+        class P4Socket:
+            closed = False
+
+            async def send(self, _raw: str) -> None:
+                pass
+
+        service._connections[robot_id] = GatewayConnection(service, P4Socket(), robot_id, 1, model="v2-12servo")
+        adapter = EnvironmentAdapter(
+            service,
+            EnvironmentAdapterConfig(receipt_path=":memory:", token="adapter-secret", session_id="ainekio-01"),
+        )
+        self.addCleanup(adapter.receipts.close)
+        await adapter.speech_output_settings("computer")
+        ws = FakeWebSocket()
+        adapter._websocket = ws
+        adapter._bridge_ready = True
+
+        play_started = asyncio.Event()
+        release_play = asyncio.Event()
+
+        async def fake_play(_pcm: bytes) -> None:
+            play_started.set()
+            await release_play.wait()
+
+        speech = SpeechAudioMessage("ainekio-01", "overlap-host", "utt-overlap", 20, bytes(640))
+        adapter.receipts.receive(
+            {"id": speech.action_id, "type": "speechAudio"},
+            adapter._feedback(speech.action_id, "accepted", "accepted"),
+        )
+
+        with patch("gateway.environment_adapter.server.play_computer_speech", side_effect=fake_play):
+            host_task = asyncio.create_task(adapter._process_speech_audio(speech))
+            await asyncio.wait_for(play_started.wait(), 1.0)
+            self.assertTrue(service.external_speech_active(robot_id))
+
+            # Browser TTS starts concurrently, then stops while host playback is still active.
+            adapter._handle_external_speech(
+                {
+                    "type": "environment.external_speech",
+                    "version": 1,
+                    "sessionId": "ainekio-01",
+                    "robotId": robot_id,
+                    "active": True,
+                    "source": "browser-tts",
+                },
+                ws,
+            )
+            self.assertTrue(service.external_speech_active(robot_id))
+            adapter._handle_external_speech(
+                {
+                    "type": "environment.external_speech",
+                    "version": 1,
+                    "sessionId": "ainekio-01",
+                    "robotId": robot_id,
+                    "active": False,
+                    "source": "browser-tts",
+                },
+                ws,
+            )
+            # Host playback still owns suppression.
+            self.assertTrue(service.external_speech_active(robot_id))
+
+            # Browser TTS starts again; host playback finishes first.
+            adapter._handle_external_speech(
+                {
+                    "type": "environment.external_speech",
+                    "version": 1,
+                    "sessionId": "ainekio-01",
+                    "robotId": robot_id,
+                    "active": True,
+                    "source": "browser-tts",
+                },
+                ws,
+            )
+            release_play.set()
+            await asyncio.wait_for(host_task, 1.0)
+            # Browser TTS still owns suppression until its own active=False arrives.
+            self.assertTrue(service.external_speech_active(robot_id))
+
+            adapter._handle_external_speech(
+                {
+                    "type": "environment.external_speech",
+                    "version": 1,
+                    "sessionId": "ainekio-01",
+                    "robotId": robot_id,
+                    "active": False,
+                    "source": "browser-tts",
+                },
+                ws,
+            )
+            self.assertFalse(service.external_speech_active(robot_id))
+
+    async def test_bridge_external_speech_releases_on_disconnect_replacement_switch_expiry_and_aclose(self) -> None:
+        from gateway.server.service import GatewayConnection, GatewayService, GatewayServiceConfig
+
+        robot_a = "ainekio-p4-a"
+        robot_b = "ainekio-p4-b"
+        service = GatewayService(GatewayServiceConfig(tokens={robot_a: "sec-a", robot_b: "sec-b"}))
+
+        class P4Socket:
+            closed = False
+
+            async def send(self, _raw: str) -> None:
+                pass
+
+        service._connections[robot_a] = GatewayConnection(service, P4Socket(), robot_a, 1, model="v2-12servo")
+        service._connections[robot_b] = GatewayConnection(service, P4Socket(), robot_b, 1, model="v2-12servo")
+
+        class BridgeStreamSocket:
+            def __init__(self) -> None:
+                self.closed = False
+                self.sent: list[str] = []
+                self.ready_received = asyncio.Event()
+                self._inbox: asyncio.Queue[str | None] = asyncio.Queue()
+
+            def push(self, payload: dict[str, object]) -> None:
+                self._inbox.put_nowait(json.dumps(payload))
+
+            def finish(self) -> None:
+                self._inbox.put_nowait(None)
+
+            async def recv(self) -> str:
+                item = await self._inbox.get()
+                assert item is not None
+                return item
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self) -> str:
+                item = await self._inbox.get()
+                if item is None:
+                    raise StopAsyncIteration
+                return item
+
+            async def send(self, raw: str) -> None:
+                self.sent.append(raw)
+                if '"bridge.ready"' in raw:
+                    self.ready_received.set()
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed = True
+                self._inbox.put_nowait(None)
+
+        adapter = EnvironmentAdapter(
+            service,
+            EnvironmentAdapterConfig(
+                receipt_path=":memory:",
+                token="adapter-secret",
+                session_id="ainekio-01",
+            ),
+            external_speech_max_lease_s=0.05,
+        )
+
+        # 1) Abrupt bridge WS disconnect releases active external_speech lease.
+        ws1 = BridgeStreamSocket()
+        ws1.push({"type": "bridge.connect", "version": 1, "token": "adapter-secret"})
+        task1 = asyncio.create_task(adapter.handler(ws1))
+        await asyncio.wait_for(ws1.ready_received.wait(), 1.0)
+        ws1.push({
+            "type": "environment.external_speech",
+            "version": 1,
+            "sessionId": "ainekio-01",
+            "active": True,
+            "source": "browser-tts",
+        })
+        for _ in range(20):
+            if service.external_speech_active(robot_a):
+                break
+            await asyncio.sleep(0.005)
+        self.assertTrue(service.external_speech_active(robot_a))
+        ws1.finish()
+        await asyncio.wait_for(task1, 1.0)
+        self.assertFalse(service.external_speech_active(robot_a))
+        self.assertEqual(adapter._bridge_external_speech, {})
+
+        # 2) Socket replacement by a new bridge.connect releases the previous socket's lease.
+        adapter._external_speech_max_lease_s = 10.0
+        ws2 = BridgeStreamSocket()
+        ws2.push({"type": "bridge.connect", "version": 1, "token": "adapter-secret"})
+        task2 = asyncio.create_task(adapter.handler(ws2))
+        await asyncio.wait_for(ws2.ready_received.wait(), 1.0)
+        ws2.push({
+            "type": "environment.external_speech",
+            "version": 1,
+            "sessionId": "ainekio-01",
+            "active": True,
+            "source": "browser-tts",
+        })
+        for _ in range(20):
+            if service.external_speech_active(robot_a):
+                break
+            await asyncio.sleep(0.005)
+        self.assertTrue(service.external_speech_active(robot_a))
+
+        ws3 = BridgeStreamSocket()
+        ws3.push({"type": "bridge.connect", "version": 1, "token": "adapter-secret"})
+        task3 = asyncio.create_task(adapter.handler(ws3))
+        await asyncio.wait_for(ws3.ready_received.wait(), 1.0)
+        await asyncio.wait_for(task2, 1.0)
+        self.assertFalse(service.external_speech_active(robot_a))
+
+        # 3) Robot switch (select_robot) releases the old robot's active lease.
+        await adapter.select_robot(robot_a)
+        ws3.push({
+            "type": "environment.external_speech",
+            "version": 1,
+            "sessionId": "ainekio-01",
+            "active": True,
+            "source": "browser-tts",
+        })
+        for _ in range(20):
+            if service.external_speech_active(robot_a):
+                break
+            await asyncio.sleep(0.005)
+        self.assertTrue(service.external_speech_active(robot_a))
+        await adapter.select_robot(robot_b)
+        self.assertFalse(service.external_speech_active(robot_a))
+        self.assertFalse(service.external_speech_active(robot_b))
+
+        # 4) Crashed browser tab expires cleanly on protocol safety TTL while WS stays open.
+        adapter._external_speech_max_lease_s = 0.04
+        ws3.push({
+            "type": "environment.external_speech",
+            "version": 1,
+            "sessionId": "ainekio-01",
+            "active": True,
+            "source": "browser-tts",
+            "durationMs": 2450,
+        })
+        for _ in range(20):
+            if service.external_speech_active(robot_b):
+                break
+            await asyncio.sleep(0.005)
+        self.assertTrue(service.external_speech_active(robot_b))
+        await asyncio.sleep(0.08)
+        self.assertFalse(service.external_speech_active(robot_b))
+
+        # 5) aclose() releases any remaining active lease immediately.
+        adapter._external_speech_max_lease_s = 10.0
+        ws3.push({
+            "type": "environment.external_speech",
+            "version": 1,
+            "sessionId": "ainekio-01",
+            "active": True,
+            "source": "browser-tts",
+        })
+        for _ in range(20):
+            if service.external_speech_active(robot_b):
+                break
+            await asyncio.sleep(0.005)
+        self.assertTrue(service.external_speech_active(robot_b))
+        await adapter.aclose()
+        self.assertFalse(service.external_speech_active(robot_b))
+        ws3.finish()
+        await asyncio.wait_for(task3, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
