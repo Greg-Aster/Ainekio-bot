@@ -494,7 +494,7 @@ class SimulationManager:
             saved_room_key = secrets.token_urlsafe(16)
 
         env_auto_standby = os.environ.get("AINEKIO_SIMULATOR_AUTO_STANDBY", "").strip().lower()
-        default_auto_standby = env_auto_standby not in ("0", "false", "no", "off")
+        default_auto_standby = env_auto_standby in ("1", "true", "yes", "on")
         raw_auto_standby = saved.get("auto_standby", default_auto_standby)
         auto_standby = bool(raw_auto_standby) if isinstance(raw_auto_standby, bool) else default_auto_standby
 
@@ -653,7 +653,7 @@ class SimulationManager:
         if remote_ws_url and urlsplit(remote_ws_url).path in ("", "/"):
             remote_ws_url = remote_ws_url.rstrip("/") + "/robot"
 
-        auto_standby = self._settings.get("auto_standby", True)
+        auto_standby = self._settings.get("auto_standby", False)
         if "auto_standby" in payload and payload["auto_standby"] is not None:
             if not isinstance(payload["auto_standby"], bool):
                 raise ValueError("auto_standby must be a boolean")
@@ -1662,6 +1662,13 @@ class SimulationManager:
         with self._lock:
             if manual_pause:
                 self._manual_standby_paused = True
+                if self._settings.get("auto_standby"):
+                    self._settings["auto_standby"] = False
+                    if self._save_settings_cb is not None:
+                        try:
+                            self._save_settings_cb(dict(self._settings))
+                        except Exception:
+                            pass
             self.stop_headless_locked()
             self._headless_last_error = None
             return self.status(request_host=request_host, include_secrets=False)
@@ -1703,7 +1710,7 @@ class SimulationManager:
         resume_in_s: float | None = None
         if (
             not physical
-            and self._settings.get("auto_standby", True)
+            and self._settings.get("auto_standby", False)
             and not self._manual_standby_paused
             and self._headless_proc is None
             and self._last_physical_seen_at is not None
@@ -1712,7 +1719,7 @@ class SimulationManager:
             if elapsed < resume_delay:
                 resume_in_s = round(max(0.0, resume_delay - elapsed), 1)
         return {
-            "auto_standby": bool(self._settings.get("auto_standby", True)),
+            "auto_standby": bool(self._settings.get("auto_standby", False)),
             "resume_delay_s": resume_delay,
             "supervisor_running": self._standby_running,
             "parked_for_physical": bool(physical),
@@ -1725,8 +1732,10 @@ class SimulationManager:
         self, payload: dict[str, Any], *, request_host: str | None = None, client_host: str | None = None
     ) -> dict[str, Any]:
         with self._lock:
-            self._validate_and_apply_options(payload)
-            if payload.get("resume_now") is True:
+            cfg = self._validate_and_apply_options(payload)
+            if payload.get("auto_standby") is False and self._headless_proc is not None:
+                self.stop_headless_locked()
+            if payload.get("resume_now") is True and cfg.get("auto_standby"):
                 self._manual_standby_paused = False
                 self._last_physical_seen_at = None
             self._standby_wake.set()
@@ -1740,7 +1749,7 @@ class SimulationManager:
         with self._lock:
             if self._standby_running:
                 return
-            if not self._cloud_simulator_url and self.dist_available():
+            if bool(self._settings.get("auto_standby", False)) and not self._cloud_simulator_url and self.dist_available():
                 try:
                     self.ensure_local_server()
                 except GatewayError:
@@ -1813,9 +1822,6 @@ class SimulationManager:
 
             if physical:
                 self._last_physical_seen_at = time.monotonic()
-                # Physical session clears any prior manual pause so disconnecting the
-                # physical robot later automatically resumes 24/7 virtual wandering.
-                self._manual_standby_paused = False
                 if self._headless_proc is not None:
                     self.stop_headless_locked()
                     self._emit(
@@ -1825,7 +1831,7 @@ class SimulationManager:
                 if virtual_connected:
                     disconnect_coro_needed = True
             else:
-                auto_on = bool(self._settings.get("auto_standby", True))
+                auto_on = bool(self._settings.get("auto_standby", False))
                 supported = self._chrome_bin is not None and self.dist_available()
                 if (
                     auto_on

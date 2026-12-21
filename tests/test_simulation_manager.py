@@ -1574,6 +1574,66 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    async def test_standby_supervisor_defaults_off_across_physical_connect_and_disconnect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist = tmp_path / "dist"
+            dist.mkdir()
+            (dist / "index.html").write_text("<!doctype html><title>Sim</title>", encoding="utf-8")
+
+            fake_chrome = tmp_path / "fake-chrome.py"
+            fake_chrome.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(120)\n", encoding="utf-8")
+            fake_chrome.chmod(0o755)
+
+            token_store = RobotTokenStore(tmp_path / "tokens.json")
+            phys_token = token_store.generate("ainekio-01")
+            gw = GatewayService(GatewayServiceConfig(tokens=token_store.snapshot()), token_store=token_store)
+            ws_srv = await serve(gw.handler, "127.0.0.1", 0)
+            gw_port = int(ws_srv.sockets[0].getsockname()[1])
+
+            mgr = SimulationManager(
+                gateway=gw,
+                event_loop=asyncio.get_running_loop(),
+                token_store=token_store,
+                gateway_port=gw_port,
+                simulator_port=0,
+                dist_dir=dist,
+                chrome_bin=str(fake_chrome),
+                initial_settings={"standby_resume_delay_s": 0.05},
+            )
+            try:
+                self.assertFalse(mgr.status()["standby"]["auto_standby"])
+                mgr.start_standby_supervisor(poll_interval_s=0.05)
+                await asyncio.sleep(0.2)
+                self.assertFalse(mgr.status()["headless"]["running"])
+                self.assertFalse(mgr.status()["local_server"]["running"])
+
+                # Connect and disconnect physical robot -> headless simulator must remain OFF
+                phys_ws = await connect(f"ws://127.0.0.1:{gw_port}/robot", ping_interval=None)
+                await phys_ws.send(
+                    json.dumps(
+                        {
+                            "t": "hello",
+                            "ver": 1,
+                            "id": "ainekio-01",
+                            "auth": phys_token,
+                            "fw": "p4-0.9.0",
+                            "model": "v2-12servo",
+                            "features": ["walk_v1"],
+                        }
+                    )
+                )
+                self.assertEqual(json.loads(await phys_ws.recv())["t"], "welcome")
+                await asyncio.sleep(0.1)
+                await phys_ws.close()
+                await asyncio.sleep(0.25)
+                self.assertFalse(mgr.status()["headless"]["running"])
+                self.assertFalse(mgr.status()["standby"]["auto_standby"])
+            finally:
+                mgr.close()
+                ws_srv.close()
+                await ws_srv.wait_closed()
+
     async def test_standby_supervisor_auto_starts_room_parks_for_physical_robot_and_auto_resumes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1616,7 +1676,7 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 simulator_port=0,
                 dist_dir=dist,
                 chrome_bin=str(fake_chrome),
-                initial_settings={"standby_resume_delay_s": 0.15},
+                initial_settings={"auto_standby": True, "standby_resume_delay_s": 0.15},
             )
             try:
                 mgr.start_standby_supervisor(poll_interval_s=0.05)
@@ -1701,6 +1761,30 @@ class SimulationManagerTests(unittest.IsolatedAsyncioTestCase):
                 st_resumed = mgr.status()
                 self.assertTrue(st_resumed["headless"]["running"])
                 self.assertEqual(st_resumed["headless"]["config"]["room"], "ainekio-world")
+
+                # 4. Manual stop_headless permanently disables auto_standby across future physical disconnects
+                stopped = mgr.stop_headless()
+                self.assertFalse(stopped["headless"]["running"])
+                self.assertFalse(stopped["standby"]["auto_standby"])
+                phys_ws2 = await connect(f"ws://127.0.0.1:{gw_port}/robot", ping_interval=None)
+                await phys_ws2.send(
+                    json.dumps(
+                        {
+                            "t": "hello",
+                            "ver": 1,
+                            "id": "ainekio-01",
+                            "auth": phys_token,
+                            "fw": "p4-0.9.0",
+                            "model": "v2-12servo",
+                            "features": ["walk_v1"],
+                        }
+                    )
+                )
+                self.assertEqual(json.loads(await phys_ws2.recv())["t"], "welcome")
+                await asyncio.sleep(0.1)
+                await phys_ws2.close()
+                await asyncio.sleep(0.3)
+                self.assertFalse(mgr.status()["headless"]["running"])
             finally:
                 mgr.close()
                 await adapter.aclose()

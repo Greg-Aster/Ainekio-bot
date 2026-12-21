@@ -1375,7 +1375,7 @@
             <h2 id="simulation-title">Virtual simulation</h2>
           </div>
         </div>
-        <p class="muted">Run a virtual robot locally on this machine (either in a browser tab or continuously in the background so autonomous features keep wandering while you disconnect), or link to <strong>simulator.ainek.io</strong> and multiplayer rooms remotely. Uses a dedicated virtual robot token without changing physical robot pairing.</p>
+        <p class="muted">Launch a virtual robot on demand (in a browser tab or as a background host session), or link to <strong>simulator.ainek.io</strong> and multiplayer rooms remotely. Uses a dedicated virtual robot token without changing physical robot pairing; automatic standby launch stays off unless explicitly enabled below.</p>
         <p id="sim-status-summary" class="status-note" role="status" aria-live="polite">Checking simulation status…</p>
         <form id="sim-config-form" class="password-form">
           <div class="settings-grid">
@@ -1406,6 +1406,10 @@
             <label>Remote simulator site<input id="sim-remote-url" name="remote_simulator_url" type="url" value="https://simulator.ainek.io" required></label>
             <label>Remote /robot relay WebSocket<input id="sim-remote-ws" name="remote_ws_url" placeholder="wss://robot-gateway.ainek.io/robot" required></label>
           </div>
+          <label class="switch-row">
+            <span>Auto-start background simulation when physical robot is offline</span>
+            <input id="sim-auto-standby" name="auto_standby" type="checkbox">
+          </label>
           <div class="command-row">
             <button id="sim-open-local-button" type="button">Open local simulator tab</button>
             <button id="sim-open-remote-button" type="button">Open remote simulator (simulator.ainek.io)</button>
@@ -1485,6 +1489,14 @@
         </div>
         <p class="stored-token-label">Configured robots</p>
         <div id="token-robot-list" class="tag-list"></div>
+        <form id="robot-name-form" class="inline-form">
+          <label for="robot-name-id">Display name</label>
+          <div class="input-with-actions">
+            <input id="robot-name-id" name="robot_id" maxlength="64" placeholder="Robot ID" required>
+            <input id="robot-name-value" name="name" maxlength="64" placeholder="Display name (blank clears)">
+            <button type="submit">Save name</button>
+          </div>
+        </form>
       </section>
         <section class="settings-card" aria-labelledby="host-network-title" data-workspace-panel="network">
           <h3 id="host-network-title">Robot connection mode</h3>

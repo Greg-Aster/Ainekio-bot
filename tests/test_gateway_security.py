@@ -252,6 +252,18 @@ class GatewaySecurityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid entry"):
             RobotTokenStore(path)
 
+    def test_robot_token_snapshot_reloads_external_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "robot-tokens.json"
+            primary = RobotTokenStore(path)
+            primary.set("ainekio-p4-e6ebe5", "token-a-1234567890")
+            secondary = RobotTokenStore(path)
+            secondary.set("v2-kanzagroth", "token-b-1234567890")
+            self.assertEqual(
+                sorted(primary.snapshot().keys()),
+                ["ainekio-p4-e6ebe5", "v2-kanzagroth"],
+            )
+
 
 class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
     @contextmanager

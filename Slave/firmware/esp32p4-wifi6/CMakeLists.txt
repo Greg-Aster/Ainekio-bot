@@ -24,6 +24,8 @@ include(cmake/idf_panic_log.cmake)
 include(cmake/idf_pie_coproc.cmake)
 include(cmake/idf_websocket_write.cmake)
 include(cmake/idf_video_timestamp.cmake)
+include(cmake/idf_ipa_path.cmake)
+include(cmake/idf_sdmmc_slot_lock.cmake)
 
 # Asset images exist only for the explicitly selected full partition layout.
 # Building this target never changes a device's existing partition table.

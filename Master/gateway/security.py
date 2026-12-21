@@ -27,7 +27,9 @@ class RobotTokenStore:
         self._tokens = self._load()
 
     def snapshot(self) -> dict[str, str]:
-        return dict(self._tokens)
+        with self._lock:
+            self._reload_if_changed()
+            return dict(self._tokens)
 
     def set(self, robot_id: str, token: str) -> None:
         _validate_robot_token(robot_id, token)

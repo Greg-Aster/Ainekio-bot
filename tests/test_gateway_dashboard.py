@@ -1764,6 +1764,50 @@ class GatewayDashboardTests(unittest.IsolatedAsyncioTestCase):
         with_faces = read_recent_episodes(data_dir, include_faces=True)
         self.assertIn("face-1", [ep["id"] for ep in with_faces["episodes"]])
 
+    async def test_robot_display_names_persist_and_clear(self) -> None:
+        self.assertEqual((await self._request("POST", "/api/robot-names", {"robot_id": "ainekio-p4-e6ebe5", "name": "V2 Berkowitz"}))[0], 401)
+        cookie, csrf = await self._login()
+        self.assertEqual((await self._request("POST", "/api/robot-names", {"robot_id": "ainekio-p4-e6ebe5", "name": "V2 Berkowitz"}, cookie=cookie))[0], 403)
+
+        code, body, _ = await self._request(
+            "POST",
+            "/api/robot-names",
+            {"robot_id": "ainekio-p4-e6ebe5", "name": "V2 Berkowitz"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(body["robot_names"], {"ainekio-p4-e6ebe5": "V2 Berkowitz"})
+
+        code, body, _ = await self._request(
+            "POST",
+            "/api/robot-names",
+            {"robot_id": "v2-kanzagroth", "name": "V2 Kanzagroth"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            body["robot_names"],
+            {"ainekio-p4-e6ebe5": "V2 Berkowitz", "v2-kanzagroth": "V2 Kanzagroth"},
+        )
+
+        _, status_payload, _ = await self._request("GET", "/api/status", cookie=cookie)
+        self.assertEqual(
+            status_payload["robot_names"],
+            {"ainekio-p4-e6ebe5": "V2 Berkowitz", "v2-kanzagroth": "V2 Kanzagroth"},
+        )
+
+        code, body, _ = await self._request(
+            "POST",
+            "/api/robot-names",
+            {"robot_id": "v2-kanzagroth", "name": ""},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(body["robot_names"], {"ainekio-p4-e6ebe5": "V2 Berkowitz"})
+
 
 if __name__ == "__main__":
     unittest.main()

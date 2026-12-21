@@ -79,9 +79,15 @@ Requires **ESP-IDF 5.5.4** targeting `esp32p4` (pre-3.0 silicon revision 1.3 in 
 ```bash
 source /path/to/esp-idf-v5.5.4/export.sh
 cd Slave/firmware/esp32p4-wifi6
+# Original Waveshare ESP32-P4-WIFI6 (rev 1.3 + ESP32-C6):
 idf.py -B build -D IDF_TARGET=esp32p4 -D AINEKIO_C6_IMAGE= build
 idf.py -B build -p /dev/serial/by-id/<your-ch343-port> -b 460800 app-flash
 idf.py -B build -p /dev/serial/by-id/<your-ch343-port> monitor
+
+# Waveshare ESP32-P4-WIFI6-DB (rev >= 3.1 + ESP32-C5, streaming SDIO):
+idf.py -B build-wifi6-db -D IDF_TARGET=esp32p4 -D SDKCONFIG=build-wifi6-db/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi6-db" -D AINEKIO_C6_IMAGE= build
+idf.py -B build-wifi6-db -p /dev/serial/by-id/<your-ch343-port> -b 460800 app-flash
 ```
 
 - **ESP32-C6 coprocessor image (optional maintenance only)**: Normal builds pass `-D AINEKIO_C6_IMAGE=` when the onboard C6 already runs Hosted `2.12.8`. To embed and run an SDIO coprocessor update (`net c6-update`), first run `bash tools/build_c6.sh` and pass `-D AINEKIO_C6_IMAGE="$PWD/build/c6/network_adapter.bin"`.

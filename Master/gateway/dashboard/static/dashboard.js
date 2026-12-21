@@ -17,6 +17,7 @@
   let robotSettingsBusy = false;
   let csrfToken = null;
   let hostNetworkBusy = false;
+  let robotNames = {};
   let selectedRobotId = null;
   let motionSystemRobot = null;
   let motionSystemEdited = false;
@@ -3185,6 +3186,20 @@
       byId("token-value").textContent = "";
       byId("token-result").hidden = true;
     });
+    byId("robot-name-form")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const formData = new FormData(event.currentTarget);
+      const robotId = String(formData.get("robot_id") || "").trim();
+      const name = String(formData.get("name") || "").trim();
+      if (!robotId) return;
+      try {
+        await command("/api/robot-names", { robot_id: robotId, name }, name ? `Renamed ${robotId} to ${name}` : `Cleared display name for ${robotId}`);
+        event.currentTarget.reset();
+        await refreshStatus();
+      } catch (_error) {
+        return;
+      }
+    });
   }
 
   function renderHostNetwork(network) {
@@ -3227,20 +3242,29 @@
     });
   }
 
-  function updateRobotSelect(robotIds) {
+  function robotLabel(robotId) {
+    return (robotId && robotNames[robotId]) || robotId || "";
+  }
+
+  function updateRobotSelect(robotIds, pairedIds = []) {
     const select = byId("robot-select");
     const previous = selectedRobotId;
     select.replaceChildren();
-    if (robotIds.length === 0 && !preferredRobotId) {
+    const offlineNamed = pairedIds.filter((id) => !robotIds.includes(id) && Boolean(robotNames[id]));
+    if (robotIds.length === 0 && !preferredRobotId && offlineNamed.length === 0) {
       const option = new Option("No robot connected", "");
       select.add(option);
       selectedRobotId = null;
       if (previous !== null) { resetWalking(); resetCameraView("Waiting for a physical robot to connect."); }
       return;
     }
-    robotIds.forEach((robotId) => select.add(new Option(robotId, robotId)));
-    if (preferredRobotId && !robotIds.includes(preferredRobotId)) select.add(new Option(`${preferredRobotId} (offline)`, preferredRobotId));
-    selectedRobotId = preferredRobotId || (robotIds.includes(previous) ? previous : robotIds[0]);
+    robotIds.forEach((robotId) => select.add(new Option(robotLabel(robotId), robotId)));
+    offlineNamed.forEach((robotId) => select.add(new Option(`${robotLabel(robotId)} (offline)`, robotId)));
+    if (preferredRobotId && !robotIds.includes(preferredRobotId) && !offlineNamed.includes(preferredRobotId)) {
+      select.add(new Option(`${robotLabel(preferredRobotId)} (offline)`, preferredRobotId));
+    }
+    const allChoices = [...robotIds, ...offlineNamed];
+    selectedRobotId = preferredRobotId || (robotIds.includes(previous) ? previous : allChoices[0]);
     preferredRobotId = selectedRobotId;
     writeLocal("ainekio-selected-robot", preferredRobotId);
     select.value = selectedRobotId;
@@ -3549,9 +3573,10 @@
         (age == null ? "" : ` · observation age ${Math.round(age)} ms`) +
         ` · ${recognition.receivedFrames} frames received · ${recognition.errors} errors`;
     }
+    robotNames = (payload.robot_names && typeof payload.robot_names === "object") ? payload.robot_names : {};
     const robots = payload.robots || {};
     const robotIds = Object.keys(robots).sort();
-    updateRobotSelect(robotIds);
+    updateRobotSelect(robotIds, payload.token_robot_ids || []);
     const entry = selectedRobotId ? robots[selectedRobotId] : null;
     renderBodyEvents(payload, entry);
     renderPeople(payload.person_recognition, recognition?.observation);
@@ -3788,7 +3813,7 @@
     tokenList.replaceChildren(...(payload.token_robot_ids || []).map((id) => {
       const item = document.createElement("span");
       item.className = "tag";
-      item.textContent = id;
+      item.textContent = robotNames[id] ? `${robotNames[id]} (${id})` : id;
       return item;
     }));
     const auditBody = byId("audit-body");
@@ -3893,10 +3918,16 @@
     }
 
     const headless = sim.headless || {};
+    const standby = sim.standby || {};
     const robot = sim.robot || {};
     const localSrv = sim.local_server || {};
     const relay = sim.relay || {};
     simLastRelay = relay;
+    const autoStandbyEl = byId("sim-auto-standby");
+    if (autoStandbyEl) {
+      autoStandbyEl.checked = Boolean(standby.auto_standby ?? settings.auto_standby);
+      autoStandbyEl.disabled = simBusy || !headless.supported;
+    }
     const parts = [];
     if (headless.running) {
       const hc = headless.config || {};
@@ -4063,6 +4094,23 @@
       const res = await runSimAction("stop_headless");
       if (res) {
         showSimResult("Background simulation stopped.", false);
+        refreshStatus();
+      }
+    });
+
+    byId("sim-auto-standby")?.addEventListener("change", async (event) => {
+      const enabled = Boolean(event?.target?.checked);
+      const res = await runSimAction("set_standby", {
+        auto_standby: enabled,
+        resume_now: enabled,
+      });
+      if (res) {
+        showSimResult(
+          enabled
+            ? "Auto-standby simulation enabled when physical robot is offline."
+            : "Auto-standby simulation disabled (manual start only).",
+          false
+        );
         refreshStatus();
       }
     });

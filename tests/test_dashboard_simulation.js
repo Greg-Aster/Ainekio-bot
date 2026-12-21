@@ -122,6 +122,15 @@ const context = {
         simState.headless = { ...simState.headless, running: true, pid: 4242, config: { robot_id: payload.robot_id, model: payload.model, level: payload.level, room: payload.mp !== 'solo' ? room : '' } };
       } else if (payload.op === 'stop_headless') {
         simState.headless = { ...simState.headless, running: false, pid: null, config: null };
+        simState.settings.auto_standby = false;
+        simState.standby = { ...(simState.standby || {}), auto_standby: false };
+      } else if (payload.op === 'set_standby') {
+        const nextAuto = Boolean(payload.auto_standby);
+        simState.settings.auto_standby = nextAuto;
+        simState.standby = { ...(simState.standby || {}), auto_standby: nextAuto };
+        if (!nextAuto) {
+          simState.headless = { ...simState.headless, running: false, pid: null, config: null };
+        }
       }
       let stoppedSolo = false;
       if (payload.op === 'open_tab' && simState.headless.running && !simState.headless.config?.room && simState.headless.config?.robot_id === payload.robot_id) {
@@ -166,6 +175,17 @@ vm.runInContext(source, context);
 
   assert.equal(makeNode('sim-headless-start-button').disabled, false);
   assert.equal(makeNode('sim-headless-stop-button').disabled, true);
+  assert.equal(makeNode('sim-auto-standby').checked, false);
+
+  // Toggling auto-standby explicitly dispatches set_standby and defaults back off when unchecked
+  makeNode('sim-auto-standby').checked = true;
+  await makeNode('sim-auto-standby').listeners.change({ target: makeNode('sim-auto-standby') });
+  assert.equal(calls.filter(c => c.method === 'POST').at(-1).payload.op, 'set_standby');
+  assert.equal(calls.filter(c => c.method === 'POST').at(-1).payload.auto_standby, true);
+  makeNode('sim-auto-standby').checked = false;
+  await makeNode('sim-auto-standby').listeners.change({ target: makeNode('sim-auto-standby') });
+  assert.equal(calls.filter(c => c.method === 'POST').at(-1).payload.op, 'set_standby');
+  assert.equal(calls.filter(c => c.method === 'POST').at(-1).payload.auto_standby, false);
 
   // Virtual body never triggers ESP32 port-80 HTTP maintenance requests (502 prevention)
   const callsBeforeMaint = calls.length;

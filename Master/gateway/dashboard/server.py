@@ -651,6 +651,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         if self.server.environment_adapter is not None else {"connected": False},
                     "audit": self.server.audit_log.entries(),
                     "token_robot_ids": sorted(self.server.token_store.snapshot()),
+                    "robot_names": dict(self.server.control_settings.get("robot_names", {})),
                     "host_network": self.server.hotspot.snapshot(),
                     "camera_settings": {
                         **{
@@ -1410,6 +1411,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.server.call_gateway(self.server.gateway.revoke_token(target_robot_id))
             self.server.audit_log.record("robot_token_revoked", robot_id=target_robot_id)
             return {"ok": True}
+        if path == "/api/robot-names":
+            target_robot_id = _required_string(payload, "robot_id")
+            if not 1 <= len(target_robot_id) <= 64:
+                raise ValueError("robot_id must contain 1 to 64 characters")
+            raw_name = payload.get("name", "")
+            if not isinstance(raw_name, str):
+                raise ValueError("name must be a string")
+            display_name = raw_name.strip()
+            if len(display_name) > 64:
+                raise ValueError("name must be at most 64 characters")
+            names = dict(self.server.control_settings.get("robot_names", {}))
+            if display_name:
+                names[target_robot_id] = display_name
+            else:
+                names.pop(target_robot_id, None)
+            saved = {**self.server.control_settings, "robot_names": names}
+            _atomic_secure_json(self.server.control_settings_path, saved)
+            self.server.control_settings = saved
+            self.server.audit_log.record("robot_name_updated", robot_id=target_robot_id)
+            return {"ok": True, "robot_names": dict(names)}
         if path == "/api/simulation":
             op = _required_string(payload, "op")
             req_host = self.headers.get("Host")
