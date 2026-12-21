@@ -4,9 +4,9 @@
 root        ::= ws stmt (sep stmt)* sep? ws
 stmt        ::= face-cmd | stance-cmd | crouch-cmd | lean-cmd | knead-cmd | paw-cmd | stir-cmd | limb-cmd | groove-cmd | macro-cmd | hold-cmd
 
-sep         ::= [ \t]* (";" | "\n") [ \t\n]*
-ws          ::= [ \t]*
-sp          ::= " "+
+sep         ::= " "? (";" | "\n") ("\n" | " ")?
+ws          ::= ""
+sp          ::= " "
 
 num         ::= "-"? ([0-9] | [1-9][0-9] | [1][0-9][0-9]) ("." [0-9])?
 posnum      ::= ([0-9] | [1-9][0-9] | [1][0-9][0-9]) ("." [0-9])?
