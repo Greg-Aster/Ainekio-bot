@@ -80,7 +80,7 @@ from . import mdp as pose_mdp
 
 _ensure_native_library()
 
-RECIPE = "ainekio-neural-pose-mjlab-v6-relock"
+RECIPE = "ainekio-neural-pose-mjlab-v10-expressive"
 DEFAULT_HIDDEN_DIMS = (512, 256, 128)
 POSE_RESIDUAL_SCALE = 0.43
 POSE_GOAL_FOOT_SLICE = slice(57, 69)
@@ -407,10 +407,14 @@ class PoseAction(ActionTerm):
         self.speed_scale = torch.full((env.num_envs, 1), 0.75, dtype=torch.float32, device=env.device)
 
         self.goal_timer = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+        self.goal_total_ticks = torch.ones(env.num_envs, dtype=torch.long, device=env.device)
         self.osc_active = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         self.osc_amp_rad = torch.zeros((env.num_envs, 12), dtype=torch.float32, device=env.device)
+        self.osc_phase_rad = torch.zeros((env.num_envs, 12), dtype=torch.float32, device=env.device)
         self.osc_hz = torch.ones((env.num_envs, 1), dtype=torch.float32, device=env.device)
         self.osc_step = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+        self.via_sweep_active = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self.via_start_rad = self.base_goal_rad.clone()
 
         # 4th-wire ADC usability mask (simulates clipped/faulted feedback wires like joints 1 & 4)
         self.usable_mask = torch.ones((env.num_envs, 12), dtype=torch.bool, device=env.device)
@@ -543,6 +547,7 @@ class PoseAction(ActionTerm):
                 active_sj_ids = sj_ids[sj_ok]
                 self.osc_active[active_sj_ids] = False
                 self.osc_amp_rad[active_sj_ids] = 0.0
+                self.via_sweep_active[active_sj_ids] = False
                 multi_cnt = sj_mask.sum(dim=-1)
                 self.goal_timer[sj_ids] = torch.where(
                     multi_cnt >= 2, torch.clamp(self.goal_timer[sj_ids], min=155), self.goal_timer[sj_ids]
@@ -630,6 +635,7 @@ class PoseAction(ActionTerm):
         active_sub = sub_ids[valid_jam_env]
         self.osc_active[active_sub] = False
         self.osc_amp_rad[active_sub] = 0.0
+        self.via_sweep_active[active_sub] = False
 
         j_dir = torch.where(j_blk, torch.sign(rem), torch.zeros_like(rem))
         def_lo = self.default_jnt_range[:, 0].unsqueeze(0).expand(m, 12)
@@ -669,35 +675,53 @@ class PoseAction(ActionTerm):
         self.current_goal_foot[ids] = foot_base
         self.leg_support[ids] = sup_base
         self.speed_scale[ids, 0] = 0.25 + 0.75 * torch.rand(n, device=dev)
-        self.goal_timer[ids] = torch.randint(55, 135, (n,), device=dev)
-
-        # 25% of non-stand goals oscillate 1-4 joints dynamically at 0.8..2.5 Hz
-        osc = (~to_stand) & (torch.rand(n, device=dev) < 0.25)
-        self.osc_active[ids] = osc
-        self.osc_step[ids] = 0
-        self.osc_hz[ids, 0] = 0.8 + 1.7 * torch.rand(n, device=dev)
-
-        # Prefer oscillating lifted/free legs when grounded so waves/drumming/shakes look crisp;
-        # in suspended worlds or 4-leg stances, oscillate 1-4 joints freely.
-        amp = (0.12 + 0.30 * torch.rand((n, 12), device=dev)) * (
-            torch.where(torch.rand((n, 12), device=dev) < 0.5, 1.0, -1.0)
-        )
-        free_legs = sup_base < 0.5  # (n, 4)
-        has_free = free_legs.any(dim=-1) & (~susp)
-        free_joint_mask = free_legs.repeat_interleave(3, dim=-1) & (torch.rand((n, 12), device=dev) < 0.75)
-        rand_joint_mask = torch.rand((n, 12), device=dev) < 0.25
-        joint_mask = torch.where(has_free.unsqueeze(-1), free_joint_mask, rand_joint_mask)
-        # Ensure at least one joint oscillates when osc is True
-        none_picked = ~joint_mask.any(dim=-1)
-        fallback_j = torch.randint(0, 12, (n,), device=dev)
-        joint_mask[torch.arange(n, device=dev), fallback_j] |= none_picked
-        self.osc_amp_rad[ids] = torch.where(osc.unsqueeze(-1) & joint_mask, amp, 0.0)
+        dur_ticks = torch.randint(55, 135, (n,), device=dev)
+        self.goal_timer[ids] = dur_ticks
+        self.goal_total_ticks[ids] = dur_ticks
 
         q_start = (
             q_start_override.to(torch.float32)
             if q_start_override is not None
             else self._entity.data.joint_pos[ids][:, self.joint_ids]
         )
+
+        # 30% of non-stand goals oscillate 1-6 joints dynamically at 0.8..2.6 Hz (including anti-phase FL/FR knead!)
+        u_dyn = torch.rand(n, device=dev)
+        osc = (~to_stand) & (u_dyn < 0.30)
+        via_sweep = (~to_stand) & (~osc) & (u_dyn < 0.52)
+        self.osc_active[ids] = osc
+        self.via_sweep_active[ids] = via_sweep
+        self.via_start_rad[ids] = q_start
+        self.osc_step[ids] = 0
+        self.osc_hz[ids, 0] = 0.8 + 1.8 * torch.rand(n, device=dev)
+
+        # Prefer oscillating lifted/free legs when grounded so waves/stir/drumming look crisp;
+        # on 35% of grounded 4-leg oscillations, apply anti-phase (pi) FL/FR dual-paw knead + shoulder sway!
+        amp = (0.12 + 0.32 * torch.rand((n, 12), device=dev)) * (
+            torch.where(torch.rand((n, 12), device=dev) < 0.5, 1.0, -1.0)
+        )
+        phase_off = torch.zeros((n, 12), dtype=torch.float32, device=dev)
+        free_legs = sup_base < 0.5  # (n, 4)
+        has_free = free_legs.any(dim=-1) & (~susp)
+        knead_mode = osc & (~has_free) & (~susp) & (torch.rand(n, device=dev) < 0.35)
+        free_joint_mask = free_legs.repeat_interleave(3, dim=-1) & (torch.rand((n, 12), device=dev) < 0.78)
+        rand_joint_mask = torch.rand((n, 12), device=dev) < 0.30
+        knead_mask = torch.zeros((n, 12), dtype=torch.bool, device=dev)
+        knead_mask[:, 6:12] = True  # FL & FR shoulders/carriers/cranks
+        joint_mask = torch.where(
+            knead_mode.unsqueeze(-1),
+            knead_mask,
+            torch.where(has_free.unsqueeze(-1), free_joint_mask, rand_joint_mask),
+        )
+        # Anti-phase pi offset on FR (indices 9..11) during knead_mode
+        phase_off[:, 9:12] = torch.where(knead_mode.unsqueeze(-1), math.pi, 0.0)
+        # Ensure at least one joint oscillates when osc is True
+        none_picked = ~joint_mask.any(dim=-1)
+        fallback_j = torch.randint(0, 12, (n,), device=dev)
+        joint_mask[torch.arange(n, device=dev), fallback_j] |= none_picked
+        self.osc_amp_rad[ids] = torch.where(osc.unsqueeze(-1) & joint_mask, amp, 0.0)
+        self.osc_phase_rad[ids] = torch.where(osc.unsqueeze(-1) & joint_mask, phase_off, 0.0)
+
         self._inject_goal_obstructions(ids, q_start)
 
     def _update_suspended_wrench(self):
@@ -819,13 +843,20 @@ class PoseAction(ActionTerm):
             self._sample_goals(expired)
             active_env[expired] = False
 
-        # Static-shape vectorized oscillation update across all N envs (compiled forward_fn, zero dynamic shapes)
-        osc_run = self.osc_active & active_env
-        self.osc_step = torch.where(osc_run, self.osc_step + 1, self.osc_step)
+        # Static-shape vectorized oscillation + C1 `via` spline sweep update across all N envs
+        dyn_run = (self.osc_active | self.via_sweep_active) & active_env
+        self.osc_step = torch.where(dyn_run, self.osc_step + 1, self.osc_step)
         t = self.osc_step.to(torch.float32).unsqueeze(-1) * 0.02
-        phase = 2.0 * math.pi * self.osc_hz * t
-        delta = torch.where(self.osc_active.unsqueeze(-1), self.osc_amp_rad * torch.sin(phase), 0.0)
-        q_cand = self.base_goal_rad + delta
+        phase = 2.0 * math.pi * self.osc_hz * t + self.osc_phase_rad
+        osc_delta = torch.where(self.osc_active.unsqueeze(-1), self.osc_amp_rad * torch.sin(phase), 0.0)
+
+        # Smooth C1 cubic Hermite `via` sweep (3u^2 - 2u^3) over 70% of segment budget
+        sweep_span = (self.goal_total_ticks.to(torch.float32) * 0.70).clamp_min(15.0).unsqueeze(-1)
+        u_sw = (self.osc_step.to(torch.float32).unsqueeze(-1) / sweep_span).clamp(0.0, 1.0)
+        h_sw = u_sw * u_sw * (3.0 - 2.0 * u_sw)
+        q_via = self.via_start_rad + h_sw * (self.base_goal_rad - self.via_start_rad)
+
+        q_cand = torch.where(self.via_sweep_active.unsqueeze(-1), q_via, self.base_goal_rad + osc_delta)
         q43 = q_cand.to(torch.float64).reshape(-1, 4, 3)
         q43 = q43.clamp(self.body.low, self.body.high)
         q43 = torch.maximum(torch.minimum(q43, self.target_lims_rad[..., 1]), self.target_lims_rad[..., 0])
@@ -833,7 +864,7 @@ class PoseAction(ActionTerm):
         base43 = self.base_goal_rad.to(torch.float64).reshape(-1, 4, 3)
         base_foot43 = self.base_goal_foot.reshape(-1, 4, 3)
         foot_cand = ((pts - self.body.origin) / self.body.scale).clamp(-1.0, 1.0).to(torch.float32)
-        use_cand = self.osc_active.unsqueeze(-1) & fvalid
+        use_cand = (self.osc_active | self.via_sweep_active).unsqueeze(-1) & fvalid
         q_next = torch.where(use_cand.unsqueeze(-1), q43.to(torch.float32), base43.to(torch.float32))
         foot_next = torch.where(use_cand.unsqueeze(-1), foot_cand, base_foot43)
         self.current_goal_rad.copy_(q_next.reshape(-1, 12))

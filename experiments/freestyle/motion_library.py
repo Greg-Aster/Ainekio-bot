@@ -89,11 +89,31 @@ _CANONICAL_SEARCH_TITLES = {
 }
 
 
+_POLITE_PREFIXES = ('please ', 'can you ', 'could you ', 'would you ', 'go ahead and ')
+_POLITE_SUFFIXES = (' please', ' for me', ' right now', ' now')
+
+
 def _normalize_posture_key(text: str) -> str:
     cleaned = text.strip().lower().replace('_', ' ').replace('-', ' ')
     while cleaned and cleaned[-1] in '.!?,;:':
         cleaned = cleaned[:-1].strip()
     return ' '.join(cleaned.split())
+
+
+def _canonical_posture_from_text(text: str) -> str | None:
+    key = _normalize_posture_key(text)
+    if key in _POSTURE_LOOKUP:
+        return _POSTURE_LOOKUP[key]
+    trimmed = key
+    for prefix in _POLITE_PREFIXES:
+        if trimmed.startswith(prefix):
+            trimmed = trimmed[len(prefix):].strip()
+            break
+    for suffix in _POLITE_SUFFIXES:
+        if trimmed.endswith(suffix):
+            trimmed = trimmed[:-len(suffix)].strip()
+            break
+    return _POSTURE_LOOKUP.get(trimmed)
 
 
 def dates(row):
@@ -196,8 +216,7 @@ class MotionLibrary:
         """
         if not isinstance(request, str):
             return None
-        key = _normalize_posture_key(request)
-        canonical = _POSTURE_LOOKUP.get(key)
+        canonical = _canonical_posture_from_text(request)
         if canonical is None:
             return None
         candidates = _CANONICAL_SEARCH_TITLES.get(canonical, (canonical,))

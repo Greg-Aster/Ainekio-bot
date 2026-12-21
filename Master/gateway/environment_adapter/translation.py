@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping
 
 from gateway.body_capabilities import CRAB_DIRECTIONS
@@ -31,7 +33,10 @@ REQUEST_MOTION_INTENT_FIELDS = frozenset(
         "yaw_deg",
         "pitch_deg",
         "roll_deg",
+        "dx_mm",
+        "dy_mm",
         "dz_mm",
+        "stance_width_deg",
         "side",
         "cycles",
         "hold_s",
@@ -39,6 +44,18 @@ REQUEST_MOTION_INTENT_FIELDS = frozenset(
         "face",
     }
 )
+
+
+def _validate_request_motion_dsl(raw_dsl: str) -> str:
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from experiments.freestyle.neural_pose.goals import validate_freestyle_dsl
+
+    try:
+        return validate_freestyle_dsl(raw_dsl)
+    except ValueError as exc:
+        raise ProtocolValidationError("syntax:dsl") from exc
 
 
 @dataclass(frozen=True)
@@ -94,6 +111,14 @@ def _translate_request_motion(action: Mapping[str, object]) -> BridgeAction | No
         raise ProtocolValidationError("type:description")
     description = raw_desc.strip() if isinstance(raw_desc, str) else ""
 
+    raw_dsl = action.get("dsl")
+    canonical_dsl: str | None = None
+    if raw_dsl is not None:
+        if not isinstance(raw_dsl, str):
+            raise ProtocolValidationError("type:dsl")
+        if raw_dsl.strip():
+            canonical_dsl = _validate_request_motion_dsl(raw_dsl)
+
     raw_intent: dict[str, object] = {}
     nested = action.get("intent")
     if nested is not None:
@@ -117,7 +142,17 @@ def _translate_request_motion(action: Mapping[str, object]) -> BridgeAction | No
                 if preset not in PARAMETERIZED_MOTION_PRESETS:
                     raise ProtocolValidationError("enum:preset")
                 intent["preset"] = preset
-        for num_key in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm", "hold_s", "speed_pct"):
+        for num_key in (
+            "yaw_deg",
+            "pitch_deg",
+            "roll_deg",
+            "dx_mm",
+            "dy_mm",
+            "dz_mm",
+            "stance_width_deg",
+            "hold_s",
+            "speed_pct",
+        ):
             if raw_intent.get(num_key) is not None:
                 val = raw_intent[num_key]
                 if type(val) not in (int, float) or not math.isfinite(float(val)):
@@ -146,7 +181,19 @@ def _translate_request_motion(action: Mapping[str, object]) -> BridgeAction | No
                 raise ProtocolValidationError("type:face")
             intent["face"] = raw_intent["face"].strip()
 
-    has_structured = "preset" in intent or any(k in intent for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    has_structured = "preset" in intent or any(
+        k in intent
+        for k in ("yaw_deg", "pitch_deg", "roll_deg", "dx_mm", "dy_mm", "dz_mm", "stance_width_deg")
+    )
+    if canonical_dsl is not None:
+        if not description:
+            preview = "; ".join(canonical_dsl.splitlines()[:3])
+            description = f"dsl ({preview})"
+        params_out: dict[str, object] = {"description": description, "dsl": canonical_dsl}
+        if has_structured:
+            params_out["intent"] = intent
+        return BridgeAction("request_motion", "requestMotion", params_out)
+
     if not has_structured:
         if raw_intent:
             # Modifier-only fields without preset/attitude nor free-form description are invalid when description empty
@@ -160,7 +207,15 @@ def _translate_request_motion(action: Mapping[str, object]) -> BridgeAction | No
         preset_label = str(intent.get("preset") or "orient")
         parts = [
             f"{label}={float(intent[k]):.1f}"
-            for k, label in (("yaw_deg", "yaw"), ("pitch_deg", "pitch"), ("roll_deg", "roll"), ("dz_mm", "dz"))
+            for k, label in (
+                ("yaw_deg", "yaw"),
+                ("pitch_deg", "pitch"),
+                ("roll_deg", "roll"),
+                ("dx_mm", "dx"),
+                ("dy_mm", "dy"),
+                ("dz_mm", "dz"),
+                ("stance_width_deg", "wid"),
+            )
             if k in intent
         ]
         if "side" in intent:

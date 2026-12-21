@@ -1664,7 +1664,8 @@ class GatewayService:
 
     async def request_motion(self, name: str, *, robot_id: str | None = None,
                              job_id: str | None = None, on_job=None,
-                             intent: Mapping[str, object] | None = None) -> dict[str, object]:
+                             intent: Mapping[str, object] | None = None,
+                             dsl: str | None = None) -> dict[str, object]:
         """Submit a motion request to Freestyle; native commands are manual/primitives.
 
         The Body Control library selector affects its explicit manual controls,
@@ -1682,6 +1683,8 @@ class GatewayService:
             options["on_start"] = on_job
         if intent is not None:
             options["intent"] = intent
+        if dsl is not None:
+            options["dsl"] = dsl
         result = await self.freestyle_motion(robot_id, name, execute=True, **options)
         return {"system": "freestyle", "jobId": result["job_id"], "state": "submitted"}
 

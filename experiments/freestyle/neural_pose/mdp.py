@@ -67,6 +67,14 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
         [0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 48.0, 32.0, 0.0, 48.0, 32.0],
         [0.0, -18.0, -42.0, 0.0, -18.0, -42.0, 0.0, 126.0, 16.0, 0.0, 126.0, 16.0],
         [-16.0, -20.0, 22.0, -16.0, -20.0, 22.0, -16.0, -12.0, -48.0, -16.0, -12.0, -48.0],
+        # NeuralPose v10 full-ROM additions: tall crank extensions (-70..-110 deg), dx-coupled deep crouches,
+        # anti-phase standing/seated knead mid-strokes, and elevated teacup stir/sip poses
+        [-10.0, 14.0, -96.0, -10.0, 14.0, -96.0, -10.0, 16.0, -102.0, -10.0, 16.0, -102.0],
+        [-14.0, -12.0, -18.0, -14.0, -12.0, -18.0, -14.0, -14.0, -20.0, -14.0, -14.0, -20.0],
+        [-4.0, -8.0, -60.0, 6.0, -6.0, -62.0, -6.0, 22.0, -34.0, 4.0, -6.0, -64.0],
+        [6.0, -6.0, -62.0, -4.0, -8.0, -60.0, 4.0, -6.0, -64.0, -6.0, 22.0, -34.0],
+        [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, 4.0, 13.74, -65.79, -8.0, 46.0, 6.0],
+        [0.0, -21.8, -10.64, 0.0, -21.8, -10.64, -8.0, 46.0, 6.0, 4.0, 13.74, -65.79],
     ]
 
     # Harvest poses from all 60+ curriculum families as well
@@ -97,10 +105,10 @@ def build_pose_goal_bank(manifold, count: int = 2048, seed: int = 7) -> tuple[to
     n_two_paw = int(remaining * 0.15)
     n_free = remaining - n_stance - n_one_leg - n_two_paw
 
-    # 1. Symmetric & asymmetric 4-leg postures / leans (Study A crank range [-92, +4] deg)
-    u_sh = (torch.rand((n_stance, 4), generator=gen) * 2 - 1) * 18.0
-    u_ca = -22.0 + torch.rand((n_stance, 4), generator=gen) * 44.0
-    u_cr = -92.0 + torch.rand((n_stance, 4), generator=gen) * 96.0
+    # 1. Symmetric & asymmetric 4-leg postures / leans (v10 expanded crank range [-115, +8] deg for tall extensions)
+    u_sh = (torch.rand((n_stance, 4), generator=gen) * 2 - 1) * 22.0
+    u_ca = -24.0 + torch.rand((n_stance, 4), generator=gen) * 52.0
+    u_cr = -115.0 + torch.rand((n_stance, 4), generator=gen) * 123.0
     # Make half of stance poses left-right symmetric (`body.sign` already mirrors roll sign: RL_sh == RR_sh)
     half = n_stance // 2
     u_sh[:half, 1] = u_sh[:half, 0]
@@ -252,20 +260,28 @@ def jam_compliance_cost(env) -> torch.Tensor:
 
 
 def grounded_balance_cost(env) -> torch.Tensor:
-    """Penalize unplanned tipping and torso ground-slam in grounded worlds."""
+    """Penalize unplanned tipping and torso ground-slam while honoring intentional seated/bowed goal tilt."""
     pose_term = env.action_manager.get_term("pose")
     suspended = pose_term.is_suspended
     robot = env.scene["robot"].data
     grav = robot.projected_gravity_b  # upright = [0, 0, -1]
 
-    # Allow intentional pitch/roll up to ~20 deg (0.34 rad) for bows/leans without penalty,
-    # penalize tipping beyond safe support cone.
+    # Estimate intentional goal torso pitch from planted front-vs-rear foot Z differential (`POSE_FOOT_SCALE_MM[2] = 70 mm`).
+    # Using `minimum` across left/right pairs ignores a single lifted gesture paw (+50 mm) while detecting
+    # genuine seated rear-fold (`rear_z >> front_z`) and play-bow (`front_z >> rear_z`) attitudes.
+    foot_z_mm = pose_term.current_goal_foot.reshape(-1, 4, 3)[..., 2] * 70.0
+    rear_planted_z = torch.minimum(foot_z_mm[:, 0], foot_z_mm[:, 1])
+    front_planted_z = torch.minimum(foot_z_mm[:, 2], foot_z_mm[:, 3])
+    intent_pitch_sin = ((rear_planted_z - front_planted_z).abs() / 133.4).clamp(0.0, 0.34)
+    partial_tilt_allow = (0.22 + 0.65 * intent_pitch_sin).clamp(0.22, 0.36)
+    full_tilt_allow = (0.34 + 0.25 * intent_pitch_sin).clamp(0.34, 0.39)
+
     horiz_tilt = torch.sqrt(grav[:, 0].square() + grav[:, 1].square() + 1e-6)
-    excess_tilt = (horiz_tilt - 0.34).clamp_min(0.0)
+    excess_tilt = (horiz_tilt - full_tilt_allow).clamp_min(0.0)
     inverted = (1.0 - (-grav[:, 2]).clamp(-1.0, 1.0))
-    # Strong penalty when single-leg or two-paw gesturing tilts toward falling
+    # Strong penalty when single-leg or two-paw gesturing tilts beyond the goal's intended support cone
     partial_support = pose_term.leg_support.sum(dim=-1) < 3.5
-    strict_tilt = torch.where(partial_support, 2.2 * (horiz_tilt - 0.22).clamp_min(0.0).square(), 0.0)
+    strict_tilt = torch.where(partial_support, 2.2 * (horiz_tilt - partial_tilt_allow).clamp_min(0.0).square(), 0.0)
     tipped = (grav[:, 2] > -0.30).to(torch.float32)
 
     cost = (3.5 * excess_tilt.square() + 0.8 * inverted.square() + strict_tilt).clamp(0.0, 5.0) + 2.0 * tipped
@@ -374,7 +390,7 @@ def settle_damping_cost(env) -> torch.Tensor:
         sjam_stepping_3 = (sjam_mask & ((~pose_term.stance_jam_unlocked) | (sh_err > 0.038))).repeat_interleave(3, dim=-1)
         near = near & (~sjam_stepping_3)
 
-    osc_active = pose_term.osc_active
+    osc_active = pose_term.osc_active | getattr(pose_term, "via_sweep_active", torch.zeros_like(pose_term.osc_active))
     static_f = (near & (~osc_active.unsqueeze(-1))).float()
     ddu = du - pose_term.prev_action_delta
     z_axis_w = torch.tensor([1.0, 1.0, 2.8] * 4, device=du.device, dtype=du.dtype).unsqueeze(0)

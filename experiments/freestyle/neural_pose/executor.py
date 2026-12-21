@@ -20,7 +20,13 @@ except ModuleNotFoundError:
 
 from .actor import NeuralPoseActor
 from .contract import JOINTS, PoseObservationHistory, assemble_pose_features
-from .goals import STAND_ANGLES_DEG, PoseManifold, compile_goal_segments, usable_joint_angles_deg
+from .goals import (
+    STAND_ANGLES_DEG,
+    PoseManifold,
+    compile_goal_segments,
+    sample_goal_segment_at,
+    usable_joint_angles_deg,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ACTIVE_POLICY = ROOT / "experiments/freestyle/artifacts/neural-pose-active/policy.onnx"
@@ -99,13 +105,15 @@ async def execute_neural_pose_program(
     if not sub_program:
         return obs
 
-    segments = await asyncio.to_thread(compile_goal_segments, sub_program, obs, manifold)
-    for seg in segments:
-        seg["index"] += start_index
-
     snap = await gateway.status_snapshot()
     cal_joints = (((snap.get("robots") or {}).get(robot) or {}).get("calibration") or {}).get("joints")
     live_body = manifold.body_for_calibration(cal_joints)
+
+    segments = await asyncio.to_thread(compile_goal_segments, sub_program, obs, manifold, live_body=live_body)
+    for seg in segments:
+        seg["index"] += start_index
+        if "end_index" in seg:
+            seg["end_index"] += start_index
 
     tick_event = asyncio.Event()
 
@@ -285,13 +293,14 @@ async def execute_neural_pose_program(
     try:
         for seg_pos, seg in enumerate(segments):
             idx = seg["index"]
+            end_idx = int(seg.get("end_index", idx))
             action = seg["action"]
             kind = seg["kind"]
             args = action.get("arguments") or {}
 
             job["operation_index"] = idx
             job["current_action"] = action
-            job["remaining_program"] = copy.deepcopy(program[idx + 1 :])
+            job["remaining_program"] = copy.deepcopy(program[end_idx + 1 :])
             job["packet_progress"] = None
             bridge.record(
                 job,
@@ -332,14 +341,79 @@ async def execute_neural_pose_program(
             before_sensor = gateway.body_sensor_observation(robot)
             receipt_start = len(job["receipts"])
 
-            if kind in ("pose_goal", "oscillate_goal", "hold"):
+            if kind in ("pose_goal", "trajectory_goal", "oscillate_goal", "hold"):
                 had_stream = walk_seq is not None
                 connection = await _ensure_host_stream()
                 if not had_stream:
                     before_sensor = gateway.body_sensor_observation(robot)
                 t_start = gateway.clock()
 
-                if kind == "pose_goal":
+                if kind == "trajectory_goal":
+                    stream_dur = float(seg["duration_s"])
+                    end_deg = list(seg["end_deg"])
+                    end_foot = list(seg["end_foot_norm"])
+                    end_support = list(seg["end_support"])
+                    spd = float(seg["speed_scale"])
+                    settle_end = bool(seg.get("settle_end", True))
+                    is_terminal_motion = not any(s["kind"] != "face" for s in segments[seg_pos + 1 :])
+                    tight_end = settle_end and (
+                        bool(seg.get("is_stand"))
+                        or (is_terminal_motion and all(s >= 0.5 for s in end_support))
+                    )
+                    settle_tail_s = (0.65 if tight_end else 0.20) if settle_end else 0.0
+                    max_total_s = stream_dur + settle_tail_s
+                    live_start_deg = usable_joint_angles_deg(before_sensor)
+                    bridge.record(
+                        job,
+                        "motion_prepared",
+                        {
+                            "action_index": idx,
+                            "end_action_index": end_idx,
+                            "start": {j: live_start_deg[i] for i, j in enumerate(JOINTS)},
+                            "target": {j: end_deg[i] for i, j in enumerate(JOINTS)},
+                            "control": "neural_pose_50hz_spline",
+                            "duration_s": stream_dur,
+                            "settle_end": settle_end,
+                        },
+                    )
+                    settled_tail_frames = 0
+                    while True:
+                        now = gateway.clock()
+                        elapsed = now - t_start
+                        tick_event.clear()
+                        g_deg, g_foot, sup, step_spd = sample_goal_segment_at(
+                            seg, elapsed, manifold, live_body=live_body
+                        )
+                        sensor_now = await _step_50hz(connection, g_deg, g_foot, sup, step_spd, now=now)
+                        if not settle_end and elapsed >= stream_dur:
+                            break
+                        if settle_end and elapsed >= stream_dur:
+                            errs = [
+                                abs(float(sensor_now["joints"][j]["filtered_model_deg"]) - end_deg[i])
+                                for i, j in enumerate(JOINTS)
+                                if sensor_now["joints"][j].get("feedback_usable")
+                                and isinstance(sensor_now["joints"][j].get("filtered_model_deg"), (int, float))
+                            ]
+                            ang_rate = (sensor_now.get("imu") or {}).get("angular_rate_rad_s")
+                            gyro_ok = True
+                            if (
+                                isinstance(ang_rate, (list, tuple))
+                                and len(ang_rate) == 3
+                                and all(isinstance(v, (int, float)) for v in ang_rate)
+                            ):
+                                gyro_ok = math.sqrt(sum(float(v) * float(v) for v in ang_rate)) <= 0.44
+                            if errs and max(errs) <= (5.5 if tight_end else 9.0) and (sum(errs) / len(errs)) <= (3.0 if tight_end else 5.0) and gyro_ok:
+                                settled_tail_frames += 1
+                                if settled_tail_frames >= 2:
+                                    break
+                            else:
+                                settled_tail_frames = 0
+                            if elapsed >= max_total_s:
+                                break
+                        await _wait_next_tick(now)
+                    hold_goal_deg, hold_goal_foot, hold_support = end_deg, end_foot, end_support
+
+                elif kind == "pose_goal":
                     orig_seg_goal_deg = list(seg["goal_deg"])
                     goal_deg = list(orig_seg_goal_deg)
                     goal_foot = list(seg["goal_foot_norm"])
@@ -573,7 +647,7 @@ async def execute_neural_pose_program(
                 await bridge._receipt(job, seq, obs["epoch"], acknowledgement=True)
 
             # Finalize operation record
-            job["completed_operation_index"] = idx
+            job["completed_operation_index"] = end_idx
             job["completed_action"] = copy.deepcopy(action)
             job["current_action"] = None
             job["packet_progress"] = None

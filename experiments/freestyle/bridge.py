@@ -18,8 +18,10 @@ from .program import JOINTS, calibrated_positions, compile_motion, packets, gait
 from .neural_pose.executor import NeuralPoseRuntime, execute_neural_pose_program
 from .neural_pose.goals import (
     PoseManifold,
+    compile_freestyle_dsl,
     compile_parameterized_intent,
     describe_motion_intent,
+    validate_freestyle_dsl,
     validate_motion_intent,
 )
 
@@ -270,10 +272,18 @@ class Bridge:
         return self._intent_manifold
 
     async def submit(self, robot, request, execute=False, *, job_id=None, on_start=None,
-                     program=None, source=None, start_index=0, intent=None):
+                     program=None, source=None, start_index=0, intent=None, dsl=None):
         validated_intent = validate_motion_intent(dict(intent)) if intent is not None else None
         if intent is not None and validated_intent is None:
             raise ValueError('Motion intent requires a preset or attitude offset')
+        validated_dsl = None
+        if dsl is not None:
+            validated_dsl = validate_freestyle_dsl(dsl)
+        elif isinstance(request, str) and request.lstrip().lower().startswith('dsl:'):
+            validated_dsl = validate_freestyle_dsl(request.lstrip()[4:])
+        if (not isinstance(request, str) or not request.strip()) and validated_dsl is not None:
+            preview = '; '.join(validated_dsl.splitlines()[:3])
+            request = f'dsl ({preview})'
         if (not isinstance(request, str) or not request.strip()) and validated_intent is not None:
             request = describe_motion_intent(validated_intent)
         setting = self.settings.get(robot, {'endpoint': 'http://127.0.0.1:8794'})
@@ -291,6 +301,8 @@ class Bridge:
                 job.update(supplied_program=copy.deepcopy(program), source=copy.deepcopy(source), start_index=start_index)
             if validated_intent is not None:
                 job['intent'] = copy.deepcopy(validated_intent)
+            if validated_dsl is not None:
+                job['dsl'] = validated_dsl
             self.jobs[job_id] = job
             self.record(job, 'job_started', job)
             if execute:
@@ -527,6 +539,7 @@ class Bridge:
                 'event': None,
                 'history': job['history'],
                 **({'intent': copy.deepcopy(job['intent'])} if 'intent' in job else {}),
+                **({'dsl': job['dsl']} if 'dsl' in job else {}),
             }
             generation_index = len(job['programs'])
             supplied = 'supplied_program' in job and not job['programs']
@@ -536,6 +549,37 @@ class Bridge:
                          'request':request, **({'source':job['source']} if supplied else {})})
             if supplied:
                 result = {'program':copy.deepcopy(job['supplied_program']), 'source':job['source']}
+            elif 'dsl' in job and generation_index == 0:
+                t0 = time.perf_counter()
+                manifold = self._manifold_for_intent()
+                snap = await self.gateway.status_snapshot()
+                cal_joints = (((snap.get('robots') or {}).get(robot) or {}).get('calibration') or {}).get('joints')
+                live_body = manifold.body_for_calibration(cal_joints)
+                compiled_dsl = compile_freestyle_dsl(
+                    job['dsl'],
+                    obs,
+                    manifold,
+                    live_body=live_body,
+                )
+                elapsed_s = time.perf_counter() - t0
+                source_meta = {
+                    'kind': 'freestyle_dsl_v1',
+                    'stance': compiled_dsl['stance'],
+                    'target_stance': compiled_dsl['target_stance'],
+                    'dsl': compiled_dsl['dsl'],
+                }
+                result = {
+                    'program': copy.deepcopy(compiled_dsl['program']),
+                    'dsl': compiled_dsl['dsl'],
+                    'source': source_meta,
+                    'generator': {
+                        'model_alias': 'freestyle-dsl-v1-compiler',
+                        'provider': 'pose-manifold',
+                        **source_meta,
+                    },
+                    'elapsed_s': elapsed_s,
+                }
+                local_fast_path = True
             elif 'intent' in job and generation_index == 0:
                 t0 = time.perf_counter()
                 manifold = self._manifold_for_intent()
@@ -607,6 +651,14 @@ class Bridge:
             else:
                 obs = await self.connected_observation(job)
                 job['observation'] = obs
+                if isinstance(result.get('dsl'), str) and result['dsl'].strip():
+                    manifold = self._manifold_for_intent()
+                    snap = await self.gateway.status_snapshot()
+                    cal_joints = (((snap.get('robots') or {}).get(robot) or {}).get('calibration') or {}).get('joints')
+                    live_body = manifold.body_for_calibration(cal_joints)
+                    recompiled = compile_freestyle_dsl(result['dsl'], obs, manifold, live_body=live_body)
+                    result['program'] = copy.deepcopy(recompiled['program'])
+                    job['remaining_program'] = copy.deepcopy(result['program'])
             job['state']='executing'
             program = result['program']
             if self._use_neural_pose(obs):

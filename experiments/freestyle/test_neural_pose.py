@@ -1793,10 +1793,17 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
 
         import time
 
+        from experiments.freestyle.neural_pose.goals import sample_goal_segment_at
+
         for seg in segments:
-            if seg["kind"] not in ("pose_goal", "oscillate_goal", "hold"):
+            if seg["kind"] not in ("pose_goal", "trajectory_goal", "oscillate_goal", "hold"):
                 continue
-            dur = seg["seconds"] if seg["kind"] == "hold" else seg["duration_s"]
+            if seg["kind"] == "hold":
+                dur = seg["seconds"]
+            elif seg["kind"] == "trajectory_goal":
+                dur = seg["duration_s"] + (0.24 if seg.get("settle_end", True) else 0.0)
+            else:
+                dur = seg["duration_s"]
             max_dur = max(dur + 2.2, 4.4) if (seg["kind"] == "pose_goal" and seg.get("is_stand") and not suspended) else dur
             min_steps = max(1, int(round(dur * 50)))
             max_steps = max(min_steps, int(round(max_dur * 50)))
@@ -1804,30 +1811,12 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
             seg_joint_trace = []
             for s_i in range(max_steps):
                 t_seg = s_i * 0.02
-                if seg["kind"] == "pose_goal":
-                    g_deg, g_foot, sup, spd = (
-                        seg["goal_deg"],
-                        seg["goal_foot_norm"],
-                        seg["leg_support"],
-                        seg["speed_scale"],
-                    )
-                elif seg["kind"] == "oscillate_goal":
-                    osc_dur = seg["cycles"] / seg["hz"]
-                    if t_seg < osc_dur:
-                        cand = list(seg["base_deg"])
-                        ph = 2.0 * math.pi * seg["hz"] * t_seg
-                        for j_idx, c_deg, a_deg in zip(
-                            seg["joint_indices"], seg["centers_deg"], seg["amplitudes_deg"]
-                        ):
-                            cand[j_idx] = c_deg + a_deg * math.sin(ph)
-                        g_deg, g_foot = manifold.project_angles_deg(cand)
-                    else:
-                        g_deg = seg["end_deg"]
-                        _, g_foot = manifold.project_angles_deg(g_deg)
-                    sup, spd = seg["leg_support"], seg["speed_scale"]
-                else:
-                    g_deg, g_foot = hold_goal_deg, hold_goal_foot
-                    sup, spd = hold_support, 0.5
+                g_deg, g_foot, sup, spd = sample_goal_segment_at(
+                    seg,
+                    t_seg,
+                    manifold,
+                    hold_state=(hold_goal_deg, hold_goal_foot, hold_support),
+                )
 
                 # Read sensors from GaitEnvironment (with optional One-Euro filter + Wi-Fi/ADC transport delay)
                 true_q_deg = [float(sim.data.qpos[a] * 180.0 / math.pi) for a in joint_qpos_adrs]
@@ -2033,6 +2022,13 @@ def run_mujoco_qualification(policy_path: Path) -> dict:
                     seg["goal_deg"],
                     seg["goal_foot_norm"],
                     seg["leg_support"],
+                )
+            elif seg["kind"] == "trajectory_goal":
+                target_deg = seg["end_deg"]
+                hold_goal_deg, hold_goal_foot, hold_support = (
+                    seg["end_deg"],
+                    seg["end_foot_norm"],
+                    seg["end_support"],
                 )
             elif seg["kind"] == "oscillate_goal":
                 target_deg = seg["end_deg"]
@@ -2809,6 +2805,136 @@ class NeuralPoseManifoldAndIntentTests(unittest.IsolatedAsyncioTestCase):
             sub = await bridge.submit(gw.conn.robot_id, "Lift right foot then stand.", True)
             res = await bridge.result(sub["job_id"])
             self.assertEqual(res["state"], "completed", res.get("error"))
+            self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
+        finally:
+            await bridge.close()
+
+    def test_freestyle_dsl_v1_compiles_under_2ms_with_dx_coupled_rom_c1_via_splines_and_skim_support(self):
+        import time
+        from experiments.freestyle.neural_pose.goals import (
+            CROUCH_ANGLES_DEG,
+            SIT_ANGLES_DEG,
+            STAND_ANGLES_DEG,
+            classify_posture_stance,
+            compile_freestyle_dsl,
+            compile_goal_segments,
+            compile_parameterized_intent,
+        )
+
+        manifold = PoseManifold()
+        # Warm cache once
+        compile_freestyle_dsl("face stand\nlean yaw=0", {"joints": {}}, manifold)
+
+        def _obs(angles):
+            return {
+                "joints": {
+                    j: {"filtered_model_deg": float(angles[i]), "feedback_usable": True}
+                    for i, j in enumerate(JOINTS)
+                }
+            }
+
+        stand_obs = _obs(STAND_ANGLES_DEG)
+        sit_obs = _obs(SIT_ANGLES_DEG)
+        crouch_obs = _obs(CROUCH_ANGLES_DEG)
+
+        # 1. dx-coupled carrier-floor avoidance unlocks deep -32 mm dz crouch cleanly above -27.87 deg floor
+        deep_intent = compile_parameterized_intent(
+            {"preset": "orient", "dz_mm": -32.0, "stance_width_deg": 10.0},
+            stand_obs,
+            manifold,
+        )
+        deep_deg = [op for op in deep_intent["program"] if op["name"] == "pose"][0]["arguments"]["angles_deg"]
+        for c_idx in (1, 4, 7, 10):
+            self.assertGreaterEqual(deep_deg[c_idx], -27.9, f"Carrier {c_idx} violated floor: {deep_deg}")
+        q_stand = torch.tensor(STAND_ANGLES_DEG, dtype=torch.float64).reshape(1, 4, 3) * (math.pi / 180.0)
+        q_deep = torch.tensor(deep_deg, dtype=torch.float64).reshape(1, 4, 3) * (math.pi / 180.0)
+        pts_stand, _ = manifold.body.forward(q_stand)
+        pts_deep, _ = manifold.body.forward(q_deep)
+        dz_achieved = float(pts_deep[0, :, 2].mean() - pts_stand[0, :, 2].mean())
+        self.assertGreater(dz_achieved, 24.0, f"Expected >24 mm vertical crouch with dx coupling, got {dz_achieved:.2f} mm")
+
+        # 2. "making biscuits and tea" compiles in <2 ms in BOTH stand and sit, preserving starting stance
+        biscuits_dsl = (
+            "face happy; knead amp=18 n=3 hz=1.6 spd=70; "
+            "face curious; stir fr x=26 y=-8 z=34 r=10 n=3 hz=1.5 spd=70; "
+            "paw fr x=18 y=4 z=46 pitch=8 dz=3 spd=65; hold 0.3; face love; lean pitch=0 dz=0 spd=68"
+        )
+        for st_name, st_obs in (("stand", stand_obs), ("sit", sit_obs)):
+            t0 = time.perf_counter()
+            compiled = compile_freestyle_dsl(biscuits_dsl, st_obs, manifold)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertLess(dt_ms, 2.0, f"DSL compile in {st_name} took {dt_ms:.3f} ms")
+            self.assertEqual(compiled["stance"], st_name)
+            self.assertEqual(compiled["target_stance"], st_name)
+            segs = compile_goal_segments(compiled["program"], st_obs, manifold)
+            traj_segs = [s for s in segs if s["kind"] == "trajectory_goal"]
+            self.assertGreaterEqual(len(traj_segs), 2)
+            # Knead segment alternates FL and FR support (never dropping all 4 legs unsupported)
+            knead_sup = traj_segs[0]["frames_support"]
+            self.assertTrue(np.any(knead_sup[:, 2] < 0.5), "FL must lift during knead")
+            self.assertTrue(np.any(knead_sup[:, 3] < 0.5), "FR must lift during knead")
+            self.assertTrue(np.all(np.sum(knead_sup, axis=1) >= 3.0), "Knead must maintain >=3-leg support")
+            self.assertEqual(classify_posture_stance(segs[-1]["goal_deg"]), st_name)
+
+        # 3. "stalk like a cat" C1 `via` spline coalesces consecutive `via` beats with non-zero midpoint velocity
+        # and marks low skimming paw (z=6 mm < 10 mm) as `leg_support = 0.0`
+        stalk_dsl = (
+            "face curious\n"
+            "crouch dz=-6 wid=8 spd=60 via\n"
+            "lean dx=-8 dy=-9 dz=-8 pitch=-4 wid=8 spd=55 via\n"
+            "paw fl x=30 z=6 pitch=-4 dz=-8 spd=55 via\n"
+            "lean dx=10 dz=-8 pitch=-3 wid=8 spd=58"
+        )
+        t0 = time.perf_counter()
+        stalk_res = compile_freestyle_dsl(stalk_dsl, crouch_obs, manifold)
+        self.assertLess((time.perf_counter() - t0) * 1000.0, 2.0)
+        self.assertEqual(stalk_res["target_stance"], "crouch")
+        stalk_segs = compile_goal_segments(stalk_res["program"], crouch_obs, manifold)
+        motion_segs = [s for s in stalk_segs if s["kind"] != "face"]
+        self.assertEqual(len(motion_segs), 1, "All 4 `via`-linked prowl beats must coalesce into 1 C1 spline")
+        prowl_traj = motion_segs[0]
+        self.assertEqual(prowl_traj["kind"], "trajectory_goal")
+        # Low z=6 mm paw beat must still carry support=0.0 on FL (index 2) during its sub-interval!
+        self.assertTrue(np.any(prowl_traj["frames_support"][:, 2] < 0.5))
+        # Verify C1 continuity (no >12 deg/frame step jumps across 50 Hz frames)
+        frame_diffs = np.amax(np.abs(np.diff(prowl_traj["frames_deg"], axis=0)), axis=1)
+        self.assertLess(float(np.amax(frame_diffs)), 12.0)
+
+        # 4. Syntax validation rejects unknown commands, unknown args, and invalid face names
+        for bad_dsl in ("fly up=10", "lean turbo=99", "face not_a_real_face", "paw center z=20"):
+            with self.assertRaises(ValueError):
+                compile_freestyle_dsl(bad_dsl, stand_obs, manifold)
+
+    async def test_bridge_executes_dsl_fast_path_with_zero_http_rpcs_and_zero_llm_calls(self):
+        gw = _LiveStreamTestGateway()
+        gw.obs["received_monotonic_s"] = gw.clock()
+        http_calls = []
+        gen_calls = []
+
+        class _SpyTransport:
+            async def request(self, robot, endpoint, payload):
+                http_calls.append((robot, endpoint))
+                return {"enabled": True, "joints": []}
+
+            async def close(self):
+                pass
+
+        async def fake_generate(_endpoint, req, **_kw):
+            gen_calls.append(req)
+            return {"program": [{"name": "stand", "arguments": {}}]}
+
+        bridge = Bridge(gw, _SpyTransport(), generate=fake_generate, neural_pose_runtime=_DummyRuntime())
+        try:
+            sub = await bridge.submit(
+                gw.conn.robot_id,
+                "stalk like a cat",
+                True,
+                dsl="face curious; crouch dz=-6 wid=6 spd=70 via; lean dx=10 dz=-6 wid=6 spd=70",
+            )
+            res = await bridge.result(sub["job_id"])
+            self.assertEqual(res["state"], "completed", res.get("error"))
+            self.assertEqual(gen_calls, [], "Direct DSL submission must not call the LLM generator")
+            self.assertEqual(http_calls, [], "Fresh RAM telemetry must avoid HTTP servo-feedback RPCs")
             self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
         finally:
             await bridge.close()

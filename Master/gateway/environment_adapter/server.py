@@ -1265,6 +1265,8 @@ class EnvironmentAdapter:
                 }
                 if translated.params.get("intent") is not None:
                     motion_opts["intent"] = translated.params["intent"]
+                if translated.params.get("dsl") is not None:
+                    motion_opts["dsl"] = translated.params["dsl"]
                 submission = await self.gateway.request_motion(
                     str(translated.params["description"]),
                     **motion_opts,

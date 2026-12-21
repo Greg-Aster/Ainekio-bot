@@ -180,6 +180,52 @@ class GeneratorTests(unittest.TestCase):
             self.assertNotIn('within_arrival_tolerance',enrich({'model_deg':None,
                 'commanded_model_deg':10,'within_arrival_tolerance':True}))
 
+    def test_freestyle_dsl_v1_generator_attaches_flat_gbnf_and_compiles_stance_preserving_program(self):
+        from experiments.freestyle.compact_wire import DSL_FORMAT
+        from experiments.freestyle.motion_space import TOOLS
+        from experiments.freestyle.neural_pose.goals import SIT_ANGLES_DEG
+        from experiments.freestyle.runtime import JOINTS
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'system.txt').write_text('dsl translator')
+            (root / 'tools.json').write_text(json.dumps(TOOLS))
+            (root / 'wire.json').write_text(json.dumps({'format': DSL_FORMAT}))
+            generator = Generator('http://model/v1', 'smollm2-dsl', root)
+            sit_obs = {
+                'joints': {j: {'model_deg': SIT_ANGLES_DEG[i]} for i, j in enumerate(JOINTS)},
+                'imu': {'available': True, 'derived_orientation': {'roll_degrees': 0, 'pitch_degrees': 16}},
+            }
+            payload = generator._payload('pretend like you are making biscuits and tea', observation=sit_obs)
+            self.assertIn('grammar', payload)
+            self.assertNotIn('response_format', payload)
+            self.assertIn('stance=sit', payload['messages'][-1]['content'])
+
+            class Reply:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    pass
+
+                def read(self):
+                    return json.dumps({
+                        'choices': [{
+                            'finish_reason': 'stop',
+                            'message': {
+                                'content': 'face happy\nknead amp=16 n=2 hz=1.5 spd=70\nstir fr x=24 y=-6 z=34 r=9 n=2 hz=1.5 spd=70'
+                            },
+                        }],
+                        'usage': {'completion_tokens': 24},
+                    }).encode()
+
+            with patch('urllib.request.urlopen', return_value=Reply()):
+                out = generator.generate('pretend like you are making biscuits and tea', observation=sit_obs)
+            self.assertEqual(out['stance'], 'sit')
+            self.assertEqual(out['target_stance'], 'sit')
+            self.assertIn('knead', out['dsl'])
+            self.assertGreaterEqual(len(out['program']), 3)
+
 
 class AsyncGeneratorTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_base_uses_request_local_lora_and_refreshes_native_ids(self):

@@ -49,7 +49,10 @@ MOTION_INTENT_FIELDS = frozenset(
         "yaw_deg",
         "pitch_deg",
         "roll_deg",
+        "dx_mm",
+        "dy_mm",
         "dz_mm",
+        "stance_width_deg",
         "side",
         "cycles",
         "hold_s",
@@ -57,6 +60,8 @@ MOTION_INTENT_FIELDS = frozenset(
         "face",
     }
 )
+FREESTYLE_DSL_FORMAT = "freestyle-dsl-v1"
+FREESTYLE_DSL_GBNF_PATH = ROOT / "experiments/freestyle/freestyle-dsl-v1.gbnf"
 _VALID_FACES: frozenset[str] | None = None
 
 CAD_LEG_ORDER = ("rear_left", "rear_right", "front_left", "front_right")
@@ -86,14 +91,23 @@ def classify_posture_stance(angles_deg: list[float] | tuple[float, ...]) -> str:
 
 def usable_joint_angles_deg(observation: dict) -> list[float]:
     """Read current 12-joint angles, falling back to commanded/home when 4th-wire is faulted."""
+    pose_deg = observation.get("pose_deg")
+    if "joints" not in observation and isinstance(pose_deg, (list, tuple)) and len(pose_deg) == len(JOINTS):
+        return [
+            float(v) if isinstance(v, (int, float)) and math.isfinite(v) else float(STAND_ANGLES_DEG[idx])
+            for idx, v in enumerate(pose_deg)
+        ]
     joints = observation.get("joints") or {}
     out: list[float] = []
     for idx, name in enumerate(JOINTS):
         info = joints.get(name) or {}
-        usable = bool(info.get("feedback_usable", False))
         measured = info.get("filtered_model_deg", info.get("model_deg"))
         commanded = info.get("commanded_model_deg")
         home = info.get("home_deg", STAND_ANGLES_DEG[idx])
+        if "feedback_usable" in info:
+            usable = bool(info.get("feedback_usable", False))
+        else:
+            usable = not bool(info.get("feedback_faults")) and commanded is None
         if usable and isinstance(measured, (int, float)) and math.isfinite(measured):
             out.append(float(measured))
         elif isinstance(commanded, (int, float)) and math.isfinite(commanded):
@@ -296,8 +310,11 @@ class _FastNumPyBody:
         if not np.any(outside):
             _, valid = self.forward(q_in)
             return q_in.copy(), valid
-        target, _ = self.forward(q_in)
         q = np.clip(q_in, self.low, self.high)
+        if max_iters <= 0:
+            _, valid = self.forward(q)
+            return q, valid
+        target, _ = self.forward(q_in)
         probe_step = math.pi / 18000.0
         shape = (8,) + (1,) * (q.ndim - 1) + (1,)
         fracs = self.projection_fractions.reshape(shape)
@@ -365,9 +382,9 @@ class _FastNumPyBody:
     def continuous_decode_rad(
         self,
         actions_np: np.ndarray,
-        grid_steps: int = 65,
-        sub_steps: int = 17,
-        bounded_iters: int = 8,
+        grid_steps: int = 49,
+        sub_steps: int = 13,
+        bounded_iters: int = 4,
     ) -> np.ndarray:
         act = np.asarray(actions_np, dtype=np.float64).reshape(-1, 4, 3)
         bsz = act.shape[0]
@@ -388,7 +405,7 @@ class _FastNumPyBody:
         all_geom_ok = idx_lo == (grid_steps - 1)
         q_geom = np.take_along_axis(q_grid, idx_lo[:, None, :, None], axis=1)[:, 0, :, :]
 
-        if not np.all(all_geom_ok):
+        if not np.all(all_geom_ok) and sub_steps > 2:
             s_lo = s_lin[idx_lo]
             s_hi = s_lin[np.minimum(idx_lo + 1, grid_steps - 1)]
             u_sub = np.linspace(0.0, 1.0, sub_steps, dtype=np.float64)[1:-1]
@@ -427,6 +444,8 @@ def _fast_numpy_body(body) -> _FastNumPyBody:
     cached = getattr(body, "_np_fast", None)
     if cached is None:
         cached = _FastNumPyBody(body)
+        for anchor in (STAND_ANGLES_DEG, SIT_ANGLES_DEG, CROUCH_ANGLES_DEG, REST_ANGLES_DEG, LAY_DOWN_ANGLES_DEG):
+            _anchor_state_fast(cached, anchor)
         setattr(body, "_np_fast", cached)
     return cached
 
@@ -619,7 +638,7 @@ class PoseManifold:
             leg_max = np.maximum(np.amax(np.abs(delta), axis=-1, keepdims=True), 1e-12)
             u = np.minimum(max_travel / leg_max, 1.0)
             cand = prev + u * delta
-            q_b, closed = fb.bounded(cand)
+            q_b, closed = fb.bounded(cand, max_iters=4)
             pulse = np.floor(fb.pulse_home + (np.rad2deg(q_b) - fb.home) * fb.pulse_scale + 0.5)
             pulse_ok = np.all((pulse[..., 1:] >= 300.0) & (pulse[..., 1:] <= 2950.0), axis=-1) & np.all(
                 (pulse >= 1.0) & (pulse <= 65535.0), axis=-1
@@ -742,6 +761,26 @@ class PoseManifold:
 
     def project_angles_deg(self, angles_deg, *, body=None) -> tuple[list[float], list[float]]:
         b = self.body if body is None else body
+        if b.O.device.type == "cpu":
+            fb = _fast_numpy_body(b)
+            lims = getattr(fb, "_target_lims_rad", None)
+            if lims is None:
+                lims = np.deg2rad(np.asarray(self.env_config.target_limits_deg, dtype=np.float64).reshape(4, 3, 2))
+                setattr(fb, "_target_lims_rad", lims)
+            q_in = np.deg2rad(np.asarray(angles_deg, dtype=np.float64).reshape(1, 4, 3))
+            q_clamped = np.clip(q_in, np.maximum(fb.low, lims[..., 0])[None, ...], np.minimum(fb.high, lims[..., 1])[None, ...])
+            q_b, valid = fb.bounded(q_clamped, max_iters=6)
+            pts, fvalid = fb.forward(q_b)
+            ok = valid & fvalid
+            if not np.all(ok):
+                q_b = np.where(ok[..., None], q_b, fb.q0[None, ...])
+                pts, _ = fb.forward(q_b)
+            foot_norm = np.clip((pts - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0)
+            clamped_pts = fb.origin[None, ...] + foot_norm * fb.scale[None, ...]
+            q_c = _decode_local_feet_batch_fast(fb, clamped_pts, q_b[0]).reshape(1, 4, 3)
+            pts_c, _ = fb.forward(q_c)
+            foot_norm_c = np.clip((pts_c - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0).reshape(12)
+            return np.rad2deg(q_c.reshape(12)).tolist(), foot_norm_c.tolist()
         q = torch.tensor(angles_deg, dtype=torch.float64, device=b.device).reshape(1, 12) * (math.pi / 180.0)
         q_rad, foot_norm = self.project_batch_rad(q, body=b)
         deg = (q_rad[0] * (180.0 / math.pi)).cpu().tolist()
@@ -749,12 +788,18 @@ class PoseManifold:
 
     def infer_leg_support(self, bounded_deg) -> list[float]:
         """Determine [rl, rr, fl, fr] support hints (1.0=stance, 0.0=free/lifted leg)."""
-        q = (
-            torch.tensor(bounded_deg, dtype=torch.float64, device=self.device).reshape(1, 4, 3)
-            * (math.pi / 180.0)
-        )
-        pts, _ = self.body.forward(q)
-        z_mm = pts[0, :, 2].cpu().tolist()  # body-frame z (higher = lifted toward/above torso)
+        if self.body.O.device.type == "cpu":
+            fb = _fast_numpy_body(self.body)
+            q = np.deg2rad(np.asarray(bounded_deg, dtype=np.float64).reshape(1, 4, 3))
+            pts, _ = fb.forward(q)
+            z_mm = pts[0, :, 2].tolist()
+        else:
+            q = (
+                torch.tensor(bounded_deg, dtype=torch.float64, device=self.device).reshape(1, 4, 3)
+                * (math.pi / 180.0)
+            )
+            pts, _ = self.body.forward(q)
+            z_mm = pts[0, :, 2].cpu().tolist()
         min_z = min(z_mm)
         max_z = max(z_mm)
         if max_z - min_z <= 8.0:
@@ -873,27 +918,34 @@ def _pose_segment_duration_s(
     return max(floor, min(3.5, max_delta_deg / servo_travel_deg_s + margin))
 
 
-def compile_goal_segments(program: list[dict], observation: dict, manifold: PoseManifold) -> list[dict]:
+def compile_goal_segments(
+    program: list[dict],
+    observation: dict,
+    manifold: PoseManifold,
+    *,
+    live_body=None,
+) -> list[dict]:
     """Convert a Freestyle/Library program into non-blocking 50 Hz goal segments."""
+    b_proj = manifold.body if live_body is None else live_body
     joints_obs = observation.get("joints") or {}
     home_deg = [float((joints_obs.get(j) or {}).get("home_deg", STAND_ANGLES_DEG[i])) for i, j in enumerate(JOINTS)]
     raw_initial_deg = usable_joint_angles_deg(observation)
-    cursor_deg, _ = manifold.project_angles_deg(raw_initial_deg)
-    stand_ref_deg, _ = manifold.project_angles_deg(STAND_ANGLES_DEG)
+    cursor_deg, _ = manifold.project_angles_deg(raw_initial_deg, body=b_proj)
+    stand_ref_deg, _ = manifold.project_angles_deg(STAND_ANGLES_DEG, body=b_proj)
     posture_initialized = False
 
-    segments: list[dict] = []
+    raw_segments: list[dict] = []
     for index, action in enumerate(program):
         name = action["name"]
         args = action.get("arguments") or {}
         if name == "face":
-            segments.append({"kind": "face", "index": index, "action": action, "expr": args["expr"]})
+            raw_segments.append({"kind": "face", "index": index, "action": action, "expr": args["expr"]})
             continue
         if name == "hold":
-            segments.append({"kind": "hold", "index": index, "action": action, "seconds": float(args["seconds"])})
+            raw_segments.append({"kind": "hold", "index": index, "action": action, "seconds": float(args["seconds"])})
             continue
         if name in ("stop", "release", "gait"):
-            segments.append({"kind": name, "index": index, "action": action, "arguments": dict(args)})
+            raw_segments.append({"kind": name, "index": index, "action": action, "arguments": dict(args)})
             if name in ("stop", "release"):
                 break
             cursor_deg = list(STAND_ANGLES_DEG)
@@ -906,7 +958,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
         if name == "stand":
             physical_start_deg = list(raw_initial_deg) if not posture_initialized else list(cursor_deg)
             from_nonstanding = (not posture_initialized) and _is_nonstanding_posture(raw_initial_deg)
-            goal_deg, goal_foot_norm = manifold.project_angles_deg(STAND_ANGLES_DEG)
+            goal_deg, goal_foot_norm = manifold.project_angles_deg(STAND_ANGLES_DEG, body=b_proj)
             max_delta = max(abs(a - b) for a, b in zip(goal_deg, physical_start_deg))
             duration_s = _pose_segment_duration_s(
                 max_delta,
@@ -917,7 +969,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                     physical_start_deg, goal_deg, [1.0, 1.0, 1.0, 1.0]
                 ),
             )
-            segments.append(
+            raw_segments.append(
                 {
                     "kind": "pose_goal",
                     "index": index,
@@ -930,6 +982,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                     "duration_s": duration_s,
                     "is_stand": True,
                     "from_nonstanding": bool(from_nonstanding or max_delta > 45.0),
+                    "via": bool(action.get("via", False)),
                 }
             )
             cursor_deg = list(goal_deg)
@@ -938,6 +991,21 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
 
         if name in ("move", "pose"):
             physical_start_deg = list(raw_initial_deg) if not posture_initialized else list(cursor_deg)
+            if isinstance(action.get("curve_spec"), dict):
+                traj_seg = _compile_curve_spec_segment(
+                    action["curve_spec"],
+                    index=index,
+                    action=action,
+                    start_deg=physical_start_deg,
+                    speed_scale=speed_scale,
+                    manifold=manifold,
+                    live_body=b_proj,
+                )
+                raw_segments.append(traj_seg)
+                cursor_deg = list(traj_seg["end_deg"])
+                posture_initialized = True
+                continue
+
             from_nonstanding = (not posture_initialized) and _is_nonstanding_posture(raw_initial_deg)
             moving = [args["joint"]] if name == "move" else list(args["joints"])
             raw_targets = [args["angle_deg"]] if name == "move" else list(args["angles_deg"])
@@ -951,9 +1019,13 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                     candidate[j_idx] = home_deg[j_idx] + float(val)
                 else:
                     candidate[j_idx] = float(val)
-            goal_deg, goal_foot_norm = manifold.project_angles_deg(candidate)
+            goal_deg, goal_foot_norm = manifold.project_angles_deg(candidate, body=b_proj)
             is_stand_goal = _is_stand_goal(goal_deg, stand_ref_deg)
-            support = [1.0, 1.0, 1.0, 1.0] if is_stand_goal else manifold.infer_leg_support(goal_deg)
+            explicit_sup = action.get("leg_support")
+            if isinstance(explicit_sup, (list, tuple)) and len(explicit_sup) == 4:
+                support = [float(v) for v in explicit_sup]
+            else:
+                support = [1.0, 1.0, 1.0, 1.0] if is_stand_goal else manifold.infer_leg_support(goal_deg)
             max_delta = max(abs(a - b) for a, b in zip(goal_deg, physical_start_deg))
             if is_stand_goal:
                 from_nonstanding = bool(from_nonstanding or _is_nonstanding_posture(physical_start_deg) or max_delta > 45.0)
@@ -964,7 +1036,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                 from_nonstanding=from_nonstanding,
                 stance_shoulder_delta_deg=_stance_shoulder_delta_deg(physical_start_deg, goal_deg, support),
             )
-            segments.append(
+            raw_segments.append(
                 {
                     "kind": "pose_goal",
                     "index": index,
@@ -977,6 +1049,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                     "duration_s": duration_s,
                     "is_stand": is_stand_goal,
                     "from_nonstanding": bool(from_nonstanding),
+                    "via": bool(action.get("via", False)),
                 }
             )
             cursor_deg = list(goal_deg)
@@ -988,15 +1061,19 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
             from_nonstanding = False
             if not posture_initialized:
                 if name == "body" and classify_posture_stance(raw_initial_deg) == "prone":
-                    cursor_deg, _ = manifold.project_angles_deg(STAND_ANGLES_DEG)
+                    cursor_deg, _ = manifold.project_angles_deg(STAND_ANGLES_DEG, body=b_proj)
                     from_nonstanding = True
                 elif _is_nonstanding_posture(raw_initial_deg):
                     from_nonstanding = True
                 posture_initialized = True
             resolved = manifold.resolve_spatial_deg(action, cursor_deg)
-            goal_deg, goal_foot_norm = manifold.project_angles_deg(resolved)
+            goal_deg, goal_foot_norm = manifold.project_angles_deg(resolved, body=b_proj)
             is_stand_goal = _is_stand_goal(goal_deg, stand_ref_deg)
-            support = [1.0, 1.0, 1.0, 1.0] if is_stand_goal else manifold.infer_leg_support(goal_deg)
+            explicit_sup = action.get("leg_support")
+            if isinstance(explicit_sup, (list, tuple)) and len(explicit_sup) == 4:
+                support = [float(v) for v in explicit_sup]
+            else:
+                support = [1.0, 1.0, 1.0, 1.0] if is_stand_goal else manifold.infer_leg_support(goal_deg)
             max_delta = max(abs(a - b) for a, b in zip(goal_deg, physical_start_deg))
             if is_stand_goal:
                 from_nonstanding = bool(from_nonstanding or _is_nonstanding_posture(physical_start_deg) or max_delta > 45.0)
@@ -1007,7 +1084,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                 from_nonstanding=from_nonstanding,
                 stance_shoulder_delta_deg=_stance_shoulder_delta_deg(physical_start_deg, goal_deg, support),
             )
-            segments.append(
+            raw_segments.append(
                 {
                     "kind": "pose_goal",
                     "index": index,
@@ -1020,6 +1097,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
                     "duration_s": duration_s,
                     "is_stand": is_stand_goal,
                     "from_nonstanding": bool(from_nonstanding),
+                    "via": bool(action.get("via", False)),
                 }
             )
             cursor_deg = list(goal_deg)
@@ -1053,9 +1131,9 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
             center_pose = list(cursor_deg)
             for j_idx, c_deg in zip(j_indices, centers):
                 center_pose[j_idx] = c_deg
-            end_deg, _ = manifold.project_angles_deg(center_pose)
+            end_deg, _ = manifold.project_angles_deg(center_pose, body=b_proj)
             support = manifold.infer_leg_support(end_deg)
-            segments.append(
+            raw_segments.append(
                 {
                     "kind": "oscillate_goal",
                     "index": index,
@@ -1078,7 +1156,7 @@ def compile_goal_segments(program: list[dict], observation: dict, manifold: Pose
 
         raise ValueError(f"Unsupported operation in neural pose sequencer: {name}")
 
-    return segments
+    return _coalesce_via_pose_segments(raw_segments, manifold, live_body=b_proj)
 
 
 def _finite_number(value: object, field_name: str) -> float:
@@ -1110,7 +1188,17 @@ def validate_motion_intent(raw: dict | None) -> dict[str, object] | None:
                 raise ValueError(f"Unsupported motion intent preset: {preset}")
             out["preset"] = preset
 
-    for num_key in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm", "hold_s", "speed_pct"):
+    for num_key in (
+        "yaw_deg",
+        "pitch_deg",
+        "roll_deg",
+        "dx_mm",
+        "dy_mm",
+        "dz_mm",
+        "stance_width_deg",
+        "hold_s",
+        "speed_pct",
+    ):
         if raw.get(num_key) is not None:
             val = _finite_number(raw[num_key], num_key)
             if num_key == "hold_s" and not (0.0 <= val <= 10.0):
@@ -1142,7 +1230,10 @@ def validate_motion_intent(raw: dict | None) -> dict[str, object] | None:
                 raise ValueError(f"Unsupported face expression: {expr}")
             out["face"] = expr
 
-    has_primary = "preset" in out or any(k in out for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    has_primary = "preset" in out or any(
+        k in out
+        for k in ("yaw_deg", "pitch_deg", "roll_deg", "dx_mm", "dy_mm", "dz_mm", "stance_width_deg")
+    )
     return out if has_primary else None
 
 
@@ -1150,7 +1241,15 @@ def describe_motion_intent(intent: dict[str, object]) -> str:
     """Deterministic human-readable summary for episodes/recordings when description is omitted."""
     preset = str(intent.get("preset") or "orient")
     parts: list[str] = []
-    for key, label in (("yaw_deg", "yaw"), ("pitch_deg", "pitch"), ("roll_deg", "roll"), ("dz_mm", "dz")):
+    for key, label in (
+        ("yaw_deg", "yaw"),
+        ("pitch_deg", "pitch"),
+        ("roll_deg", "roll"),
+        ("dx_mm", "dx"),
+        ("dy_mm", "dy"),
+        ("dz_mm", "dz"),
+        ("stance_width_deg", "wid"),
+    ):
         if key in intent:
             parts.append(f"{label}={float(intent[key]):.1f}")
     if "side" in intent:
@@ -1177,29 +1276,63 @@ def _anchor_state_fast(fb: _FastNumPyBody, base_deg: list[float] | tuple[float, 
     return entry
 
 
+def _fast_ray_backoff_rad(fb: _FastNumPyBody, norm_bad: np.ndarray) -> np.ndarray:
+    """Single-call vectorized ray backoff `(B, 4, 3) -> (B, 12)` in < 0.15 ms when a target exceeds outer reach."""
+    b_cnt = norm_bad.shape[0]
+    scales = np.array([0.94, 0.88, 0.80, 0.72, 0.62, 0.50, 0.35, 0.0], dtype=np.float64)
+    k_cnt = len(scales)
+    targets = fb.origin[None, None, :, :] + (
+        norm_bad[:, None, :, :] * scales[None, :, None, None] * fb.scale[None, None, None, :]
+    )
+    q_k, ok_k = fb.inverse(targets)
+    q_k = np.clip(q_k, fb.low[None, None, :, :], fb.high[None, None, :, :])
+    _, closed_k = fb.forward(q_k)
+    valid_k = ok_k & closed_k & fb._pulse_valid(q_k)
+    valid_k[:, -1, :] = True
+    best_idx = np.argmax(valid_k, axis=1)  # (B, 4) first valid scale closest to 1.0
+    selected = np.take_along_axis(q_k, best_idx[:, None, :, None], axis=1)[:, 0, :, :]
+    return selected.reshape(b_cnt, 12)
+
+
 def _decode_local_feet_batch_fast(
     fb: _FastNumPyBody,
     desired_feet_batch: np.ndarray,
     q_anchor_43: np.ndarray,
 ) -> np.ndarray:
-    """Decode `(N, 4, 3)` foot targets near `q_anchor_43` in < 0.4 ms, falling back to ray decode if disconnected."""
+    """Decode `(N, 4, 3)` foot targets near `q_anchor_43` in < 0.2 ms."""
     bsz = desired_feet_batch.shape[0]
     norm_batch = np.clip((desired_feet_batch - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0)
     clamped_feet = fb.origin[None, ...] + norm_batch * fb.scale[None, ...]
     q_inv, geom_ok = fb.inverse(clamped_feet)
-    branch_ok = geom_ok & (np.amax(np.abs(q_inv - q_anchor_43[None, ...]), axis=-1) <= math.radians(55.0))
-    if np.all(branch_ok):
-        inb = np.all((q_inv >= fb.low[None, ...]) & (q_inv <= fb.high[None, ...]), axis=-1)
-        if np.all(inb):
-            q_cand = q_inv
-        else:
-            proj, pok = fb.bounded(q_inv, max_iters=2)
-            q_cand = np.where(inb[..., None], q_inv, proj)
-            if not np.all(np.where(inb, True, pok)):
-                return fb.continuous_decode_rad(norm_batch.reshape(bsz, 12), grid_steps=17, sub_steps=9, bounded_iters=2)
-        if np.all(fb._pulse_valid(q_cand)):
-            return q_cand.reshape(bsz, 12)
-    return fb.continuous_decode_rad(norm_batch.reshape(bsz, 12), grid_steps=17, sub_steps=9, bounded_iters=2)
+    branch_ok = geom_ok & (np.amax(np.abs(q_inv - q_anchor_43[None, ...]), axis=-1) <= math.radians(125.0))
+    q_cand = np.clip(q_inv, fb.low[None, ...], fb.high[None, ...])
+    planar_inb = (
+        branch_ok
+        & (q_inv[..., 1] >= fb.low[None, :, 1])
+        & (q_inv[..., 1] <= fb.high[None, :, 1])
+        & (q_inv[..., 2] >= fb.low[None, :, 2])
+        & (q_inv[..., 2] <= fb.high[None, :, 2])
+    )
+    need_planar = branch_ok & (~planar_inb)
+    if np.any(need_planar):
+        _, closed_cl = fb.forward(q_cand)
+        leg_ok = np.where(need_planar, closed_cl, planar_inb)
+    else:
+        leg_ok = planar_inb
+    row_ok = np.all(leg_ok & fb._pulse_valid(q_cand), axis=-1)
+    if np.all(row_ok):
+        return q_cand.reshape(bsz, 12)
+    out = q_cand.reshape(bsz, 12)
+    bad_rows = np.where(~row_ok)[0]
+    out[bad_rows] = _fast_ray_backoff_rad(fb, norm_batch[bad_rows])
+    return out
+
+
+_COUPLED_DTX_CANDIDATES_MM = np.array(
+    [0.0, -3.0, -6.0, -9.0, -12.0, -16.0, -20.0, -24.0, 3.0, 6.0],
+    dtype=np.float64,
+)
+_LEG_Y_SIGNS = np.array([1.0, -1.0, 1.0, -1.0], dtype=np.float64)
 
 
 def _resolve_spatial_deg_batch_fast(
@@ -1207,9 +1340,16 @@ def _resolve_spatial_deg_batch_fast(
     base_deg: list[float] | tuple[float, ...],
     transforms: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
     *,
+    stance_width_deg: float | list[float] = 0.0,
+    couple_dx: bool = True,
     live_body=None,
 ) -> list[list[float]]:
-    """< 0.5 ms vectorized pure-NumPy 4-bar manifold solver for 1..N attitude transforms around `base_deg`."""
+    """< 0.5 ms vectorized pure-NumPy 4-bar manifold solver for 1..N attitude transforms around `base_deg`.
+
+    When `couple_dx=True`, preserves `dtx=0` whenever all 4 legs already clear the calibrated `-27.87 deg`
+    carrier floor, and automatically couples the smallest rearward/fore-aft hip shift `dtx` needed when
+    deep crouch (`dz < -12 mm`) or steep pitch/roll would otherwise saturate the carrier floor.
+    """
     fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
     q_anchor_43, feet_43 = _anchor_state_fast(fb, base_deg)
     pivot = getattr(manifold, "_pivot_np", None)
@@ -1221,14 +1361,32 @@ def _resolve_spatial_deg_batch_fast(
         setattr(manifold, "_pivot_np", pivot)
 
     n = len(transforms)
+    if isinstance(stance_width_deg, (list, tuple, np.ndarray)):
+        wid_list = [float(v) for v in stance_width_deg]
+    else:
+        wid_list = [float(stance_width_deg)] * n
+
+    is_low_anchor = (float(base_deg[1]) < -14.0) or (float(base_deg[7]) < -14.0)
+    dz_thresh = -2.5 if is_low_anchor else -10.5
+    pitch_thresh = 7.0 if is_low_anchor else 10.5
+
     desired_batch = np.empty((n, 4, 3), dtype=np.float64)
     for idx, (translation_mm, rotation_deg) in enumerate(transforms):
-        tx, ty, tz = translation_mm
-        rx, ry, rz = (
-            math.radians(rotation_deg[0]),
-            math.radians(rotation_deg[1]),
-            math.radians(rotation_deg[2]),
-        )
+        tx, ty, tz = float(translation_mm[0]), float(translation_mm[1]), float(translation_mm[2])
+        rx_d, ry_d, rz_d = float(rotation_deg[0]), float(rotation_deg[1]), float(rotation_deg[2])
+        if couple_dx:
+            # Smooth analytic carrier-floor avoidance: 0.0 inside normal envelope (preserving exact uncoupled IK),
+            # smoothly shifting hip rearward when deep crouch `tz < dz_thresh` or steep pitch/roll lowers front/rear chest.
+            dtx = 0.0
+            if tz < dz_thresh:
+                dtx += (tz - dz_thresh) * 0.78
+            if abs(ry_d) > pitch_thresh:
+                dtx -= (abs(ry_d) - pitch_thresh) * 0.55
+            if abs(rx_d) > 10.5:
+                dtx -= (abs(rx_d) - 10.5) * 0.45
+            if dtx != 0.0:
+                tx = max(-34.0, tx + max(-22.0, dtx))
+        rx, ry, rz = math.radians(rx_d), math.radians(ry_d), math.radians(rz_d)
         cx, sx = math.cos(rx), math.sin(rx)
         cy, sy = math.cos(ry), math.sin(ry)
         cz, sz = math.cos(rz), math.sin(rz)
@@ -1240,11 +1398,18 @@ def _resolve_spatial_deg_batch_fast(
             ),
             dtype=np.float64,
         )
-        diff = feet_43 - np.array((tx, ty, tz), dtype=np.float64)[None, :] - pivot[None, :]
+        fw = feet_43.copy()
+        wid = wid_list[idx]
+        if abs(wid) > 1e-6:
+            fw[:, 1] += _LEG_Y_SIGNS * (70.0 * math.sin(math.radians(wid)))
+        diff = fw - np.array((tx, ty, tz), dtype=np.float64)[None, :] - pivot[None, :]
         desired_batch[idx] = pivot[None, :] + diff @ rot
 
-    q_dec = _decode_local_feet_batch_fast(fb, desired_batch, q_anchor_43)
-    return np.round(np.rad2deg(q_dec), 3).tolist()
+    if n == 0:
+        return []
+
+    q_solved = _decode_local_feet_batch_fast(fb, desired_batch, q_anchor_43)
+    return np.rad2deg(q_solved).tolist()
 
 
 def _resolve_spatial_deg_fast(
@@ -1253,12 +1418,16 @@ def _resolve_spatial_deg_fast(
     *,
     translation_mm: tuple[float, float, float] = (0.0, 0.0, 0.0),
     rotation_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    stance_width_deg: float = 0.0,
+    couple_dx: bool = True,
     live_body=None,
 ) -> list[float]:
     return _resolve_spatial_deg_batch_fast(
         manifold,
         base_deg,
         [(translation_mm, rotation_deg)],
+        stance_width_deg=stance_width_deg,
+        couple_dx=couple_dx,
         live_body=live_body,
     )[0]
 
@@ -1270,22 +1439,60 @@ def _project_angles_fast(
     live_body=None,
 ) -> list[float]:
     fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
-    q_anchor_43, pts_43 = _anchor_state_fast(fb, angles_deg)
-    q_dec = _decode_local_feet_batch_fast(fb, pts_43[None, ...], q_anchor_43)
-    return np.round(np.rad2deg(q_dec[0]), 3).tolist()
+    q_anchor_43, _ = _anchor_state_fast(fb, angles_deg)
+    return np.rad2deg(q_anchor_43.reshape(12)).tolist()
 
 
-def _pose_op(angles_deg: list[float], speed_pct: float, *, joints: list[str] | None = None, taper_deg: float = 2.0) -> dict:
-    return {
+def _project_frames_batch_fast(
+    fb: _FastNumPyBody,
+    frames_deg_raw: np.ndarray,
+    q_anchor_43: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Batch-project `(T, 12)` deg frames onto closed 4-bar + electrical bounds in < 0.4 ms."""
+    q_in = np.deg2rad(np.asarray(frames_deg_raw, dtype=np.float64)).reshape(-1, 4, 3)
+    t_len = q_in.shape[0]
+    q_clamped = np.clip(q_in, fb.low[None, ...], fb.high[None, ...])
+    q_b, valid = fb.bounded(q_clamped, max_iters=3)
+    pts, fvalid = fb.forward(q_b)
+    ok = valid & fvalid
+    if not np.all(ok):
+        q_fb = np.broadcast_to(fb.q0[None, ...], q_b.shape)
+        q_b = np.where(ok[..., None], q_b, q_fb)
+        pts, _ = fb.forward(q_b)
+    anchor = fb.q0 if q_anchor_43 is None else q_anchor_43
+    q_dec = _decode_local_feet_batch_fast(fb, pts, anchor).reshape(t_len, 4, 3)
+    pts_c, _ = fb.forward(q_dec)
+    foot_norm = np.clip((pts_c - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0).reshape(t_len, 12)
+    return np.rad2deg(q_dec.reshape(t_len, 12)), foot_norm
+
+
+def _pose_op(
+    angles_deg: list[float],
+    speed_pct: float,
+    *,
+    joints: list[str] | None = None,
+    taper_deg: float = 2.0,
+    via: bool = False,
+    leg_support: list[float] | None = None,
+    curve_spec: dict | None = None,
+) -> dict:
+    op: dict[str, object] = {
         "name": "pose",
         "arguments": {
             "joints": list(JOINTS) if joints is None else list(joints),
             "angles_deg": [round(float(v), 3) for v in angles_deg],
             "reference": "absolute",
             "speed_pct": round(float(speed_pct), 1),
-            "taper_deg": round(float(taper_deg), 1),
+            "taper_deg": round(0.0 if via else float(taper_deg), 1),
         },
     }
+    if via:
+        op["via"] = True
+    if leg_support is not None:
+        op["leg_support"] = [round(float(v), 2) for v in leg_support]
+    if curve_spec is not None:
+        op["curve_spec"] = curve_spec
+    return op
 
 
 def _face_op(expr: str) -> dict:
@@ -1306,14 +1513,19 @@ def compile_parameterized_intent(
     """Compile a structured conversational NeuralPose intent in < 2 ms without LLM calls.
 
     Sign conventions (matching Environment Mode perception & V2 body axes):
-    - `yaw_deg`:   `+left / -right` (matches `perception.objects[].bearing_deg`)
-    - `pitch_deg`: `+up / -down` (mapped to `ry = -pitch_deg` around V2 `+Y` left axis)
-    - `roll_deg`:  `+right / -left` curious head/torso roll (`rx = +roll_deg`)
-    - `dz_mm`:     `+up / -down` vertical torso shift in mm
+    - `yaw_deg`:          `+left / -right` (matches `perception.objects[].bearing_deg`)
+    - `pitch_deg`:        `+up / -down` (mapped to `ry = -pitch_deg` around V2 `+Y` left axis)
+    - `roll_deg`:         `+right / -left` curious head/torso roll (`rx = +roll_deg`)
+    - `dx_mm`:            `+forward / -rearward` torso shift in mm
+    - `dy_mm`:            `+left / -right` torso lateral CoM shift in mm
+    - `dz_mm`:            `+up / -down` vertical torso shift in mm (with automatic `dx` carrier-floor avoidance)
+    - `stance_width_deg`: `+outward / -inward` symmetric shoulder stance splay in degrees
     """
     normalized = validate_motion_intent(intent)
     if normalized is None:
-        raise ValueError("Motion intent requires a preset or attitude offset (yaw_deg, pitch_deg, roll_deg, dz_mm)")
+        raise ValueError(
+            "Motion intent requires a preset or attitude offset (yaw_deg, pitch_deg, roll_deg, dx_mm, dy_mm, dz_mm, stance_width_deg)"
+        )
 
     live_deg = usable_joint_angles_deg(observation)
     current_stance = classify_posture_stance(live_deg)
@@ -1322,11 +1534,17 @@ def compile_parameterized_intent(
     hold_s = float(normalized["hold_s"]) if "hold_s" in normalized else None
     explicit_face = str(normalized["face"]) if "face" in normalized else None
 
-    has_attitude = any(k in normalized for k in ("yaw_deg", "pitch_deg", "roll_deg", "dz_mm"))
+    has_attitude = any(
+        k in normalized
+        for k in ("yaw_deg", "pitch_deg", "roll_deg", "dx_mm", "dy_mm", "dz_mm", "stance_width_deg")
+    )
     raw_yaw = float(normalized.get("yaw_deg", 0.0))
     raw_pitch = float(normalized.get("pitch_deg", 0.0))
     raw_roll = float(normalized.get("roll_deg", 0.0))
+    raw_dx = float(normalized.get("dx_mm", 0.0))
+    raw_dy = float(normalized.get("dy_mm", 0.0))
     raw_dz = float(normalized.get("dz_mm", 0.0))
+    raw_wid = float(normalized.get("stance_width_deg", 0.0))
 
     stance_anchors: dict[str, tuple[float, ...]] = {
         "stand": STAND_ANGLES_DEG,
@@ -1336,19 +1554,44 @@ def compile_parameterized_intent(
         "lay_down": LAY_DOWN_ANGLES_DEG,
     }
 
-    def clamp_for_stance(stance_name: str, y: float, p: float, r: float, dz: float) -> tuple[float, float, float, float]:
+    def clamp_for_stance(
+        stance_name: str,
+        y: float,
+        p: float,
+        r: float,
+        dz: float,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        wid: float = 0.0,
+    ) -> tuple[float, float, float, float, float, float, float]:
         if stance_name == "sit":
             return (
-                max(-15.0, min(15.0, y)),
-                max(-10.0, min(10.0, p)),
-                max(-9.0, min(9.0, r)),
-                max(-10.0, min(10.0, dz)),
+                max(-18.0, min(18.0, y)),
+                max(-14.0, min(14.0, p)),
+                max(-12.0, min(12.0, r)),
+                max(-14.0, min(12.0, dz)),
+                max(-18.0, min(18.0, dx)),
+                max(-20.0, min(20.0, dy)),
+                max(-10.0, min(16.0, wid)),
+            )
+        if stance_name == "crouch":
+            return (
+                max(-22.0, min(22.0, y)),
+                max(-16.0, min(16.0, p)),
+                max(-14.0, min(14.0, r)),
+                max(-18.0, min(16.0, dz)),
+                max(-28.0, min(28.0, dx)),
+                max(-24.0, min(24.0, dy)),
+                max(-12.0, min(18.0, wid)),
             )
         return (
-            max(-20.0, min(20.0, y)),
-            max(-12.0, min(12.0, p)),
-            max(-10.0, min(10.0, r)),
-            max(-18.0, min(14.0, dz)),
+            max(-22.0, min(22.0, y)),
+            max(-20.0, min(20.0, p)),
+            max(-16.0, min(16.0, r)),
+            max(-34.0, min(14.0, dz)),
+            max(-30.0, min(30.0, dx)),
+            max(-26.0, min(26.0, dy)),
+            max(-12.0, min(18.0, wid)),
         )
 
     # 1. Explicit stance transitions (`stand`, `sit`, `crouch`, `lay_down`, `rest`)
@@ -1367,12 +1610,15 @@ def compile_parameterized_intent(
             }
         base_anchor = stance_anchors[preset]
         if preset in ("stand", "sit", "crouch") and has_attitude:
-            cy, cp, cr, cdz = clamp_for_stance(preset, raw_yaw, raw_pitch, raw_roll, raw_dz)
+            cy, cp, cr, cdz, cdx, cdy, cwid = clamp_for_stance(
+                preset, raw_yaw, raw_pitch, raw_roll, raw_dz, raw_dx, raw_dy, raw_wid
+            )
             goal_deg = _resolve_spatial_deg_fast(
                 manifold,
                 base_anchor,
-                translation_mm=(0.0, 0.0, cdz),
+                translation_mm=(cdx, cdy, cdz),
                 rotation_deg=(cr, -cp, cy),
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
         else:
@@ -1400,8 +1646,6 @@ def compile_parameterized_intent(
         active_stance = "crouch"
         base_anchor = CROUCH_ANGLES_DEG
     elif current_stance == "prone":
-        # Full-limb gestures (`wave`, `bow`, `stretch`) require grounded clearance;
-        # subtle conversational cues (`orient`, `head_tilt`, `nod`, `perk_up`, `shrug`) stay low in crouch/rest.
         if preset in ("wave", "bow", "stretch"):
             active_stance = "stand"
             base_anchor = STAND_ANGLES_DEG
@@ -1419,12 +1663,15 @@ def compile_parameterized_intent(
         eff_roll = raw_roll if "roll_deg" in normalized else default_roll
         eff_pitch = raw_pitch if "pitch_deg" in normalized else 3.0
         eff_dz = raw_dz if "dz_mm" in normalized else 2.5
-        cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, eff_pitch, eff_roll, eff_dz)
+        cy, cp, cr, cdz, cdx, cdy, cwid = clamp_for_stance(
+            active_stance, raw_yaw, eff_pitch, eff_roll, eff_dz, raw_dx, raw_dy, raw_wid
+        )
         target_deg = _resolve_spatial_deg_fast(
             manifold,
             base_anchor,
-            translation_mm=(0.0, 0.0, cdz),
+            translation_mm=(cdx, cdy, cdz),
             rotation_deg=(cr, -cp, cy),
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         prog = [_face_op(explicit_face or "curious"), _pose_op(target_deg, speed_pct)]
@@ -1435,12 +1682,15 @@ def compile_parameterized_intent(
     if preset == "perk_up":
         eff_pitch = raw_pitch if "pitch_deg" in normalized else 5.0
         eff_dz = raw_dz if "dz_mm" in normalized else (6.0 if active_stance == "sit" else 9.0)
-        cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, eff_pitch, raw_roll, eff_dz)
+        cy, cp, cr, cdz, cdx, cdy, cwid = clamp_for_stance(
+            active_stance, raw_yaw, eff_pitch, raw_roll, eff_dz, raw_dx, raw_dy, raw_wid
+        )
         target_deg = _resolve_spatial_deg_fast(
             manifold,
             base_anchor,
-            translation_mm=(0.0, 0.0, cdz),
+            translation_mm=(cdx, cdy, cdz),
             rotation_deg=(cr, -cp, cy),
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         prog = [_face_op(explicit_face or "happy"), _pose_op(target_deg, speed_pct)]
@@ -1448,14 +1698,17 @@ def compile_parameterized_intent(
             prog.append(_hold_op(hold_s))
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
-    cy, cp, cr, cdz = clamp_for_stance(active_stance, raw_yaw, raw_pitch, raw_roll, raw_dz)
+    cy, cp, cr, cdz, cdx, cdy, cwid = clamp_for_stance(
+        active_stance, raw_yaw, raw_pitch, raw_roll, raw_dz, raw_dx, raw_dy, raw_wid
+    )
 
     if preset == "orient":
         settled_target_deg = _resolve_spatial_deg_fast(
             manifold,
             base_anchor,
-            translation_mm=(0.0, 0.0, cdz),
+            translation_mm=(cdx, cdy, cdz),
             rotation_deg=(cr, -cp, cy),
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         default_face = (
@@ -1470,16 +1723,17 @@ def compile_parameterized_intent(
     if preset == "nod":
         cycles = int(normalized.get("cycles", 1))
         nod_amp = 6.5 if active_stance == "sit" else 7.0
-        _, down_p, _, down_dz = clamp_for_stance(active_stance, cy, cp - nod_amp, cr, cdz - 2.5)
-        _, up_p, _, up_dz = clamp_for_stance(active_stance, cy, cp + nod_amp * 0.75, cr, cdz + 2.0)
+        _, down_p, _, down_dz, *_ = clamp_for_stance(active_stance, cy, cp - nod_amp, cr, cdz - 2.5)
+        _, up_p, _, up_dz, *_ = clamp_for_stance(active_stance, cy, cp + nod_amp * 0.75, cr, cdz + 2.0)
         settled_target_deg, down_deg, up_deg = _resolve_spatial_deg_batch_fast(
             manifold,
             base_anchor,
             [
-                ((0.0, 0.0, cdz), (cr, -cp, cy)),
-                ((0.0, 0.0, down_dz), (cr, -down_p, cy)),
-                ((0.0, 0.0, up_dz), (cr, -up_p, cy)),
+                ((cdx, cdy, cdz), (cr, -cp, cy)),
+                ((cdx, cdy, down_dz), (cr, -down_p, cy)),
+                ((cdx, cdy, up_dz), (cr, -up_p, cy)),
             ],
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         nod_spd = min(100.0, max(60.0, speed_pct))
@@ -1494,14 +1748,15 @@ def compile_parameterized_intent(
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
     if preset == "shrug":
-        _, up_p, _, up_dz = clamp_for_stance(active_stance, cy, cp + 3.0, cr, cdz + 7.5)
+        _, up_p, _, up_dz, *_ = clamp_for_stance(active_stance, cy, cp + 3.0, cr, cdz + 7.5)
         settled_target_deg, shrug_deg = _resolve_spatial_deg_batch_fast(
             manifold,
             base_anchor,
             [
-                ((0.0, 0.0, cdz), (cr, -cp, cy)),
-                ((0.0, 0.0, up_dz), (cr, -up_p, cy)),
+                ((cdx, cdy, cdz), (cr, -cp, cy)),
+                ((cdx, cdy, up_dz), (cr, -up_p, cy)),
             ],
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         for leg_i, sh_idx in ((2, 6), (3, 9)):
@@ -1524,11 +1779,11 @@ def compile_parameterized_intent(
             settled_target_deg = _resolve_spatial_deg_fast(
                 manifold,
                 base_anchor,
-                translation_mm=(0.0, 0.0, cdz),
+                translation_mm=(cdx, cdy, cdz),
                 rotation_deg=(cr, -cp, cy),
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
-            # Seated native front-paw wave: rear sit brace stays grounded; zero stand-up!
             prog = [
                 _face_op(explicit_face or "wave"),
                 _pose_op([-25.0, 46.0, 14.0], wave_spd, joints=leg_joint_names, taper_deg=1.0),
@@ -1547,14 +1802,15 @@ def compile_parameterized_intent(
             ]
         else:
             sign = 1.0 if side == "left" else -1.0
-            dx, dy = -8.0, (-8.0 if side == "left" else 8.0)
+            dx_w, dy_w = -8.0, (-8.0 if side == "left" else 8.0)
             settled_target_deg, shift_deg = _resolve_spatial_deg_batch_fast(
                 manifold,
-                STAND_ANGLES_DEG,
+                base_anchor,
                 [
-                    ((0.0, 0.0, cdz), (cr, -cp, cy)),
-                    ((dx, dy, 0.0), (0.0, 0.0, cy * 0.5)),
+                    ((cdx, cdy, cdz), (cr, -cp, cy)),
+                    ((dx_w, dy_w, 0.0), (0.0, 0.0, cy * 0.5)),
                 ],
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
             prog = [
@@ -1580,20 +1836,21 @@ def compile_parameterized_intent(
                     },
                 },
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "stand"),
+                _face_op(explicit_face or active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
     if preset == "bow":
         if active_stance == "sit":
-            _, bow_p, _, bow_dz = clamp_for_stance("sit", cy, cp - 9.5, cr, cdz - 5.0)
+            _, bow_p, _, bow_dz, *_ = clamp_for_stance("sit", cy, cp - 9.5, cr, cdz - 5.0)
             settled_target_deg, bow_deg = _resolve_spatial_deg_batch_fast(
                 manifold,
                 SIT_ANGLES_DEG,
                 [
-                    ((0.0, 0.0, cdz), (cr, -cp, cy)),
-                    ((0.0, 0.0, bow_dz), (cr, -bow_p, cy)),
+                    ((cdx, cdy, cdz), (cr, -cp, cy)),
+                    ((cdx, cdy, bow_dz), (cr, -bow_p, cy)),
                 ],
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
             prog = [
@@ -1607,8 +1864,9 @@ def compile_parameterized_intent(
             settled_target_deg = _resolve_spatial_deg_fast(
                 manifold,
                 base_anchor,
-                translation_mm=(0.0, 0.0, cdz),
+                translation_mm=(cdx, cdy, cdz),
                 rotation_deg=(cr, -cp, cy),
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
             bow_raw = [0.0, 12.0, -68.0, 0.0, 12.0, -68.0, 0.0, -21.0, -28.0, 0.0, -21.0, -28.0]
@@ -1617,6 +1875,7 @@ def compile_parameterized_intent(
                 bow_raw,
                 translation_mm=(0.0, 0.0, 0.0),
                 rotation_deg=(0.0, 0.0, cy),
+                stance_width_deg=cwid,
                 live_body=live_body,
             )
             prog = [
@@ -1624,7 +1883,7 @@ def compile_parameterized_intent(
                 _pose_op(bow_deg, speed_pct),
                 _hold_op(hold_s if hold_s is not None else 0.85),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "stand"),
+                _face_op(explicit_face or active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
@@ -1632,8 +1891,9 @@ def compile_parameterized_intent(
         settled_target_deg = _resolve_spatial_deg_fast(
             manifold,
             base_anchor,
-            translation_mm=(0.0, 0.0, cdz),
+            translation_mm=(cdx, cdy, cdz),
             rotation_deg=(cr, -cp, cy),
+            stance_width_deg=cwid,
             live_body=live_body,
         )
         if active_stance == "sit":
@@ -1658,8 +1918,1479 @@ def compile_parameterized_intent(
                 _pose_op(stage1, max(45.0, speed_pct - 10.0)),
                 _hold_op(hold_s if hold_s is not None else 1.0),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "stand"),
+                _face_op(explicit_face or active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
     raise ValueError(f"Unsupported motion intent preset: {preset}")
+
+
+# ---------------------------------------------------------------------------
+# C1 Cubic Hermite `via` Spline Coalescer & 50 Hz Trajectory Curve Compiler
+# ---------------------------------------------------------------------------
+
+
+def _fritsch_carlson_hermite_sample(
+    knots_t: np.ndarray,
+    knots_y: np.ndarray,
+    sample_t: np.ndarray,
+    *,
+    zero_end_tangent: bool = True,
+) -> np.ndarray:
+    """Evaluate monotone-clamped C1 cubic Hermite spline `(K, D) -> (T, D)` with non-zero `via` tangents."""
+    k_cnt, dim = knots_y.shape
+    if k_cnt == 1:
+        return np.repeat(knots_y, len(sample_t), axis=0)
+    dt = np.maximum(knots_t[1:] - knots_t[:-1], 1e-4)  # (K-1,)
+    secants = (knots_y[1:] - knots_y[:-1]) / dt[:, None]  # (K-1, D)
+
+    tangents = np.zeros_like(knots_y)
+    # Zero start tangent from rest/previous hold; smooth Fritsch-Hyman harmonic mean at interior `via` knots
+    if k_cnt > 2:
+        d0 = secants[:-1]
+        d1 = secants[1:]
+        same_dir = (d0 * d1) > 1e-9
+        dt0 = dt[:-1, None]
+        dt1 = dt[1:, None]
+        w1 = 2.0 * dt1 + dt0
+        w2 = dt1 + 2.0 * dt0
+        denom = np.where(same_dir, (w1 / np.where(same_dir, d0, 1.0)) + (w2 / np.where(same_dir, d1, 1.0)), 1.0)
+        harm = np.where(same_dir, (w1 + w2) / denom, 0.0)
+        # Fritsch-Carlson 3x secant magnitude cap prevents overshoot
+        max_mag = 3.0 * np.minimum(np.abs(d0), np.abs(d1))
+        tangents[1:-1] = np.clip(harm, -max_mag, max_mag)
+    if not zero_end_tangent:
+        tangents[-1] = 0.35 * secants[-1]
+
+    seg_idx = np.clip(np.searchsorted(knots_t, sample_t, side="right") - 1, 0, k_cnt - 2)
+    h = dt[seg_idx][:, None]
+    u = np.clip((sample_t - knots_t[seg_idx]) / dt[seg_idx], 0.0, 1.0)[:, None]
+    u2 = u * u
+    u3 = u2 * u
+    h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    h10 = u3 - 2.0 * u2 + u
+    h01 = -2.0 * u3 + 3.0 * u2
+    h11 = u3 - u2
+    y0 = knots_y[seg_idx]
+    y1 = knots_y[seg_idx + 1]
+    m0 = tangents[seg_idx]
+    m1 = tangents[seg_idx + 1]
+    return h00 * y0 + h10 * h * m0 + h01 * y1 + h11 * h * m1
+
+
+def _coalesce_via_pose_segments(
+    raw_segments: list[dict],
+    manifold: PoseManifold,
+    *,
+    live_body=None,
+) -> list[dict]:
+    """Coalesce consecutive `pose_goal` segments marked `via=True` (+ following pose_goal) into a C1 spline.
+
+    Single non-`via` `pose_goal` segments remain untouched so fast early-settle behavior is 100% preserved.
+    """
+    fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
+    stand_ref = np.asarray(STAND_ANGLES_DEG, dtype=np.float64)
+    out: list[dict] = []
+    i = 0
+    n = len(raw_segments)
+    while i < n:
+        seg = raw_segments[i]
+        if seg["kind"] != "pose_goal" or not seg.get("via", False):
+            out.append(seg)
+            i += 1
+            continue
+
+        chain = [seg]
+        j = i + 1
+        while j < n and raw_segments[j]["kind"] == "pose_goal":
+            chain.append(raw_segments[j])
+            if not raw_segments[j].get("via", False):
+                j += 1
+                break
+            j += 1
+
+        # Build C1 cubic Hermite spline across `[start_deg, chain[0].goal_deg, ..., chain[-1].goal_deg]`
+        settle_end = not bool(chain[-1].get("via", False))
+        knots_list = [np.asarray(chain[0]["start_deg"], dtype=np.float64)]
+        t_list = [0.0]
+        seg_supports: list[list[float]] = []
+        t_acc = 0.0
+        max_spd = 0.15
+        for c_seg in chain:
+            g_arr = np.asarray(c_seg["goal_deg"], dtype=np.float64)
+            delta_max = float(np.amax(np.abs(g_arr - knots_list[-1])))
+            spd = float(c_seg["speed_scale"])
+            max_spd = max(max_spd, spd)
+            travel_deg_s = max(75.0, 260.0 * spd)
+            dt_seg = max(0.16, min(1.80, delta_max / travel_deg_s + 0.06))
+            t_acc += dt_seg
+            knots_list.append(g_arr)
+            t_list.append(t_acc)
+            seg_supports.append(list(c_seg["leg_support"]))
+
+        knots_t = np.asarray(t_list, dtype=np.float64)
+        knots_y = np.stack(knots_list, axis=0)
+        dt_s = 0.02
+        num_frames = max(2, int(math.ceil(t_acc / dt_s)) + 1)
+        sample_t = np.linspace(0.0, t_acc, num_frames, dtype=np.float64)
+        raw_frames = _fritsch_carlson_hermite_sample(
+            knots_t,
+            knots_y,
+            sample_t,
+            zero_end_tangent=settle_end,
+        )
+        q_anchor_43, _ = _anchor_state_fast(fb, chain[0]["start_deg"])
+        frames_deg, frames_foot = _project_frames_batch_fast(fb, raw_frames, q_anchor_43=q_anchor_43)
+
+        sub_idx = np.clip(np.searchsorted(knots_t, sample_t, side="right") - 1, 0, len(seg_supports) - 1)
+        sup_table = np.asarray(seg_supports, dtype=np.float64)
+        frames_sup = sup_table[sub_idx]
+
+        end_deg = frames_deg[-1].tolist()
+        end_foot = frames_foot[-1].tolist()
+        end_sup = list(seg_supports[-1])
+        is_stand_end = bool(np.amax(np.abs(frames_deg[-1] - stand_ref)) <= 1.5)
+        out.append(
+            {
+                "kind": "trajectory_goal",
+                "index": chain[0]["index"],
+                "end_index": chain[-1]["index"],
+                "action": chain[-1]["action"],
+                "actions": [c["action"] for c in chain],
+                "start_deg": list(chain[0]["start_deg"]),
+                "frames_deg": frames_deg,
+                "frames_foot_norm": frames_foot,
+                "frames_support": frames_sup,
+                "dt_s": dt_s,
+                "duration_s": float(t_acc),
+                "speed_scale": max_spd,
+                "end_deg": end_deg,
+                "end_foot_norm": end_foot,
+                "end_support": end_sup,
+                "settle_end": settle_end,
+                "is_stand": is_stand_end,
+            }
+        )
+        i = j
+    return out
+
+
+def _legs_from_dsl_token(token: str) -> list[int]:
+    mapping = {
+        "rl": [0],
+        "rr": [1],
+        "fl": [2],
+        "fr": [3],
+        "rear_left": [0],
+        "rear_right": [1],
+        "front_left": [2],
+        "front_right": [3],
+        "front": [2, 3],
+    }
+    if token not in mapping:
+        raise ValueError(f"Unsupported leg target '{token}'")
+    return mapping[token]
+
+
+def _compile_curve_spec_segment(
+    spec: dict,
+    *,
+    index: int,
+    action: dict,
+    start_deg: list[float],
+    speed_scale: float,
+    manifold: PoseManifold,
+    live_body=None,
+) -> dict:
+    """Vectorized < 0.5 ms 50 Hz closed-chain trajectory compiler for `knead`, `paw_osc`, `limb_cycle`, and `groove`."""
+    fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
+    pivot = getattr(manifold, "_pivot_np", None)
+    if pivot is None:
+        pivot = np.asarray(
+            manifold.geometry.get("continuous_walk", {}).get("body_rotation_pivot_mm", [0.0, 0.0, 65.0]),
+            dtype=np.float64,
+        )
+        setattr(manifold, "_pivot_np", pivot)
+
+    dt_s = 0.02
+    kind = str(spec["kind"])
+    stance = str(spec.get("stance", "stand"))
+    base_deg = list(spec.get("base_deg", STAND_ANGLES_DEG))
+    wid = float(spec.get("wid", 0.0))
+    q_anchor_43, feet_base_43 = _anchor_state_fast(fb, base_deg)
+    feet_43 = feet_base_43.copy()
+    if abs(wid) > 1e-6:
+        feet_43[:, 1] += _LEG_Y_SIGNS * (70.0 * math.sin(math.radians(wid)))
+
+    base_tx = float(spec.get("dx", 0.0))
+    base_ty = float(spec.get("dy", 0.0))
+    base_tz = float(spec.get("dz", 0.0))
+    base_rx = float(spec.get("roll", 0.0))
+    base_ry = -float(spec.get("pitch", 0.0))
+    base_rz = float(spec.get("yaw", 0.0))
+    settle_end = not bool(spec.get("via", False))
+
+    def _body_transform_batch(
+        tx_a: np.ndarray,
+        ty_a: np.ndarray,
+        tz_a: np.ndarray,
+        rx_deg_a: np.ndarray,
+        ry_deg_a: np.ndarray,
+        rz_deg_a: np.ndarray,
+        foot_deltas: np.ndarray | None = None,
+    ) -> np.ndarray:
+        t_cnt = len(tx_a)
+        rx = np.deg2rad(rx_deg_a)
+        ry = np.deg2rad(ry_deg_a)
+        rz = np.deg2rad(rz_deg_a)
+        cx, sx = np.cos(rx), np.sin(rx)
+        cy, sy = np.cos(ry), np.sin(ry)
+        cz, sz = np.cos(rz), np.sin(rz)
+        # World foot = feet_43 + foot_deltas; desired_body_foot = pivot + R^T @ (world_foot - T - pivot)
+        wf = np.broadcast_to(feet_43[None, ...], (t_cnt, 4, 3)).copy()
+        if foot_deltas is not None:
+            wf += foot_deltas
+        tr = np.stack((tx_a, ty_a, tz_a), axis=-1)[:, None, :]
+        diff = wf - tr - pivot[None, None, :]
+        r00 = cz * cy
+        r01 = cz * sy * sx - sz * cx
+        r02 = cz * sy * cx + sz * sx
+        r10 = sz * cy
+        r11 = sz * sy * sx + cz * cx
+        r12 = sz * sy * cx - cz * sx
+        r20 = -sy
+        r21 = cy * sx
+        r22 = cy * cx
+        # diff @ R (since (R^T @ v^T)^T == v @ R)
+        dx_d, dy_d, dz_d = diff[..., 0], diff[..., 1], diff[..., 2]
+        out_x = pivot[0] + dx_d * r00[:, None] + dy_d * r10[:, None] + dz_d * r20[:, None]
+        out_y = pivot[1] + dx_d * r01[:, None] + dy_d * r11[:, None] + dz_d * r21[:, None]
+        out_z = pivot[2] + dx_d * r02[:, None] + dy_d * r12[:, None] + dz_d * r22[:, None]
+        return np.stack((out_x, out_y, out_z), axis=-1)
+
+    if kind == "knead":
+        amp = max(4.0, min(34.0, float(spec.get("amp", 16.0))))
+        cycles = max(1, min(10, int(spec.get("n", 3))))
+        hz = max(0.4, min(3.0, float(spec.get("hz", 1.5))))
+        ramp_s = 0.18
+        active_s = cycles / hz
+        total_s = ramp_s + active_s + ramp_s
+        t_cnt = max(4, int(math.ceil(total_s / dt_s)) + 1)
+        t = np.linspace(0.0, total_s, t_cnt, dtype=np.float64)
+        env = np.ones_like(t)
+        in_m = t < ramp_s
+        out_m = t > (ramp_s + active_s)
+        env[in_m] = 0.5 * (1.0 - np.cos(math.pi * t[in_m] / ramp_s))
+        env[out_m] = 0.5 * (1.0 + np.cos(math.pi * (t[out_m] - ramp_s - active_s) / ramp_s))
+
+        tau = np.clip(t - ramp_s, 0.0, active_s)
+        phase = 2.0 * math.pi * hz * tau
+        sin_p = np.sin(phase)
+        cos_p = np.cos(phase)
+        lift_fl = (np.maximum(0.0, sin_p) ** 1.15) * amp * env
+        lift_fr = (np.maximum(0.0, -sin_p) ** 1.15) * amp * env
+        curl_fl = 0.30 * amp * np.maximum(0.0, sin_p) * cos_p * env
+        curl_fr = -0.30 * amp * np.maximum(0.0, -sin_p) * cos_p * env
+
+        dy_amp = min(9.5, 0.48 * amp) if stance != "sit" else min(8.0, 0.42 * amp)
+        dx_bias = -6.0 if stance != "sit" else -1.5
+        # Automatic rearward dx coupling when dz < -10 mm
+        dz_couple_dx = min(0.0, (base_tz + 10.0) * 0.7) if base_tz < -10.0 else 0.0
+        tx_a = np.full(t_cnt, base_tx + dz_couple_dx) + dx_bias * env
+        ty_a = np.full(t_cnt, base_ty) - dy_amp * sin_p * env
+        tz_a = np.full(t_cnt, base_tz)
+        rx_a = np.full(t_cnt, base_rx) + 2.2 * sin_p * env
+        ry_a = np.full(t_cnt, base_ry)
+        rz_a = np.full(t_cnt, base_rz)
+
+        f_delta = np.zeros((t_cnt, 4, 3), dtype=np.float64)
+        f_delta[:, 2, 0] = curl_fl
+        f_delta[:, 2, 2] = lift_fl
+        f_delta[:, 3, 0] = curl_fr
+        f_delta[:, 3, 2] = lift_fr
+
+        desired = _body_transform_batch(tx_a, ty_a, tz_a, rx_a, ry_a, rz_a, f_delta)
+        frames_sup = np.ones((t_cnt, 4), dtype=np.float64)
+        frames_sup[lift_fl > 1.5, 2] = 0.0
+        frames_sup[lift_fr > 1.5, 3] = 0.0
+
+    elif kind == "paw_osc":
+        leg_indices = [int(i) for i in spec["leg_indices"]]
+        cx_o, cy_o, cz_o = [float(v) for v in spec.get("center_mm", [24.0, 0.0, 32.0])]
+        ox, oy, oz = [float(v) for v in spec.get("osc_mm", [8.0, 8.0, 3.0])]
+        phase_mode = str(spec.get("phase", "circle"))
+        cycles = max(1, min(10, int(spec.get("n", 3))))
+        hz = max(0.4, min(3.2, float(spec.get("hz", 1.5))))
+        return_base = settle_end
+        entry_s = 0.24
+        osc_s = cycles / hz
+        exit_s = 0.22 if return_base else 0.0
+        total_s = entry_s + osc_s + exit_s
+        t_cnt = max(4, int(math.ceil(total_s / dt_s)) + 1)
+        t = np.linspace(0.0, total_s, t_cnt, dtype=np.float64)
+
+        lift_env = np.ones_like(t)
+        m_in = t < entry_s
+        lift_env[m_in] = 0.5 * (1.0 - np.cos(math.pi * t[m_in] / entry_s))
+        if return_base:
+            m_out = t > (entry_s + osc_s)
+            lift_env[m_out] = 0.5 * (1.0 + np.cos(math.pi * (t[m_out] - entry_s - osc_s) / exit_s))
+
+        osc_env = np.zeros_like(t)
+        m_act = (t >= entry_s) & (t <= entry_s + osc_s)
+        tau = t[m_act] - entry_s
+        # Smooth 0.10 s fade-in/out on orbital oscillation radius
+        taper = np.minimum(1.0, np.minimum(tau / 0.08, (osc_s - tau) / 0.08))
+        osc_env[m_act] = np.clip(taper, 0.0, 1.0)
+        theta = 2.0 * math.pi * hz * np.clip(t - entry_s, 0.0, osc_s)
+
+        # Tripod CoM brace on support legs
+        if len(leg_indices) == 1:
+            li = leg_indices[0]
+            dx_b = (-8.0 if li >= 2 else 8.0) if stance != "sit" else -2.0
+            dy_b = -8.5 if li in (0, 2) else 8.5
+            dy_wave = np.full(t_cnt, dy_b) * lift_env
+        else:
+            dx_b = -10.0 if stance != "sit" else -3.0
+            dy_wave = (-8.0 * np.sin(theta) * osc_env) if phase_mode == "alt" else np.zeros(t_cnt)
+
+        dz_couple_dx = min(0.0, (base_tz + 10.0) * 0.7) if base_tz < -10.0 else 0.0
+        tx_a = np.full(t_cnt, base_tx + dz_couple_dx) + dx_b * lift_env
+        ty_a = np.full(t_cnt, base_ty) + dy_wave
+        tz_a = np.full(t_cnt, base_tz)
+        rx_a = np.full(t_cnt, base_rx)
+        ry_a = np.full(t_cnt, base_ry)
+        rz_a = np.full(t_cnt, base_rz)
+
+        f_delta = np.zeros((t_cnt, 4, 3), dtype=np.float64)
+        frames_sup = np.ones((t_cnt, 4), dtype=np.float64)
+        for k_ord, li in enumerate(leg_indices):
+            ph_off = math.pi if (phase_mode == "alt" and k_ord == 1) else 0.0
+            th_i = theta + ph_off
+            y_mirror = -1.0 if (len(leg_indices) > 1 and li in (1, 3)) else 1.0
+            if phase_mode == "circle":
+                dx_o = ox * np.cos(th_i) * osc_env
+                dy_o = y_mirror * oy * np.sin(th_i) * osc_env
+                dz_o = oz * np.sin(th_i) * osc_env
+            else:
+                s_i = np.sin(th_i) * osc_env
+                dx_o = ox * s_i
+                dy_o = y_mirror * oy * s_i
+                dz_o = oz * s_i
+            if phase_mode == "alt" and len(leg_indices) > 1 and stance != "sit":
+                # Keep one front paw grounded at a time when standing/crouching in `alt` mode
+                alt_gate = np.maximum(0.0, np.sin(th_i))
+                f_delta[:, li, 0] = (cx_o * alt_gate + dx_o) * lift_env
+                f_delta[:, li, 1] = (y_mirror * cy_o * alt_gate + dy_o) * lift_env
+                f_delta[:, li, 2] = np.maximum(0.0, cz_o * alt_gate + dz_o) * lift_env
+                frames_sup[f_delta[:, li, 2] > 1.0, li] = 0.0
+            else:
+                f_delta[:, li, 0] = cx_o * lift_env + dx_o
+                f_delta[:, li, 1] = y_mirror * cy_o * lift_env + dy_o
+                f_delta[:, li, 2] = cz_o * lift_env + dz_o
+                frames_sup[lift_env > 0.08, li] = 0.0
+
+        desired = _body_transform_batch(tx_a, ty_a, tz_a, rx_a, ry_a, rz_a, f_delta)
+
+    elif kind == "limb_cycle":
+        verb = str(spec["verb"])
+        leg_indices = [int(i) for i in spec["leg_indices"]]
+        cycles = max(1, min(10, int(spec.get("n", 2))))
+        hz = max(0.4, min(3.4, float(spec.get("hz", 1.8))))
+        amp = float(spec.get("amp", 22.0))
+        x_off = float(spec.get("x", 22.0 if verb in ("wave", "tap", "scratch") else 10.0))
+        y_off = float(spec.get("y", 0.0))
+        z_off = float(spec.get("z", 50.0 if verb == "wave" else (34.0 if verb == "stomp" else 18.0)))
+
+        # Seated wave uses the proven native seated front-shoulder sweep around elevated carrier/crank
+        if verb == "wave" and stance == "sit" and all(li >= 2 for li in leg_indices):
+            entry_s, exit_s = 0.24, 0.24
+            osc_s = cycles / hz
+            total_s = entry_s + osc_s + exit_s
+            t_cnt = max(4, int(math.ceil(total_s / dt_s)) + 1)
+            t = np.linspace(0.0, total_s, t_cnt, dtype=np.float64)
+            env = np.ones_like(t)
+            m_in = t < entry_s
+            m_out = t > (entry_s + osc_s)
+            env[m_in] = 0.5 * (1.0 - np.cos(math.pi * t[m_in] / entry_s))
+            env[m_out] = 0.5 * (1.0 + np.cos(math.pi * (t[m_out] - entry_s - osc_s) / exit_s))
+            osc_e = np.where((t >= entry_s) & (t <= entry_s + osc_s), 1.0, 0.0)
+            theta = 2.0 * math.pi * hz * np.clip(t - entry_s, 0.0, osc_s)
+            raw_frames = np.repeat(np.asarray(base_deg, dtype=np.float64)[None, :], t_cnt, axis=0)
+            frames_sup = np.ones((t_cnt, 4), dtype=np.float64)
+            for k_ord, li in enumerate(leg_indices):
+                base_sh, base_ca, base_cr = base_deg[li * 3 : li * 3 + 3]
+                sh_wave = -18.0 + min(22.0, amp) * np.sin(theta + (math.pi if k_ord == 1 else 0.0)) * osc_e
+                raw_frames[:, li * 3 + 0] = base_sh + (sh_wave - base_sh) * env
+                raw_frames[:, li * 3 + 1] = base_ca + (45.0 - base_ca) * env
+                raw_frames[:, li * 3 + 2] = base_cr + (14.0 - base_cr) * env
+                frames_sup[env > 0.08, li] = 0.0
+            frames_deg, frames_foot = _project_frames_batch_fast(fb, raw_frames, q_anchor_43=q_anchor_43)
+            return {
+                "kind": "trajectory_goal",
+                "index": index,
+                "end_index": index,
+                "action": action,
+                "actions": [action],
+                "start_deg": list(start_deg),
+                "frames_deg": frames_deg,
+                "frames_foot_norm": frames_foot,
+                "frames_support": frames_sup,
+                "dt_s": dt_s,
+                "duration_s": float(total_s),
+                "speed_scale": max(0.5, speed_scale),
+                "end_deg": frames_deg[-1].tolist(),
+                "end_foot_norm": frames_foot[-1].tolist(),
+                "end_support": frames_sup[-1].tolist(),
+                "settle_end": settle_end,
+                "is_stand": False,
+            }
+
+        entry_s = 0.18
+        osc_s = cycles / hz
+        exit_s = 0.18 if settle_end else 0.0
+        total_s = entry_s + osc_s + exit_s
+        t_cnt = max(4, int(math.ceil(total_s / dt_s)) + 1)
+        t = np.linspace(0.0, total_s, t_cnt, dtype=np.float64)
+        env = np.ones_like(t)
+        m_in = t < entry_s
+        env[m_in] = 0.5 * (1.0 - np.cos(math.pi * t[m_in] / entry_s))
+        if settle_end:
+            m_out = t > (entry_s + osc_s)
+            env[m_out] = 0.5 * (1.0 + np.cos(math.pi * (t[m_out] - entry_s - osc_s) / exit_s))
+
+        tau = np.clip(t - entry_s, 0.0, osc_s)
+        m_act = (t >= entry_s) & (t <= entry_s + osc_s)
+        theta = 2.0 * math.pi * hz * tau
+
+        if len(leg_indices) == 1:
+            li = leg_indices[0]
+            dx_b = (-8.5 if li >= 2 else 8.5) if stance != "sit" else -2.0
+            dy_b = -9.0 if li in (0, 2) else 9.0
+            dy_a = np.full(t_cnt, base_ty) + dy_b * env
+        else:
+            # Dual `front` stomp/tap/scratch alternates FL and FR cleanly so 3 feet stay grounded!
+            dx_b = -8.0 if stance != "sit" else -2.0
+            dy_a = np.full(t_cnt, base_ty) - 8.5 * np.sin(theta) * env
+
+        dz_couple_dx = min(0.0, (base_tz + 10.0) * 0.7) if base_tz < -10.0 else 0.0
+        tx_a = np.full(t_cnt, base_tx + dz_couple_dx) + dx_b * env
+        tz_a = np.full(t_cnt, base_tz)
+        rx_a = np.full(t_cnt, base_rx)
+        ry_a = np.full(t_cnt, base_ry)
+        rz_a = np.full(t_cnt, base_rz)
+
+        f_delta = np.zeros((t_cnt, 4, 3), dtype=np.float64)
+        frames_sup = np.ones((t_cnt, 4), dtype=np.float64)
+        for k_ord, li in enumerate(leg_indices):
+            ph_shift = 0.5 if (len(leg_indices) > 1 and k_ord == 1) else 0.0
+            cyc_u = np.mod(hz * tau + ph_shift, 1.0)
+            y_sign = 1.0 if li in (0, 2) else -1.0
+            if verb == "wave":
+                osc_mask = np.where(m_act, 1.0, 0.0)
+                f_delta[:, li, 0] = x_off * env
+                f_delta[:, li, 1] = (y_sign * 16.0 + y_off) * env + min(24.0, amp) * np.sin(
+                    theta + ph_shift * 2.0 * math.pi
+                ) * osc_mask
+                f_delta[:, li, 2] = z_off * env
+                frames_sup[env > 0.08, li] = 0.0
+            elif verb == "stomp":
+                # Asymmetric raise (0..0.62) -> rapid power strike (0.62..0.82) -> impact plant (0.82..1.0)
+                lift_u = np.where(
+                    cyc_u < 0.62,
+                    np.sin(math.pi * (cyc_u / 0.62) * 0.5) ** 1.1,
+                    np.where(cyc_u < 0.82, 0.5 * (1.0 + np.cos(math.pi * (cyc_u - 0.62) / 0.20)), 0.0),
+                )
+                strike_dip = np.where((cyc_u >= 0.78) & (cyc_u <= 0.94), -2.5 * np.sin(math.pi * (cyc_u - 0.78) / 0.16), 0.0)
+                act_gate = np.where(m_act, 1.0, 0.0)
+                f_delta[:, li, 0] = x_off * lift_u * act_gate
+                f_delta[:, li, 1] = y_off * lift_u * act_gate
+                f_delta[:, li, 2] = max(14.0, z_off) * lift_u * act_gate
+                tz_a += strike_dip * act_gate
+                frames_sup[f_delta[:, li, 2] > 1.2, li] = 0.0
+            elif verb == "tap":
+                lift_u = np.maximum(0.0, np.sin(2.0 * math.pi * cyc_u))
+                act_gate = np.where(m_act, 1.0, 0.0)
+                f_delta[:, li, 0] = x_off * env
+                f_delta[:, li, 1] = y_off * env
+                f_delta[:, li, 2] = max(8.0, z_off) * lift_u * act_gate
+                frames_sup[(env > 0.12) & (act_gate > 0.0), li] = 0.0
+            else:  # scratch: D-shaped reach forward+up -> skim floor rearward!
+                th_c = 2.0 * math.pi * cyc_u
+                act_gate = np.where(m_act, 1.0, 0.0)
+                reach_x = x_off + min(26.0, amp) * np.cos(th_c)
+                skim_z = np.where(np.sin(th_c) >= 0.0, max(10.0, z_off) * np.sin(th_c) + 3.0, 3.0)
+                f_delta[:, li, 0] = reach_x * act_gate * env
+                f_delta[:, li, 1] = y_off * act_gate * env
+                f_delta[:, li, 2] = skim_z * act_gate * env
+                # Critical: keep leg_support = 0.0 during the 3 mm floor-skimming stroke!
+                frames_sup[(act_gate > 0.0) & (env > 0.10), li] = 0.0
+
+        desired = _body_transform_batch(tx_a, dy_a, tz_a, rx_a, ry_a, rz_a, f_delta)
+
+    elif kind == "groove":
+        g_kind = str(spec["groove"])
+        cycles = max(1, min(10, int(spec.get("n", 3))))
+        default_hz_map = {
+            "wag": 2.2,
+            "wiggle": 2.0,
+            "bounce": 1.8,
+            "sway": 1.1,
+            "shiver": 3.4,
+            "breathe": 0.65,
+            "nod": 1.6,
+            "headshake": 1.8,
+        }
+        default_amp_map = {
+            "wag": 12.0,
+            "wiggle": 9.0,
+            "bounce": 11.0,
+            "sway": 11.0,
+            "shiver": 4.0,
+            "breathe": 8.0,
+            "nod": 8.5,
+            "headshake": 13.0,
+        }
+        hz = max(0.35, min(3.8, float(spec.get("hz", default_hz_map.get(g_kind, 1.8)))))
+        amp = max(1.5, min(24.0, float(spec.get("amp", default_amp_map.get(g_kind, 10.0)))))
+        osc_s = cycles / hz
+        t_cnt = max(4, int(math.ceil(osc_s / dt_s)) + 1)
+        t = np.linspace(0.0, osc_s, t_cnt, dtype=np.float64)
+        theta = 2.0 * math.pi * hz * t
+        taper = np.minimum(1.0, np.minimum(t / 0.12, (osc_s - t) / 0.12))
+        env = np.clip(taper, 0.0, 1.0)
+        s = np.sin(theta) * env
+        c = np.cos(theta) * env
+
+        tx_a = np.full(t_cnt, base_tx)
+        ty_a = np.full(t_cnt, base_ty)
+        tz_a = np.full(t_cnt, base_tz)
+        rx_a = np.full(t_cnt, base_rx)
+        ry_a = np.full(t_cnt, base_ry)
+        rz_a = np.full(t_cnt, base_rz)
+
+        if g_kind == "wag":
+            rz_a += min(18.0, amp) * s
+            ty_a -= min(14.0, 0.75 * amp) * s
+        elif g_kind == "wiggle":
+            rx_a += min(13.0, amp) * s
+            rz_a += min(15.0, 0.85 * amp) * np.sin(theta + 0.5 * math.pi) * env
+            ty_a += min(12.0, 0.6 * amp) * s
+        elif g_kind == "bounce":
+            tz_a += min(16.0, amp) * s
+            ry_a -= min(8.0, 0.35 * amp) * s
+        elif g_kind == "sway":
+            ty_a += min(18.0, 1.15 * amp) * s
+            rx_a += min(11.0, 0.45 * amp) * s
+        elif g_kind == "shiver":
+            rz_a += min(6.5, amp) * s
+            rx_a += min(4.5, 0.7 * amp) * c
+        elif g_kind == "breathe":
+            breath = 0.5 * (1.0 - np.cos(theta))
+            tz_a += min(10.0, 0.65 * amp) * breath
+            ry_a -= min(6.0, 0.35 * amp) * breath
+        elif g_kind == "nod":
+            ry_a += min(14.0, amp) * s
+            tz_a -= min(6.0, 0.3 * amp) * s
+        elif g_kind == "headshake":
+            rz_a += min(18.0, amp) * s
+
+        # Dynamic rearward dx coupling whenever tz dips below -10 mm (e.g. deep bounce trough)
+        tx_a += np.where(tz_a < -10.0, np.maximum(-20.0, (tz_a + 10.0) * 0.75), 0.0)
+        desired = _body_transform_batch(tx_a, ty_a, tz_a, rx_a, ry_a, rz_a)
+        frames_sup = np.ones((t_cnt, 4), dtype=np.float64)
+    else:
+        raise ValueError(f"Unsupported curve_spec kind: {kind}")
+
+    q_dec = _decode_local_feet_batch_fast(fb, desired, q_anchor_43).reshape(-1, 4, 3)
+    pts_c, _ = fb.forward(q_dec)
+    frames_foot = np.clip((pts_c - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0).reshape(-1, 12)
+    frames_deg = np.rad2deg(q_dec.reshape(-1, 12))
+    stand_ref = np.asarray(STAND_ANGLES_DEG, dtype=np.float64)
+    is_stand_end = bool(np.amax(np.abs(frames_deg[-1] - stand_ref)) <= 1.5)
+    return {
+        "kind": "trajectory_goal",
+        "index": index,
+        "end_index": index,
+        "action": action,
+        "actions": [action],
+        "start_deg": list(start_deg),
+        "frames_deg": frames_deg,
+        "frames_foot_norm": frames_foot,
+        "frames_support": frames_sup,
+        "dt_s": dt_s,
+        "duration_s": float((len(frames_deg) - 1) * dt_s),
+        "speed_scale": max(0.45, speed_scale),
+        "end_deg": frames_deg[-1].tolist(),
+        "end_foot_norm": frames_foot[-1].tolist(),
+        "end_support": frames_sup[-1].tolist(),
+        "settle_end": settle_end,
+        "is_stand": is_stand_end,
+    }
+
+
+def sample_goal_segment_at(
+    seg: dict,
+    elapsed_s: float,
+    manifold: PoseManifold,
+    *,
+    hold_state: tuple[list[float], list[float], list[float]] | None = None,
+    live_body=None,
+) -> tuple[list[float], list[float], list[float], float]:
+    """Sample `(goal_deg, goal_foot_norm, leg_support, speed_scale)` at `elapsed_s` for any compiled segment."""
+    kind = seg["kind"]
+    if kind == "pose_goal":
+        return (
+            list(seg["goal_deg"]),
+            list(seg["goal_foot_norm"]),
+            list(seg["leg_support"]),
+            float(seg["speed_scale"]),
+        )
+    if kind == "trajectory_goal":
+        frames_deg = seg["frames_deg"]
+        frames_foot = seg["frames_foot_norm"]
+        frames_sup = seg["frames_support"]
+        n_frames = len(frames_deg)
+        dt_s = float(seg.get("dt_s", 0.02))
+        if elapsed_s >= seg["duration_s"] or n_frames <= 1:
+            return (
+                list(seg["end_deg"]),
+                list(seg["end_foot_norm"]),
+                list(seg["end_support"]),
+                float(seg["speed_scale"]),
+            )
+        pos = max(0.0, min(float(n_frames - 1), elapsed_s / dt_s))
+        i0 = int(pos)
+        i1 = min(n_frames - 1, i0 + 1)
+        alpha = pos - i0
+        if alpha <= 1e-6 or i0 == i1:
+            g_deg = frames_deg[i0].tolist()
+            g_foot = frames_foot[i0].tolist()
+        else:
+            g_deg = ((1.0 - alpha) * frames_deg[i0] + alpha * frames_deg[i1]).tolist()
+            g_foot = ((1.0 - alpha) * frames_foot[i0] + alpha * frames_foot[i1]).tolist()
+        return g_deg, g_foot, frames_sup[i0].tolist(), float(seg["speed_scale"])
+    if kind == "oscillate_goal":
+        osc_dur = seg["cycles"] / seg["hz"]
+        b_proj = manifold.body if live_body is None else live_body
+        if elapsed_s < osc_dur:
+            cand = list(seg["base_deg"])
+            phase = 2.0 * math.pi * seg["hz"] * elapsed_s
+            for j_idx, c_deg, a_deg in zip(seg["joint_indices"], seg["centers_deg"], seg["amplitudes_deg"]):
+                cand[j_idx] = c_deg + a_deg * math.sin(phase)
+            g_deg, g_foot = manifold.project_angles_deg(cand, body=b_proj)
+        else:
+            g_deg = list(seg["end_deg"])
+            _, g_foot = manifold.project_angles_deg(g_deg, body=b_proj)
+        return g_deg, g_foot, list(seg["leg_support"]), float(seg["speed_scale"])
+    if kind == "hold":
+        if hold_state is not None:
+            return list(hold_state[0]), list(hold_state[1]), list(hold_state[2]), 0.5
+        b_proj = manifold.body if live_body is None else live_body
+        g_deg, g_foot = manifold.project_angles_deg(STAND_ANGLES_DEG, body=b_proj)
+        return g_deg, g_foot, [1.0, 1.0, 1.0, 1.0], 0.5
+    raise ValueError(f"Segment kind '{kind}' is not a 50 Hz continuous goal segment")
+
+
+# ---------------------------------------------------------------------------
+# `freestyle-dsl-v1` Flat Compositional Motion DSL Parser & < 2 ms Compiler
+# ---------------------------------------------------------------------------
+
+_DSL_STANCES = frozenset({"stand", "sit", "crouch", "rest", "lay_down"})
+_DSL_LEGS = frozenset({"fl", "fr", "rl", "rr", "front"})
+_DSL_FRONT_LEGS = frozenset({"fl", "fr", "front"})
+_DSL_PHASES = frozenset({"sync", "alt", "circle"})
+_DSL_GROOVES = frozenset({"wag", "wiggle", "bounce", "sway", "shiver", "breathe", "nod", "headshake"})
+_DSL_LIMB_VERBS = frozenset({"stomp", "tap", "wave", "scratch"})
+_DSL_MACROS = frozenset({"bow", "stretch", "arch"})
+
+_DSL_ALLOWED_KV: dict[str, frozenset[str]] = {
+    "stance": frozenset({"spd"}),
+    "crouch": frozenset({"dx", "dy", "dz", "yaw", "pitch", "roll", "wid", "spd"}),
+    "lean": frozenset({"dx", "dy", "dz", "yaw", "pitch", "roll", "wid", "spd"}),
+    "knead": frozenset({"amp", "n", "hz", "dz", "pitch", "spd"}),
+    "paw": frozenset({"x", "y", "z", "ox", "oy", "oz", "pitch", "yaw", "roll", "dz", "n", "hz", "phase", "spd"}),
+    "stir": frozenset({"x", "y", "z", "r", "pitch", "yaw", "n", "hz", "phase", "spd"}),
+    "stomp": frozenset({"x", "y", "z", "amp", "n", "hz", "spd"}),
+    "tap": frozenset({"x", "y", "z", "amp", "n", "hz", "spd"}),
+    "wave": frozenset({"x", "y", "z", "amp", "n", "hz", "spd"}),
+    "scratch": frozenset({"x", "y", "z", "amp", "n", "hz", "spd"}),
+    "groove": frozenset({"amp", "n", "hz", "spd"}),
+    "bow": frozenset({"amp", "spd"}),
+    "stretch": frozenset({"amp", "spd"}),
+    "arch": frozenset({"amp", "spd"}),
+}
+_DSL_ALLOWS_VIA = frozenset({"stance", "crouch", "lean", "paw", "bow", "stretch", "arch"})
+
+
+def _parse_dsl_float(raw: str, key: str, *, positive: bool = False) -> float:
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid numeric value '{raw}' for '{key}'") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite numeric value '{raw}' for '{key}'")
+    if positive and val < 0.0:
+        raise ValueError(f"Parameter '{key}' must be non-negative, got {val}")
+    return val
+
+
+def _parse_dsl_int(raw: str, key: str, *, lo: int = 1, hi: int = 10) -> int:
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid integer '{raw}' for '{key}'") from exc
+    if not (lo <= val <= hi):
+        raise ValueError(f"Parameter '{key}' must be in [{lo}, {hi}], got {val}")
+    return val
+
+
+def parse_freestyle_dsl(dsl_text: str) -> list[dict]:
+    """Parse and strictly validate a `freestyle-dsl-v1` program matching `freestyle-dsl-v1.gbnf`."""
+    if not isinstance(dsl_text, str) or not dsl_text.strip():
+        raise ValueError("freestyle-dsl-v1 text must be a non-empty string")
+
+    raw_clauses: list[str] = []
+    for line in dsl_text.splitlines():
+        stripped_line = line.strip()
+        if not stripped_line or stripped_line.startswith("#"):
+            continue
+        for part in stripped_line.split(";"):
+            clause = part.strip()
+            if clause:
+                raw_clauses.append(clause)
+    if not raw_clauses:
+        raise ValueError("freestyle-dsl-v1 program contains no statements")
+
+    valid_faces = _valid_face_set()
+    parsed: list[dict] = []
+    for clause in raw_clauses:
+        tokens = clause.split()
+        cmd = tokens[0].lower()
+
+        if cmd == "face":
+            if len(tokens) != 2:
+                raise ValueError(f"Invalid face statement '{clause}': expected 'face <expr>'")
+            expr = tokens[1]
+            if expr not in valid_faces:
+                raise ValueError(f"Unsupported face expression in DSL: '{expr}'")
+            parsed.append({"cmd": "face", "expr": expr})
+            continue
+
+        if cmd == "hold":
+            if len(tokens) != 2:
+                raise ValueError(f"Invalid hold statement '{clause}': expected 'hold [s=]<seconds>'")
+            arg = tokens[1][2:] if tokens[1].startswith("s=") else tokens[1]
+            sec = _parse_dsl_float(arg, "hold", positive=True)
+            if sec <= 0.0 or sec > 15.0:
+                raise ValueError(f"hold duration must be in (0, 15], got {sec}")
+            parsed.append({"cmd": "hold", "seconds": sec})
+            continue
+
+        pos_idx = 1
+        stmt: dict[str, object] = {"cmd": cmd}
+        if cmd == "stance":
+            if len(tokens) < 2 or tokens[1] not in _DSL_STANCES:
+                raise ValueError(f"Invalid stance in '{clause}'")
+            stmt["stance"] = tokens[1]
+            pos_idx = 2
+        elif cmd == "paw" or cmd in _DSL_LIMB_VERBS:
+            if len(tokens) < 2 or tokens[1] not in _DSL_LEGS:
+                raise ValueError(f"Invalid leg target in '{clause}'")
+            stmt["leg"] = tokens[1]
+            pos_idx = 2
+        elif cmd == "stir":
+            if len(tokens) < 2 or tokens[1] not in _DSL_FRONT_LEGS:
+                raise ValueError(f"Invalid front leg target in '{clause}'")
+            stmt["leg"] = tokens[1]
+            pos_idx = 2
+        elif cmd == "groove":
+            if len(tokens) < 2 or tokens[1] not in _DSL_GROOVES:
+                raise ValueError(f"Invalid groove kind in '{clause}'")
+            stmt["groove"] = tokens[1]
+            pos_idx = 2
+        elif cmd in ("crouch", "lean", "knead") or cmd in _DSL_MACROS:
+            pos_idx = 1
+        else:
+            raise ValueError(f"Unknown freestyle-dsl-v1 command '{cmd}' in '{clause}'")
+
+        allowed_keys = _DSL_ALLOWED_KV[cmd]
+        via = False
+        kv: dict[str, object] = {}
+        for tok in tokens[pos_idx:]:
+            if tok == "via":
+                if cmd not in _DSL_ALLOWS_VIA:
+                    raise ValueError(f"'via' is not supported on '{cmd}'")
+                via = True
+                continue
+            if "=" not in tok:
+                raise ValueError(f"Unexpected token '{tok}' in '{clause}'")
+            k, v = tok.split("=", 1)
+            if k not in allowed_keys:
+                raise ValueError(f"Unsupported argument '{k}' for '{cmd}' in '{clause}'")
+            if k in kv:
+                raise ValueError(f"Duplicate argument '{k}' in '{clause}'")
+            if k == "n":
+                kv[k] = _parse_dsl_int(v, k, lo=1, hi=10)
+            elif k == "phase":
+                if v not in _DSL_PHASES:
+                    raise ValueError(f"Invalid phase='{v}' in '{clause}'")
+                kv[k] = v
+            elif k in ("spd", "hz", "amp", "r"):
+                val = _parse_dsl_float(v, k, positive=True)
+                if k == "spd" and not (10.0 <= val <= 100.0):
+                    raise ValueError(f"spd must be in [10, 100], got {val}")
+                kv[k] = val
+            else:
+                kv[k] = _parse_dsl_float(v, k, positive=False)
+
+        if cmd == "lean" and not kv and not via:
+            raise ValueError(f"'lean' requires at least one argument in '{clause}'")
+        stmt["args"] = kv
+        stmt["via"] = via
+        parsed.append(stmt)
+
+    return parsed
+
+
+def _format_parsed_freestyle_dsl(stmts: list[dict]) -> str:
+    lines: list[str] = []
+    for s in stmts:
+        cmd = s["cmd"]
+        if cmd == "face":
+            lines.append(f"face {s['expr']}")
+        elif cmd == "hold":
+            lines.append(f"hold {round(float(s['seconds']), 2):g}")
+        else:
+            parts = [str(cmd)]
+            for pos_k in ("stance", "leg", "groove"):
+                if pos_k in s:
+                    parts.append(str(s[pos_k]))
+            for k, v in (s.get("args") or {}).items():
+                if isinstance(v, float):
+                    parts.append(f"{k}={round(v, 1):g}")
+                else:
+                    parts.append(f"{k}={v}")
+            if s.get("via"):
+                parts.append("via")
+            lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def validate_freestyle_dsl(dsl_text: str) -> str:
+    """Validate `freestyle-dsl-v1` text and return canonical semicolon-free newline-normalized DSL."""
+    return _format_parsed_freestyle_dsl(parse_freestyle_dsl(dsl_text))
+
+
+def compile_freestyle_dsl(
+    dsl_text: str,
+    observation: dict,
+    manifold: PoseManifold,
+    *,
+    live_body=None,
+) -> dict[str, object]:
+    """Compile `freestyle-dsl-v1` in < 2 ms into an executable, stance-preserving NeuralPose program."""
+    stmts = parse_freestyle_dsl(dsl_text)
+    canonical_dsl = _format_parsed_freestyle_dsl(stmts)
+    fb = _fast_numpy_body(manifold.body if live_body is None else live_body)
+
+    live_deg = usable_joint_angles_deg(observation)
+    initial_stance = classify_posture_stance(live_deg)
+    active_stance = initial_stance
+    active_lean = {
+        "dx": 0.0,
+        "dy": 0.0,
+        "dz": 0.0,
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "roll": 0.0,
+        "wid": 0.0,
+    }
+    crouch_base_dz = 0.0
+    crouch_base_wid = 0.0
+
+    stance_anchors: dict[str, tuple[float, ...]] = {
+        "stand": STAND_ANGLES_DEG,
+        "sit": SIT_ANGLES_DEG,
+        "crouch": CROUCH_ANGLES_DEG,
+        "rest": REST_ANGLES_DEG,
+        "lay_down": LAY_DOWN_ANGLES_DEG,
+    }
+
+    def _ensure_grounded_stance(*, need_standing_macro: bool = False) -> tuple[str, tuple[float, ...]]:
+        nonlocal active_stance
+        if active_stance == "prone":
+            active_stance = "stand" if need_standing_macro else "crouch"
+        if active_stance == "sit":
+            return "sit", SIT_ANGLES_DEG
+        if active_stance == "crouch":
+            return "crouch", CROUCH_ANGLES_DEG
+        return "stand", STAND_ANGLES_DEG
+
+    def _clamp_lean(st: str, d: dict[str, float]) -> dict[str, float]:
+        if st == "sit":
+            return {
+                "dx": max(-18.0, min(18.0, d["dx"])),
+                "dy": max(-20.0, min(20.0, d["dy"])),
+                "dz": max(-14.0, min(12.0, d["dz"])),
+                "yaw": max(-18.0, min(18.0, d["yaw"])),
+                "pitch": max(-14.0, min(14.0, d["pitch"])),
+                "roll": max(-12.0, min(12.0, d["roll"])),
+                "wid": max(-10.0, min(16.0, d["wid"])),
+            }
+        if st == "crouch":
+            # CROUCH_ANGLES_DEG is already -22 mm below STAND_ANGLES_DEG (crank = -36 deg);
+            # clamping dz >= -7.0 mm keeps crouch maneuvers inside crouched stance without belly-crawling into `prone`.
+            return {
+                "dx": max(-28.0, min(28.0, d["dx"])),
+                "dy": max(-24.0, min(24.0, d["dy"])),
+                "dz": max(-7.0, min(16.0, d["dz"])),
+                "yaw": max(-22.0, min(22.0, d["yaw"])),
+                "pitch": max(-14.0, min(14.0, d["pitch"])),
+                "roll": max(-14.0, min(14.0, d["roll"])),
+                "wid": max(-12.0, min(18.0, d["wid"])),
+            }
+        return {
+            "dx": max(-30.0, min(30.0, d["dx"])),
+            "dy": max(-26.0, min(26.0, d["dy"])),
+            "dz": max(-34.0, min(14.0, d["dz"])),
+            "yaw": max(-22.0, min(22.0, d["yaw"])),
+            "pitch": max(-20.0, min(20.0, d["pitch"])),
+            "roll": max(-16.0, min(16.0, d["roll"])),
+            "wid": max(-12.0, min(18.0, d["wid"])),
+        }
+
+    lean_cache = getattr(fb, "_lean_deg_cache", None)
+    if lean_cache is None:
+        lean_cache = {}
+        setattr(fb, "_lean_deg_cache", lean_cache)
+
+    def _lean_key(anchor: tuple[float, ...], cl: dict[str, float]) -> tuple:
+        return (
+            id(anchor),
+            round(cl["dx"], 2),
+            round(cl["dy"], 2),
+            round(cl["dz"], 2),
+            round(cl["yaw"], 2),
+            round(cl["pitch"], 2),
+            round(cl["roll"], 2),
+            round(cl["wid"], 2),
+        )
+
+    paw_precomputed: dict[int, tuple[list[float], list[float]]] = {}
+
+    def _prewarm_lean_batch() -> None:
+        """Vectorize all uncached `(anchor, cl)` and single-pose `paw` solves into 1 batch pass (< 1.2 ms)."""
+        sim_stance = initial_stance
+        sim_lean = {k: 0.0 for k in active_lean}
+        sim_cdz, sim_cwid = 0.0, 0.0
+        pending_by_anchor: dict[int, tuple[tuple[float, ...], list[tuple], list[dict[str, float]]]] = {}
+        pending_paws: list[tuple[int, tuple[float, ...], dict[str, float], list[int], float, float, float]] = []
+
+        def _enqueue(anc: tuple[float, ...], cl_d: dict[str, float]) -> None:
+            k = _lean_key(anc, cl_d)
+            if k in lean_cache or all(abs(v) <= 1e-6 for v in k[1:]):
+                return
+            bucket = pending_by_anchor.get(id(anc))
+            if bucket is None:
+                pending_by_anchor[id(anc)] = (anc, [k], [cl_d])
+            elif k not in bucket[1]:
+                bucket[1].append(k)
+                bucket[2].append(cl_d)
+
+        for s_idx, s in enumerate(stmts):
+            c = str(s["cmd"])
+            if c in ("face", "hold"):
+                continue
+            kv_s = dict(s.get("args") or {})
+            if c == "stance":
+                st_t = str(s["stance"])
+                sim_stance = "prone" if st_t in ("lay_down", "rest") else st_t
+                sim_lean = {k: 0.0 for k in sim_lean}
+                sim_cdz, sim_cwid = 0.0, 0.0
+                continue
+            if c == "crouch":
+                sim_stance = "crouch"
+                sim_cdz = float(kv_s.get("dz", 0.0))
+                sim_cwid = float(kv_s.get("wid", 0.0))
+                sim_lean = _clamp_lean(
+                    "crouch",
+                    {
+                        "dx": float(kv_s.get("dx", 0.0)),
+                        "dy": float(kv_s.get("dy", 0.0)),
+                        "dz": sim_cdz,
+                        "yaw": float(kv_s.get("yaw", 0.0)),
+                        "pitch": float(kv_s.get("pitch", 0.0)),
+                        "roll": float(kv_s.get("roll", 0.0)),
+                        "wid": sim_cwid,
+                    },
+                )
+                _enqueue(CROUCH_ANGLES_DEG, sim_lean)
+                continue
+            if sim_stance == "prone":
+                sim_stance = "stand" if (c in _DSL_MACROS) else "crouch"
+            anc_s = SIT_ANGLES_DEG if sim_stance == "sit" else (CROUCH_ANGLES_DEG if sim_stance == "crouch" else STAND_ANGLES_DEG)
+            if c == "lean":
+                def_dz = sim_cdz if sim_stance == "crouch" else 0.0
+                def_wid = sim_cwid if sim_stance == "crouch" else 0.0
+                sim_lean = _clamp_lean(
+                    sim_stance,
+                    {
+                        "dx": float(kv_s.get("dx", 0.0)),
+                        "dy": float(kv_s.get("dy", 0.0)),
+                        "dz": float(kv_s.get("dz", def_dz)),
+                        "yaw": float(kv_s.get("yaw", 0.0)),
+                        "pitch": float(kv_s.get("pitch", 0.0)),
+                        "roll": float(kv_s.get("roll", 0.0)),
+                        "wid": float(kv_s.get("wid", def_wid)),
+                    },
+                )
+                _enqueue(anc_s, sim_lean)
+            elif c == "paw":
+                cl_p = _clamp_lean(
+                    sim_stance,
+                    {
+                        **sim_lean,
+                        "pitch": float(kv_s.get("pitch", sim_lean["pitch"])),
+                        "yaw": float(kv_s.get("yaw", sim_lean["yaw"])),
+                        "roll": float(kv_s.get("roll", sim_lean["roll"])),
+                        "dz": float(kv_s.get("dz", sim_lean["dz"])),
+                    },
+                )
+                if any(k in kv_s for k in ("pitch", "yaw", "roll", "dz")):
+                    sim_lean = dict(cl_p)
+                has_o = ("n" in kv_s) or any(abs(float(kv_s.get(ax, 0.0))) > 1e-6 for ax in ("ox", "oy", "oz"))
+                if has_o:
+                    _enqueue(anc_s, cl_p)
+                else:
+                    l_idx = _legs_from_dsl_token(str(s["leg"]))
+                    if len(l_idx) == 1:
+                        li = l_idx[0]
+                        dx_b = (-8.0 if li >= 2 else 8.0) if sim_stance != "sit" else -2.0
+                        dy_b = -8.5 if li in (0, 2) else 8.5
+                    else:
+                        dx_b = -10.0 if sim_stance != "sit" else -3.0
+                        dy_b = 0.0
+                    braced = _clamp_lean(sim_stance, {**cl_p, "dx": cl_p["dx"] + dx_b, "dy": cl_p["dy"] + dy_b})
+                    _enqueue(anc_s, braced)
+                    px = max(-42.0, min(62.0, float(kv_s.get("x", 24.0))))
+                    py = max(-38.0, min(38.0, float(kv_s.get("y", 0.0))))
+                    pz = max(0.0, min(65.0, float(kv_s.get("z", 28.0))))
+                    pending_paws.append((s_idx, anc_s, braced, l_idx, px, py, pz))
+            elif c == "knead":
+                _enqueue(anc_s, _clamp_lean(sim_stance, {**sim_lean, "dz": float(kv_s.get("dz", sim_lean["dz"])), "pitch": float(kv_s.get("pitch", sim_lean["pitch"]))}))
+            elif c == "stir":
+                _enqueue(anc_s, _clamp_lean(sim_stance, {**sim_lean, "pitch": float(kv_s.get("pitch", sim_lean["pitch"])), "yaw": float(kv_s.get("yaw", sim_lean["yaw"]))}))
+            elif c == "arch":
+                amp_a = max(4.0, min(32.0, float(kv_s.get("amp", 18.0))))
+                sc_a = amp_a / 18.0
+                _enqueue(anc_s, sim_lean)
+                _enqueue(anc_s, _clamp_lean(sim_stance, {**sim_lean, "dz": sim_lean["dz"] + 11.0 * min(1.25, sc_a), "pitch": sim_lean["pitch"] - 9.0 * min(1.3, sc_a), "wid": sim_lean["wid"] - 3.5}))
+            else:
+                _enqueue(anc_s, sim_lean)
+
+        for _, (anc_t, keys_b, cls_b) in pending_by_anchor.items():
+            transforms_b = [((d["dx"], d["dy"], d["dz"]), (d["roll"], -d["pitch"], d["yaw"])) for d in cls_b]
+            wids_b = [d["wid"] for d in cls_b]
+            solved_b = _resolve_spatial_deg_batch_fast(
+                manifold,
+                anc_t,
+                transforms_b,
+                stance_width_deg=wids_b,
+                couple_dx=True,
+                live_body=live_body,
+            )
+            for k_item, deg_item in zip(keys_b, solved_b):
+                if len(lean_cache) < 4096:
+                    lean_cache[k_item] = tuple(deg_item)
+
+        if pending_paws:
+            p_cnt = len(pending_paws)
+            sup_degs: list[list[float]] = []
+            for _, anc_p, braced_p, *_ in pending_paws:
+                k_p = _lean_key(anc_p, braced_p)
+                hit_p = lean_cache.get(k_p)
+                sup_degs.append(list(hit_p) if hit_p is not None else _project_angles_fast(manifold, anc_p, live_body=live_body))
+            q_sups = np.deg2rad(np.asarray(sup_degs, dtype=np.float64).reshape(p_cnt, 4, 3))
+            feet_sups, _ = fb.forward(q_sups)
+            des_paws = feet_sups.copy()
+            sup_masks: list[list[float]] = []
+            for p_i, (_, _, _, l_idx, px, py, pz) in enumerate(pending_paws):
+                sm = [1.0, 1.0, 1.0, 1.0]
+                for li in l_idx:
+                    ym = -1.0 if (len(l_idx) > 1 and li in (1, 3)) else 1.0
+                    des_paws[p_i, li] += np.array((px, ym * py, pz), dtype=np.float64)
+                    sm[li] = 0.0
+                sup_masks.append(sm)
+            norm_p = np.clip((des_paws - fb.origin[None, ...]) / fb.scale[None, ...], -1.0, 1.0)
+            clamped_p = fb.origin[None, ...] + norm_p * fb.scale[None, ...]
+            q_p_inv, ok_p = fb.inverse(clamped_p)
+            q_p_cl = np.clip(q_p_inv, fb.low[None, ...], fb.high[None, ...])
+            need_backoff: list[int] = []
+            for p_i, (_, _, _, l_idx, *_) in enumerate(pending_paws):
+                ok_i = all(
+                    bool(ok_p[p_i, li])
+                    and float(np.amax(np.abs(q_p_inv[p_i, li] - q_sups[p_i, li]))) <= math.radians(125.0)
+                    for li in l_idx
+                )
+                if not ok_i:
+                    need_backoff.append(p_i)
+            q_p_deg = np.rad2deg(q_p_cl.reshape(p_cnt, 12))
+            if need_backoff:
+                q_bo = _fast_ray_backoff_rad(fb, norm_p[need_backoff])
+                q_p_deg[need_backoff] = np.rad2deg(q_bo)
+            for p_i, (s_idx, _, _, l_idx, *_) in enumerate(pending_paws):
+                out_deg = list(sup_degs[p_i])
+                row_deg = q_p_deg[p_i].tolist()
+                for li in l_idx:
+                    out_deg[li * 3 : li * 3 + 3] = row_deg[li * 3 : li * 3 + 3]
+                paw_precomputed[s_idx] = (out_deg, sup_masks[p_i])
+
+    _prewarm_lean_batch()
+
+    def _resolve_lean_deg(anchor: tuple[float, ...], cl: dict[str, float]) -> list[float]:
+        key = _lean_key(anchor, cl)
+        hit = lean_cache.get(key)
+        if hit is not None:
+            return list(hit)
+        if all(abs(v) <= 1e-6 for v in key[1:]):
+            res = _project_angles_fast(manifold, anchor, live_body=live_body)
+        else:
+            res = _resolve_spatial_deg_fast(
+                manifold,
+                anchor,
+                translation_mm=(cl["dx"], cl["dy"], cl["dz"]),
+                rotation_deg=(cl["roll"], -cl["pitch"], cl["yaw"]),
+                stance_width_deg=cl["wid"],
+                couple_dx=True,
+                live_body=live_body,
+            )
+        if len(lean_cache) < 4096:
+            lean_cache[key] = tuple(res)
+        return res
+
+    program: list[dict] = []
+    for stmt_idx, s in enumerate(stmts):
+        cmd = str(s["cmd"])
+        if cmd == "face":
+            program.append(_face_op(str(s["expr"])))
+            continue
+        if cmd == "hold":
+            program.append(_hold_op(float(s["seconds"])))
+            continue
+
+        kv: dict[str, object] = dict(s.get("args") or {})
+        spd = float(kv.get("spd", 70.0))
+        via = bool(s.get("via", False))
+
+        if cmd == "stance":
+            st_target = str(s["stance"])
+            active_lean = {k: 0.0 for k in active_lean}
+            crouch_base_dz = 0.0
+            crouch_base_wid = 0.0
+            if st_target == "stand" and not via and spd == 70.0:
+                program.append({"name": "stand", "arguments": {}})
+                active_stance = "stand"
+                continue
+            if st_target == "lay_down" and active_stance in ("stand", "sit"):
+                crouch_deg = _project_angles_fast(manifold, CROUCH_ANGLES_DEG, live_body=live_body)
+                program.append(_pose_op(crouch_deg, min(70.0, spd), via=True))
+            goal_deg = _project_angles_fast(manifold, stance_anchors[st_target], live_body=live_body)
+            program.append(_pose_op(goal_deg, spd, taper_deg=0.0, via=via))
+            active_stance = "prone" if st_target in ("lay_down", "rest") else st_target
+            continue
+
+        if cmd == "crouch":
+            active_stance = "crouch"
+            crouch_base_dz = float(kv.get("dz", 0.0))
+            crouch_base_wid = float(kv.get("wid", 0.0))
+            active_lean = _clamp_lean(
+                "crouch",
+                {
+                    "dx": float(kv.get("dx", 0.0)),
+                    "dy": float(kv.get("dy", 0.0)),
+                    "dz": crouch_base_dz,
+                    "yaw": float(kv.get("yaw", 0.0)),
+                    "pitch": float(kv.get("pitch", 0.0)),
+                    "roll": float(kv.get("roll", 0.0)),
+                    "wid": crouch_base_wid,
+                },
+            )
+            goal_deg = _resolve_lean_deg(CROUCH_ANGLES_DEG, active_lean)
+            program.append(_pose_op(goal_deg, spd, taper_deg=0.0, via=via))
+            continue
+
+        if cmd == "lean":
+            st_name, anchor = _ensure_grounded_stance()
+            default_dz = crouch_base_dz if st_name == "crouch" else 0.0
+            default_wid = crouch_base_wid if st_name == "crouch" else 0.0
+            active_lean = _clamp_lean(
+                st_name,
+                {
+                    "dx": float(kv.get("dx", 0.0)),
+                    "dy": float(kv.get("dy", 0.0)),
+                    "dz": float(kv.get("dz", default_dz)),
+                    "yaw": float(kv.get("yaw", 0.0)),
+                    "pitch": float(kv.get("pitch", 0.0)),
+                    "roll": float(kv.get("roll", 0.0)),
+                    "wid": float(kv.get("wid", default_wid)),
+                },
+            )
+            goal_deg = _resolve_lean_deg(anchor, active_lean)
+            program.append(_pose_op(goal_deg, spd, taper_deg=0.0, via=via))
+            continue
+
+        if cmd == "knead":
+            st_name, anchor = _ensure_grounded_stance()
+            dz_k = float(kv.get("dz", active_lean["dz"]))
+            pitch_k = float(kv.get("pitch", active_lean["pitch"]))
+            cl = _clamp_lean(st_name, {**active_lean, "dz": dz_k, "pitch": pitch_k})
+            settled_deg = _resolve_lean_deg(anchor, cl)
+            spec = {
+                "kind": "knead",
+                "stance": st_name,
+                "base_deg": list(anchor),
+                "amp": float(kv.get("amp", 16.0)),
+                "n": int(kv.get("n", 3)),
+                "hz": float(kv.get("hz", 1.5)),
+                "dx": cl["dx"],
+                "dy": cl["dy"],
+                "dz": cl["dz"],
+                "yaw": cl["yaw"],
+                "pitch": cl["pitch"],
+                "roll": cl["roll"],
+                "wid": cl["wid"],
+            }
+            program.append(_pose_op(settled_deg, spd, taper_deg=0.0, curve_spec=spec))
+            continue
+
+        if cmd == "stir":
+            st_name, anchor = _ensure_grounded_stance()
+            leg_tok = str(s["leg"])
+            leg_indices = _legs_from_dsl_token(leg_tok)
+            r = max(3.0, min(22.0, float(kv.get("r", 10.0))))
+            cx_o = max(-35.0, min(58.0, float(kv.get("x", 26.0))))
+            cy_o = max(-35.0, min(35.0, float(kv.get("y", -6.0 if leg_tok == "fr" else (6.0 if leg_tok == "fl" else 0.0)))))
+            cz_o = max(6.0, min(62.0, float(kv.get("z", 34.0))))
+            cl = _clamp_lean(
+                st_name,
+                {
+                    **active_lean,
+                    "pitch": float(kv.get("pitch", active_lean["pitch"])),
+                    "yaw": float(kv.get("yaw", active_lean["yaw"])),
+                },
+            )
+            settled_deg = _resolve_lean_deg(anchor, cl)
+            spec = {
+                "kind": "paw_osc",
+                "stance": st_name,
+                "base_deg": list(anchor),
+                "leg_indices": leg_indices,
+                "center_mm": [cx_o, cy_o, cz_o],
+                "osc_mm": [r, r, round(0.35 * r, 2)],
+                "phase": str(kv.get("phase", "circle")),
+                "n": int(kv.get("n", 3)),
+                "hz": float(kv.get("hz", 1.5)),
+                "dx": cl["dx"],
+                "dy": cl["dy"],
+                "dz": cl["dz"],
+                "yaw": cl["yaw"],
+                "pitch": cl["pitch"],
+                "roll": cl["roll"],
+                "wid": cl["wid"],
+                "via": False,
+            }
+            program.append(_pose_op(settled_deg, spd, taper_deg=0.0, curve_spec=spec))
+            continue
+
+        if cmd == "paw":
+            st_name, anchor = _ensure_grounded_stance()
+            leg_tok = str(s["leg"])
+            leg_indices = _legs_from_dsl_token(leg_tok)
+            x_o = max(-42.0, min(62.0, float(kv.get("x", 24.0))))
+            y_o = max(-38.0, min(38.0, float(kv.get("y", 0.0))))
+            z_o = max(0.0, min(65.0, float(kv.get("z", 28.0))))
+            ox = float(kv.get("ox", 0.0))
+            oy = float(kv.get("oy", 0.0))
+            oz = float(kv.get("oz", 0.0))
+            has_osc = ("n" in kv) or any(abs(v) > 1e-6 for v in (ox, oy, oz))
+            cl = _clamp_lean(
+                st_name,
+                {
+                    **active_lean,
+                    "pitch": float(kv.get("pitch", active_lean["pitch"])),
+                    "yaw": float(kv.get("yaw", active_lean["yaw"])),
+                    "roll": float(kv.get("roll", active_lean["roll"])),
+                    "dz": float(kv.get("dz", active_lean["dz"])),
+                },
+            )
+            if any(k in kv for k in ("pitch", "yaw", "roll", "dz")):
+                active_lean = dict(cl)
+
+            if has_osc:
+                if abs(ox) <= 1e-6 and abs(oy) <= 1e-6 and abs(oz) <= 1e-6:
+                    ox, oy, oz = 8.0, 8.0, 4.0
+                settled_deg = _resolve_lean_deg(anchor, cl)
+                spec = {
+                    "kind": "paw_osc",
+                    "stance": st_name,
+                    "base_deg": list(anchor),
+                    "leg_indices": leg_indices,
+                    "center_mm": [x_o, y_o, z_o],
+                    "osc_mm": [ox, oy, oz],
+                    "phase": str(kv.get("phase", "sync" if len(leg_indices) == 1 else "alt")),
+                    "n": int(kv.get("n", 2)),
+                    "hz": float(kv.get("hz", 1.5)),
+                    "dx": cl["dx"],
+                    "dy": cl["dy"],
+                    "dz": cl["dz"],
+                    "yaw": cl["yaw"],
+                    "pitch": cl["pitch"],
+                    "roll": cl["roll"],
+                    "wid": cl["wid"],
+                    "via": via,
+                }
+                program.append(_pose_op(settled_deg, spd, taper_deg=0.0, via=via, curve_spec=spec))
+            else:
+                paw_deg, sup_mask = paw_precomputed[stmt_idx]
+                program.append(_pose_op(paw_deg, spd, taper_deg=0.0, via=via, leg_support=sup_mask))
+            continue
+
+        if cmd in _DSL_LIMB_VERBS:
+            st_name, anchor = _ensure_grounded_stance()
+            leg_indices = _legs_from_dsl_token(str(s["leg"]))
+            cl = _clamp_lean(st_name, active_lean)
+            settled_deg = _resolve_lean_deg(anchor, cl)
+            spec = {
+                "kind": "limb_cycle",
+                "verb": cmd,
+                "stance": st_name,
+                "base_deg": list(anchor),
+                "leg_indices": leg_indices,
+                "n": int(kv.get("n", 2)),
+                "hz": float(kv.get("hz", 2.2 if cmd == "tap" else 1.7)),
+                "amp": float(kv.get("amp", 20.0)),
+                "dx": cl["dx"],
+                "dy": cl["dy"],
+                "dz": cl["dz"],
+                "yaw": cl["yaw"],
+                "pitch": cl["pitch"],
+                "roll": cl["roll"],
+                "wid": cl["wid"],
+                **({k: float(kv[k]) for k in ("x", "y", "z") if k in kv}),
+            }
+            program.append(_pose_op(settled_deg, spd, taper_deg=0.0, curve_spec=spec))
+            continue
+
+        if cmd == "groove":
+            st_name, anchor = _ensure_grounded_stance()
+            cl = _clamp_lean(st_name, active_lean)
+            settled_deg = _resolve_lean_deg(anchor, cl)
+            spec = {
+                "kind": "groove",
+                "groove": str(s["groove"]),
+                "stance": st_name,
+                "base_deg": list(anchor),
+                "dx": cl["dx"],
+                "dy": cl["dy"],
+                "dz": cl["dz"],
+                "yaw": cl["yaw"],
+                "pitch": cl["pitch"],
+                "roll": cl["roll"],
+                "wid": cl["wid"],
+                **({k: kv[k] for k in ("amp", "n", "hz") if k in kv}),
+            }
+            program.append(_pose_op(settled_deg, spd, taper_deg=0.0, curve_spec=spec))
+            continue
+
+        if cmd in _DSL_MACROS:
+            st_name, anchor = _ensure_grounded_stance(need_standing_macro=(active_stance == "prone"))
+            amp = max(4.0, min(32.0, float(kv.get("amp", 18.0))))
+            scale = amp / 18.0
+            cl = _clamp_lean(st_name, active_lean)
+            settled_deg = _resolve_lean_deg(anchor, cl)
+            if cmd == "bow":
+                if st_name == "sit":
+                    bow_cl = _clamp_lean("sit", {**cl, "pitch": cl["pitch"] - 10.5 * scale, "dz": cl["dz"] - 5.5 * scale})
+                    bow_deg = _resolve_lean_deg(SIT_ANGLES_DEG, bow_cl)
+                else:
+                    bow_raw = [
+                        0.0,
+                        min(24.0, 12.0 * scale),
+                        max(-86.0, -62.0 - 7.0 * scale),
+                        0.0,
+                        min(24.0, 12.0 * scale),
+                        max(-86.0, -62.0 - 7.0 * scale),
+                        0.0,
+                        -21.5,
+                        min(-18.0, -36.0 + 9.0 * scale),
+                        0.0,
+                        -21.5,
+                        min(-18.0, -36.0 + 9.0 * scale),
+                    ]
+                    bow_deg = _resolve_spatial_deg_fast(
+                        manifold,
+                        bow_raw,
+                        rotation_deg=(cl["roll"], 0.0, cl["yaw"]),
+                        stance_width_deg=cl["wid"],
+                        live_body=live_body,
+                    )
+                program.append(_pose_op(bow_deg, spd, taper_deg=0.0, via=via))
+                if not via:
+                    program.append(_hold_op(0.45))
+                    program.append(_pose_op(settled_deg, spd, taper_deg=0.0))
+            elif cmd == "stretch":
+                if st_name == "sit":
+                    s_raw = list(SIT_ANGLES_DEG)
+                    s_raw[6:12] = [
+                        -14.0,
+                        min(52.0, 36.0 + 8.0 * scale),
+                        min(28.0, 14.0 + 6.0 * scale),
+                        -14.0,
+                        min(52.0, 36.0 + 8.0 * scale),
+                        min(28.0, 14.0 + 6.0 * scale),
+                    ]
+                    stretch_deg = _project_angles_fast(manifold, s_raw, live_body=live_body)
+                else:
+                    s_raw = [
+                        0.0,
+                        -18.0,
+                        -42.0,
+                        0.0,
+                        -18.0,
+                        -42.0,
+                        0.0,
+                        min(54.0, 38.0 + 10.0 * scale),
+                        min(38.0, 22.0 + 10.0 * scale),
+                        0.0,
+                        min(54.0, 38.0 + 10.0 * scale),
+                        min(38.0, 22.0 + 10.0 * scale),
+                    ]
+                    stretch_deg = _project_angles_fast(manifold, s_raw, live_body=live_body)
+                program.append(_pose_op(stretch_deg, max(45.0, spd - 5.0), taper_deg=0.0, via=via))
+                if not via:
+                    program.append(_hold_op(0.55))
+                    program.append(_pose_op(settled_deg, spd, taper_deg=0.0))
+            else:  # arch
+                arch_cl = _clamp_lean(
+                    st_name,
+                    {
+                        **cl,
+                        "dz": cl["dz"] + 11.0 * min(1.25, scale),
+                        "pitch": cl["pitch"] - 9.0 * min(1.3, scale),
+                        "wid": cl["wid"] - 3.5,
+                    },
+                )
+                arch_deg = _resolve_lean_deg(anchor, arch_cl)
+                program.append(_pose_op(arch_deg, spd, taper_deg=0.0, via=via))
+                if not via:
+                    program.append(_hold_op(0.35))
+                    program.append(_pose_op(settled_deg, spd, taper_deg=0.0))
+            continue
+
+    return {
+        "program": program,
+        "dsl": canonical_dsl,
+        "stance": initial_stance,
+        "target_stance": active_stance,
+    }

@@ -21,7 +21,7 @@ FREESTYLE_LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
 
 from .runtime import compact, JOINTS
 from .observations import enrich
-from .compact_wire import FORMAT, SUPPORTED_FORMATS, ProgramEncoding, model_query
+from .compact_wire import DSL_FORMAT, FORMAT, RECOVERY_EVENTS, SUPPORTED_FORMATS, ProgramEncoding, model_query
 
 
 def argument_schema(tool):
@@ -85,12 +85,19 @@ class Generator:
         wire_path = Path(contract)/'wire.json'
         self.encoding = None
         self.wire_format = FORMAT
+        self.grammar = None
+        self._dsl_manifold = None
         if wire_path.exists() and big_brother is None:
             wire = json.loads(wire_path.read_text())
             if wire['format'] not in SUPPORTED_FORMATS:
                 raise ValueError('Unknown Freestyle model representation: '+wire['format'])
             self.wire_format = wire['format']
             self.encoding = ProgramEncoding(tools)
+            if self.wire_format == DSL_FORMAT:
+                from .neural_pose.goals import FREESTYLE_DSL_GBNF_PATH
+                contract_gbnf = Path(contract)/'grammar.gbnf'
+                gbnf_path = contract_gbnf if contract_gbnf.exists() else FREESTYLE_DSL_GBNF_PATH
+                self.grammar = gbnf_path.read_text()
         self.identity = {'model_alias':model,
                          'contract_sha256':hashlib.sha256(self.system.encode()).hexdigest(),
                          'tools_sha256':hashlib.sha256((Path(contract)/'tools.json').read_bytes()).hexdigest(),
@@ -118,9 +125,24 @@ class Generator:
             self.schema = self.encoding.schema(argument_schema)
             self.identity['format'] = wire['format']
             self.identity['encoding_sha256'] = hashlib.sha256(Path(__file__).with_name('compact_wire.py').read_bytes()).hexdigest()
-        self.identity['response_schema_sha256']=hashlib.sha256(compact(self.schema).encode()).hexdigest()
+            if self.grammar is not None:
+                self.identity['grammar_sha256'] = hashlib.sha256(self.grammar.encode()).hexdigest()
+        self.identity['response_schema_sha256']=hashlib.sha256(
+            (self.grammar if self.grammar is not None else compact(self.schema)).encode()
+        ).hexdigest()
 
-    def _payload(self, request, observation=None, event=None, history=None, motion_goal=None):
+    def _get_dsl_manifold(self):
+        if self._dsl_manifold is None:
+            from .neural_pose.goals import PoseManifold
+            self._dsl_manifold = PoseManifold()
+        return self._dsl_manifold
+
+    def _is_recovery_event(self, event):
+        if not isinstance(event, dict):
+            return False
+        return (event.get('type') or event.get('kind')) in RECOVERY_EVENTS
+
+    def _prepare_request(self, request, observation=None, event=None, history=None, motion_goal=None):
         query = request if observation is None and event is None and not history and motion_goal is None else {
             'request':request,'event':event,'observation':observation,'history':history or [],
             **({'motion_goal':motion_goal} if motion_goal is not None else {})}
@@ -131,6 +153,9 @@ class Generator:
                 pass
             else:
                 if isinstance(decoded,dict):query=decoded
+        raw_obs = query.get('observation') if isinstance(query, dict) else observation
+        raw_event = query.get('event') if isinstance(query, dict) else event
+        use_dsl_grammar = (self.wire_format == DSL_FORMAT and self.grammar is not None and not self._is_recovery_event(raw_event))
         if self.encoding:
             if isinstance(query, str):
                 query = {'request': query}
@@ -141,12 +166,18 @@ class Generator:
             query = compact(query)
         payload = {'model':self.model,'lora':[],'temperature':0,'chat_template_kwargs':{'enable_thinking':False},
                    'messages':([{'role':'system','content':self.system}] if self.system else [])+[
-                       {'role':'user','content':query}],
-                   'response_format':{'type':'json_schema','json_schema':{
-                       'name':'motion_program','strict':True,'schema':self.schema}}}
+                       {'role':'user','content':query}]}
+        if use_dsl_grammar:
+            payload['grammar'] = self.grammar
+        else:
+            payload['response_format'] = {'type':'json_schema','json_schema':{
+                'name':'motion_program','strict':True,'schema':self.schema}}
         if self.max_tokens is not None:
             payload['max_tokens'] = self.max_tokens
-        return payload
+        return payload, raw_obs, use_dsl_grammar
+
+    def _payload(self, request, observation=None, event=None, history=None, motion_goal=None):
+        return self._prepare_request(request, observation, event, history, motion_goal=motion_goal)[0]
 
     def _adapter_endpoint(self):
         return self.endpoint.removesuffix('/v1')+'/lora-adapters?model='+quote(self.model,safe='')
@@ -160,7 +191,7 @@ class Generator:
     def generate(self, request, observation=None, event=None, history=None, motion_goal=None):
         if self.big_brother is not None:
             return asyncio.run(self.async_generate(request, observation, event, history, motion_goal=motion_goal))
-        payload = self._payload(request, observation, event, history, motion_goal=motion_goal)
+        payload, raw_obs, use_dsl = self._prepare_request(request, observation, event, history, motion_goal=motion_goal)
         started = time.perf_counter()
         if self.adapter_file is not None:
             with urllib.request.urlopen(self._adapter_endpoint()) as response:
@@ -169,10 +200,10 @@ class Generator:
                                      headers={'Content-Type':'application/json'})
         with urllib.request.urlopen(req) as response:
             result = json.load(response)
-        return self._program(result, started)
+        return self._program(result, started, observation=raw_obs, is_dsl=use_dsl)
 
     async def async_generate(self, request, observation=None, event=None, history=None, motion_goal=None):
-        payload = self._payload(request, observation, event, history, motion_goal=motion_goal)
+        payload, raw_obs, use_dsl = self._prepare_request(request, observation, event, history, motion_goal=motion_goal)
         started = time.perf_counter()
         if self.big_brother is not None:
             result = await self.big_brother.complete(payload)
@@ -180,16 +211,30 @@ class Generator:
             if self.adapter_file is not None:
                 payload['lora']=self._request_lora(await _async_json(self._adapter_endpoint(),method='GET'))
             result = await _async_json(self.endpoint+'/chat/completions', payload)
-        return self._program(result, started)
+        return self._program(result, started, observation=raw_obs, is_dsl=use_dsl)
 
-    def _program(self, result, started):
+    def _program(self, result, started, *, observation=None, is_dsl=False):
         choice = result['choices'][0]
         if choice['finish_reason'] != 'stop':
             raise IncompleteProgram(result,time.perf_counter()-started,self.identity)
+        dsl_out = None
+        compiled_meta = {}
         try:
-            program = json.loads(choice['message']['content'])
-            if self.encoding:
-                program = self.encoding.decode(program)
+            if is_dsl:
+                from .neural_pose.goals import compile_freestyle_dsl
+                raw_text = (choice['message'].get('content') or '').strip()
+                compiled = compile_freestyle_dsl(
+                    raw_text,
+                    observation if isinstance(observation, dict) else {'joints': {}},
+                    self._get_dsl_manifold(),
+                )
+                program = compiled['program']
+                dsl_out = compiled['dsl']
+                compiled_meta = {'stance': compiled['stance'], 'target_stance': compiled['target_stance']}
+            else:
+                program = json.loads(choice['message']['content'])
+                if self.encoding:
+                    program = self.encoding.decode(program)
         except (ValueError, TypeError) as error:
             error.evidence = {'response':result, 'generator':self.identity,
                               'elapsed_s':time.perf_counter()-started}
@@ -198,6 +243,7 @@ class Generator:
         if self.big_brother is not None:
             identity['model_alias'] = result['model']
         return {'program':program,
+                **({'dsl': dsl_out, **compiled_meta} if dsl_out is not None else {}),
                 'elapsed_s':time.perf_counter()-started, 'usage':result.get('usage'),
                 'generator':identity}
 

@@ -10,7 +10,8 @@ from .runtime import JOINTS
 FORMAT = 'motion-targets-v1'
 COMPACT_FORMAT = 'motion-targets-v2'
 LEGACY_FORMAT = 'motion-arrays-v1'
-SUPPORTED_FORMATS = (FORMAT, COMPACT_FORMAT, LEGACY_FORMAT)
+DSL_FORMAT = 'freestyle-dsl-v1'
+SUPPORTED_FORMATS = (FORMAT, COMPACT_FORMAT, LEGACY_FORMAT, DSL_FORMAT)
 LEGS = tuple(dict.fromkeys(j.rsplit('_', 1)[0] for j in JOINTS))
 JOINT_FIELDS = ('model_deg', 'commanded_model_deg', 'filtered_model_deg', 'home_deg', 'velocity_deg_s',
                 'calibrated', 'in_calibrated_range', 'feedback_range_deg',
@@ -180,6 +181,20 @@ def model_query(query, encoding, wire_format=FORMAT):
     event = result.get('event')
     kind = (event.get('type') or event.get('kind')) if isinstance(event, dict) else None
     if kind not in RECOVERY_EVENTS:
+        if wire_format == DSL_FORMAT:
+            from .neural_pose.goals import STAND_ANGLES_DEG, classify_posture_stance
+            obs = compact_observation(result.get('observation')) if result.get('observation') is not None else {}
+            pose_deg = obs.get('pose_deg') if isinstance(obs, dict) else None
+            if isinstance(pose_deg, list) and len(pose_deg) == len(JOINTS) and all(isinstance(v, (int, float)) for v in pose_deg):
+                stance = classify_posture_stance(pose_deg)
+            else:
+                stance = classify_posture_stance(STAND_ANGLES_DEG)
+            tilt = obs.get('tilt_deg') if isinstance(obs, dict) and isinstance(obs.get('tilt_deg'), list) and len(obs['tilt_deg']) == 2 else [0, 0]
+            lines = [f"stance={stance} roll={tilt[0]} pitch={tilt[1]}"]
+            if result.get('motion_goal') is not None:
+                lines.append(f"goal: {result['motion_goal']}")
+            lines.append(f"request: {result.get('request', '')}")
+            return "\n".join(lines)
         if wire_format == COMPACT_FORMAT:
             compact_result = {'request': result['request']} if 'request' in result else {}
             if 'observation' in result and result['observation'] is not None:

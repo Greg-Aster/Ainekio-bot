@@ -244,3 +244,35 @@ class MotionRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(novel_result['type'], 'completed')
         self.assertEqual(len(self.generated), 1)
         self.assertEqual(self.generated[0]['request'], 'stretch with a gentle bow')
+
+    async def test_optional_dsl_on_request_motion_compiles_locally_without_llm_and_rejects_bad_syntax(self):
+        from gateway.environment_adapter.translation import translate_environment_action
+
+        # Invalid DSL syntax is rejected cleanly at translation boundary
+        bad = translate_environment_action({
+            'type': 'requestMotion',
+            'description': 'fly away',
+            'dsl': 'teleport x=999',
+        })
+        self.assertIsNone(bad)
+
+        # Expanded coupled spatial intent fields (`dx_mm`, `dy_mm`, `stance_width_deg`) translate cleanly
+        coupled = translate_environment_action({
+            'type': 'requestMotion',
+            'intent': {'preset': 'orient', 'dz_mm': -24.0, 'dx_mm': -8.0, 'stance_width_deg': 10.0},
+        })
+        self.assertIsNotNone(coupled)
+        self.assertEqual(coupled.params['intent']['stance_width_deg'], 10.0)
+
+        # Direct `dsl` passthrough compiles locally in <2 ms on Bridge without calling LLM generator
+        dsl_action = {
+            **self.action,
+            'id': 'direct-dsl-biscuits',
+            'description': 'make biscuits',
+            'dsl': 'face happy; lean dz=-6 pitch=-4 spd=70; lean dz=0 pitch=0 spd=70',
+        }
+        self.adapter.receipts.receive(dsl_action, self.adapter._feedback(dsl_action['id'], 'accepted', 'accepted'))
+        self.gateway.motion_done.set()
+        res = await self.adapter.handle_action(dsl_action)
+        self.assertEqual(res['type'], 'completed')
+        self.assertEqual(self.generated, [], 'Direct requestMotion.dsl must compile locally without LLM generation')

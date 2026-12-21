@@ -380,8 +380,13 @@ class DashboardHttpServer(ThreadingHTTPServer):
                     payload.get("corrected_request"), payload.get("corrected_program"), payload.get("generation_index"))
             except RuntimeError as error:
                 raise GatewayError('Motion review was not persisted: '+str(error)) from error
+        extra_opts: dict[str, object] = {}
+        if payload.get("intent") is not None:
+            extra_opts["intent"] = payload["intent"]
+        if payload.get("dsl") is not None:
+            extra_opts["dsl"] = payload["dsl"]
         return await self.freestyle.submit(robot, _required_string(payload, "request"),
-                                           _required_bool(payload, "execute"))
+                                           _required_bool(payload, "execute"), **extra_opts)
 
     async def depth_motion(self, robot_id, request):
         if self.camera_recognition is None:
