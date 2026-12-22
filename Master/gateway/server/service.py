@@ -1679,7 +1679,14 @@ class GatewayService:
     async def request_motion(self, name: str, *, robot_id: str | None = None,
                              job_id: str | None = None, on_job=None,
                              intent: Mapping[str, object] | None = None,
-                             dsl: str | None = None) -> dict[str, object]:
+                             dsl: str | None = None,
+                             before_execute=None,
+                             defer_takeover: bool = False,
+                             sustain_face: bool = False,
+                             suppress_default_face: bool = False,
+                             face_token: str | None = None,
+                             face_timeout_ms: int = 15000,
+                             on_face_lease=None) -> dict[str, object]:
         """Submit a motion request to Freestyle; native commands are manual/primitives.
 
         The Body Control library selector affects its explicit manual controls,
@@ -1699,6 +1706,32 @@ class GatewayService:
             options["intent"] = intent
         if dsl is not None:
             options["dsl"] = dsl
+        extra_options: dict[str, object] = {}
+        if before_execute is not None:
+            extra_options["before_execute"] = before_execute
+        if defer_takeover:
+            extra_options["defer_takeover"] = True
+        if sustain_face:
+            extra_options["sustain_face"] = True
+            extra_options["face_timeout_ms"] = face_timeout_ms
+        if suppress_default_face:
+            extra_options["suppress_default_face"] = True
+        if face_token is not None:
+            extra_options["face_token"] = face_token
+        if on_face_lease is not None:
+            extra_options["on_face_lease"] = on_face_lease
+        if extra_options:
+            try:
+                sig = inspect.signature(self.freestyle_motion)
+                accepts_var_kw = any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD
+                    for param in sig.parameters.values()
+                )
+                for key, val in extra_options.items():
+                    if accepts_var_kw or key in sig.parameters:
+                        options[key] = val
+            except (TypeError, ValueError):
+                options.update(extra_options)
         result = await self.freestyle_motion(robot_id, name, execute=True, **options)
         return {"system": "freestyle", "jobId": result["job_id"], "state": "submitted"}
 

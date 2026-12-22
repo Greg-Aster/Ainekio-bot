@@ -294,7 +294,10 @@ class Bridge:
         return self._intent_manifold
 
     async def submit(self, robot, request, execute=False, *, job_id=None, on_start=None,
-                     program=None, source=None, start_index=0, intent=None, dsl=None):
+                     program=None, source=None, start_index=0, intent=None, dsl=None,
+                     before_execute=None, defer_takeover=False, sustain_face=False,
+                     suppress_default_face=False, face_token=None, face_timeout_ms=15000,
+                     on_face_lease=None):
         validated_intent = validate_motion_intent(dict(intent)) if intent is not None else None
         if intent is not None and validated_intent is None:
             raise ValueError('Motion intent requires a preset or attitude offset')
@@ -315,7 +318,7 @@ class Bridge:
         async with AsyncExitStack() as admission:
             if on_start is not None:
                 await admission.enter_async_context(on_start(job_id))
-            if execute and previous and previous in self.tasks:
+            if execute and not defer_takeover and previous and previous in self.tasks:
                 self.tasks[previous].cancel()
             job = {'id': job_id, 'robot_id': robot, 'request': request, 'execute': execute, 'event': None,
                    'epoch': epoch, 'state': 'generating', 'history': [], 'programs': [], 'receipts': []}
@@ -325,10 +328,29 @@ class Bridge:
                 job['intent'] = copy.deepcopy(validated_intent)
             if validated_dsl is not None:
                 job['dsl'] = validated_dsl
+            if defer_takeover:
+                job['defer_takeover'] = True
+                job['takeover_claimed'] = False
+            if sustain_face:
+                job['sustain_face'] = True
+                job['face_timeout_ms'] = int(face_timeout_ms)
+            if suppress_default_face:
+                job['suppress_default_face'] = True
+            if isinstance(face_token, str) and face_token:
+                job['coarticulation_face_token'] = face_token
             self.jobs[job_id] = job
-            self.record(job, 'job_started', job)
-            if execute:
+            recorded_job = {
+                k: v for k, v in job.items()
+                if k not in ('before_execute', 'on_face_lease')
+            }
+            self.record(job, 'job_started', recorded_job)
+            if before_execute is not None:
+                job['before_execute'] = before_execute
+            if on_face_lease is not None:
+                job['on_face_lease'] = on_face_lease
+            if execute and not defer_takeover:
                 self.active[robot] = job_id
+                job['takeover_claimed'] = True
             task = asyncio.create_task(self._run(job, setting), name='freestyle-' + job_id)
             self.tasks[job_id] = task
             task.add_done_callback(lambda finished: self._cancelled_before_start(job, finished))
@@ -362,7 +384,11 @@ class Bridge:
     async def cancel(self, job_id):
         job = self.jobs[job_id]
         task = self.tasks.get(job_id)
-        if task is not None and not job.get('cancellation_requested') and self.active.get(job['robot_id']) == job_id:
+        can_cancel = (
+            self.active.get(job['robot_id']) == job_id
+            or (job.get('defer_takeover') and not job.get('takeover_claimed'))
+        )
+        if task is not None and not job.get('cancellation_requested') and can_cancel:
             job['cancellation_requested'] = True
             task.cancel()
         return await self.result(job_id)
@@ -613,6 +639,8 @@ class Bridge:
                     obs,
                     manifold,
                     live_body=live_body,
+                    sustain_face=bool(job.get('sustain_face')),
+                    suppress_default_face=bool(job.get('suppress_default_face')),
                 )
                 elapsed_s = time.perf_counter() - t0
                 source_meta = {
@@ -663,9 +691,22 @@ class Bridge:
             if not job['execute']:
                 job['state']='generated';return
             job['remaining_program'] = copy.deepcopy(result['program'])
+            before_execute = job.get('before_execute')
+            waited_at_gate = False
+            if callable(before_execute):
+                t_gate = time.perf_counter()
+                await before_execute(job)
+                waited_at_gate = (time.perf_counter() - t_gate) >= 0.002
+            if job.get('defer_takeover') and not job.get('takeover_claimed'):
+                previous = self.active.get(robot)
+                if previous and previous != job['id'] and previous in self.tasks:
+                    self.tasks[previous].cancel()
+                self.active[robot] = job['id']
+                job['takeover_claimed'] = True
             # Generation survives robot session changes. Re-sample after external
-            # inference; skip duplicate RPCs when resolved in <2 ms in the same epoch.
-            if local_fast_path:
+            # inference or coarticulation arming; skip duplicate RPCs when resolved
+            # in <2 ms in the same epoch without an intervening gate hold.
+            if local_fast_path and not waited_at_gate and not job.get('defer_takeover'):
                 cur_robot = (await self.gateway.status_snapshot())['robots'].get(robot)
                 if not cur_robot or not cur_robot.get('connected', True) or cur_robot.get('epoch') != obs['epoch']:
                     obs = await self.connected_observation(job)
@@ -680,6 +721,21 @@ class Bridge:
                     live_body = manifold.body_for_calibration(cal_joints)
                     recompiled = compile_freestyle_dsl(result['dsl'], obs, manifold, live_body=live_body)
                     result['program'] = copy.deepcopy(recompiled['program'])
+                    job['remaining_program'] = copy.deepcopy(result['program'])
+                elif 'intent' in job and generation_index == 0 and not supplied:
+                    manifold = self._manifold_for_intent()
+                    snap = await self.gateway.status_snapshot()
+                    cal_joints = (((snap.get('robots') or {}).get(robot) or {}).get('calibration') or {}).get('joints')
+                    live_body = manifold.body_for_calibration(cal_joints)
+                    recompiled_intent = compile_parameterized_intent(
+                        job['intent'],
+                        obs,
+                        manifold,
+                        live_body=live_body,
+                        sustain_face=bool(job.get('sustain_face')),
+                        suppress_default_face=bool(job.get('suppress_default_face')),
+                    )
+                    result['program'] = copy.deepcopy(recompiled_intent['program'])
                     job['remaining_program'] = copy.deepcopy(result['program'])
             job['state']='executing'
             program = result['program']
@@ -717,14 +773,30 @@ class Bridge:
                     # A token keeps the expression across this program's
                     # motion_plan revisions. Face receipts are captured by
                     # the gateway recorder; they never delay body motion.
-                    scoped = any(item['name'] != 'face' for item in program)
+                    scoped = bool(
+                        job.get('sustain_face')
+                        or job.get('coarticulation_face_token')
+                        or any(item['name'] != 'face' for item in program)
+                    )
+                    face_feedback = 'face_feedback_v1' in (obs.get('features') or ())
                     # Request IDs are opaque caller correlation IDs, not
                     # protocol asset names. Own a separate wire-valid token
                     # and reuse it for this job's selections and release.
-                    face_token = (job.get('face_token') or 'fs_' + uuid4().hex[:24]) if scoped else None
-                    seq = await self.gateway.queue_intent('face',
-                        {'expr':args['expr'], **({'token':face_token} if scoped else {})}, robot_id=robot)
-                    if scoped:job['face_token'] = face_token
+                    face_token = (
+                        job.get('face_token')
+                        or job.get('coarticulation_face_token')
+                        or ('fs_' + uuid4().hex[:24])
+                    ) if scoped else None
+                    face_params = {'expr': args['expr']}
+                    if scoped and face_token:
+                        face_params['token'] = face_token
+                        if job.get('sustain_face') and face_feedback:
+                            face_params['background'] = False
+                            face_params['timeout_ms'] = int(job.get('face_timeout_ms') or 15000)
+                    seq = await self.gateway.queue_intent('face', face_params, robot_id=robot)
+                    if scoped:
+                        job['face_token'] = face_token
+                        job['last_face_expr'] = args['expr']
                     self.record(job, 'face_submitted', {'expression':args['expr'],
                                 'scope':'program' if scoped else 'normal_face_selection',
                                 'generation_index':generation_index, 'action_index':index}, sequence=seq)
@@ -873,12 +945,33 @@ class Bridge:
                 prepared[1].cancel()
                 await asyncio.gather(prepared[1],return_exceptions=True)
             if job.get('face_token'):
-                try:
-                    seq = await self.gateway.queue_intent('face',
-                        {'release':True, 'token':job['face_token'], 'if_token':job['face_token']}, robot_id=robot)
-                    self.record(job, 'face_released', {'token':job['face_token']}, sequence=seq)
-                except Exception as error:
-                    self.record(job, 'face_release_error', {'error':str(error)})
+                retained = False
+                on_face_lease = job.get('on_face_lease')
+                if (
+                    callable(on_face_lease)
+                    and job.get('state') in ('completed', 'completed_section')
+                ):
+                    try:
+                        retained = bool(
+                            await on_face_lease(job['face_token'], job.get('last_face_expr'))
+                        )
+                    except Exception:
+                        retained = False
+                if retained:
+                    self.record(
+                        job,
+                        'face_lease_transferred',
+                        {'token': job['face_token'], 'expression': job.get('last_face_expr')},
+                    )
+                else:
+                    try:
+                        seq = await self.gateway.queue_intent('face',
+                            {'release':True, 'token':job['face_token'], 'if_token':job['face_token']}, robot_id=robot)
+                        self.record(job, 'face_released', {'token':job['face_token']}, sequence=seq)
+                    except Exception as error:
+                        self.record(job, 'face_release_error', {'error':str(error)})
+            job.pop('before_execute', None)
+            job.pop('on_face_lease', None)
             self.record(job, 'job_finished', {'state':job['state'], 'error':job.get('error'),
                         'execute':job['execute'], 'current_action':job.get('current_action'),
                         'completed_action':job.get('completed_action'),

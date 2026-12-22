@@ -572,15 +572,31 @@ async def _execute_onchip_pose_program(
                     "observation": obs,
                 },
             )
-            scoped = any(item["name"] != "face" for item in program)
-            face_token = (job.get("face_token") or "fs_" + uuid4().hex[:24]) if scoped else None
+            scoped = bool(
+                job.get("sustain_face")
+                or job.get("coarticulation_face_token")
+                or any(item["name"] != "face" for item in program)
+            )
+            face_feedback = "face_feedback_v1" in (obs.get("features") or ())
+            face_token = (
+                job.get("face_token")
+                or job.get("coarticulation_face_token")
+                or ("fs_" + uuid4().hex[:24])
+            ) if scoped else None
+            face_params: dict[str, object] = {"expr": seg["expr"]}
+            if scoped and face_token:
+                face_params["token"] = face_token
+                if job.get("sustain_face") and face_feedback:
+                    face_params["background"] = False
+                    face_params["timeout_ms"] = int(job.get("face_timeout_ms") or 15000)
             seq = await gateway.queue_intent(
                 "face",
-                {"expr": seg["expr"], **({"token": face_token} if scoped else {})},
+                face_params,
                 robot_id=robot,
             )
             if scoped:
                 job["face_token"] = face_token
+                job["last_face_expr"] = seg["expr"]
             bridge.record(
                 job,
                 "face_submitted",
@@ -983,15 +999,31 @@ async def execute_neural_pose_program(
             )
 
             if kind == "face":
-                scoped = any(item["name"] != "face" for item in program)
-                face_token = (job.get("face_token") or "fs_" + uuid4().hex[:24]) if scoped else None
+                scoped = bool(
+                    job.get("sustain_face")
+                    or job.get("coarticulation_face_token")
+                    or any(item["name"] != "face" for item in program)
+                )
+                face_feedback = "face_feedback_v1" in (obs.get("features") or ())
+                face_token = (
+                    job.get("face_token")
+                    or job.get("coarticulation_face_token")
+                    or ("fs_" + uuid4().hex[:24])
+                ) if scoped else None
+                face_params: dict[str, object] = {"expr": seg["expr"]}
+                if scoped and face_token:
+                    face_params["token"] = face_token
+                    if job.get("sustain_face") and face_feedback:
+                        face_params["background"] = False
+                        face_params["timeout_ms"] = int(job.get("face_timeout_ms") or 15000)
                 seq = await gateway.queue_intent(
                     "face",
-                    {"expr": seg["expr"], **({"token": face_token} if scoped else {})},
+                    face_params,
                     robot_id=robot,
                 )
                 if scoped:
                     job["face_token"] = face_token
+                    job["last_face_expr"] = seg["expr"]
                 bridge.record(
                     job,
                     "face_submitted",

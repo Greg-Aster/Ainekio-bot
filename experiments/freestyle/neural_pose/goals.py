@@ -1509,6 +1509,8 @@ def compile_parameterized_intent(
     manifold: PoseManifold,
     *,
     live_body=None,
+    sustain_face: bool = False,
+    suppress_default_face: bool = False,
 ) -> dict[str, object]:
     """Compile a structured conversational NeuralPose intent in < 2 ms without LLM calls.
 
@@ -1533,6 +1535,18 @@ def compile_parameterized_intent(
     speed_pct = float(normalized.get("speed_pct", 70.0))
     hold_s = float(normalized["hold_s"]) if "hold_s" in normalized else None
     explicit_face = str(normalized["face"]) if "face" in normalized else None
+
+    def _leading_face(default_expr: str) -> list[dict]:
+        if explicit_face is not None:
+            return [_face_op(explicit_face)]
+        if suppress_default_face:
+            return []
+        return [_face_op(default_expr)]
+
+    def _trailing_face(reset_expr: str) -> list[dict]:
+        if sustain_face and explicit_face is None:
+            return []
+        return [_face_op(explicit_face or reset_expr)]
 
     has_attitude = any(
         k in normalized
@@ -1599,7 +1613,7 @@ def compile_parameterized_intent(
         target_stance = "prone" if preset in ("lay_down", "rest") else preset
         face_expr = explicit_face or preset
         if preset == "stand" and not has_attitude:
-            prog: list[dict] = [_face_op(face_expr), {"name": "stand", "arguments": {}}]
+            prog: list[dict] = [*_leading_face(face_expr), {"name": "stand", "arguments": {}}]
             if hold_s and hold_s > 0.0:
                 prog.append(_hold_op(hold_s))
             return {
@@ -1624,7 +1638,7 @@ def compile_parameterized_intent(
         else:
             goal_deg = _project_angles_fast(manifold, base_anchor, live_body=live_body)
 
-        prog = [_face_op(face_expr)]
+        prog = list(_leading_face(face_expr))
         if preset == "lay_down" and current_stance in ("stand", "sit"):
             crouch_deg = _project_angles_fast(manifold, CROUCH_ANGLES_DEG, live_body=live_body)
             prog.append(_pose_op(crouch_deg, min(70.0, speed_pct)))
@@ -1674,7 +1688,7 @@ def compile_parameterized_intent(
             stance_width_deg=cwid,
             live_body=live_body,
         )
-        prog = [_face_op(explicit_face or "curious"), _pose_op(target_deg, speed_pct)]
+        prog = [*_leading_face("curious"), _pose_op(target_deg, speed_pct)]
         if hold_s and hold_s > 0.0:
             prog.append(_hold_op(hold_s))
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
@@ -1693,7 +1707,7 @@ def compile_parameterized_intent(
             stance_width_deg=cwid,
             live_body=live_body,
         )
-        prog = [_face_op(explicit_face or "happy"), _pose_op(target_deg, speed_pct)]
+        prog = [*_leading_face("happy"), _pose_op(target_deg, speed_pct)]
         if hold_s and hold_s > 0.0:
             prog.append(_hold_op(hold_s))
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
@@ -1715,7 +1729,7 @@ def compile_parameterized_intent(
             explicit_face
             or ("curious" if abs(cr) >= 3.5 or cp >= 4.0 else ("sit" if active_stance == "sit" else "stand"))
         )
-        prog = [_face_op(default_face), _pose_op(settled_target_deg, speed_pct)]
+        prog = [*_leading_face(default_face), _pose_op(settled_target_deg, speed_pct)]
         if hold_s and hold_s > 0.0:
             prog.append(_hold_op(hold_s))
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
@@ -1737,7 +1751,7 @@ def compile_parameterized_intent(
             live_body=live_body,
         )
         nod_spd = min(100.0, max(60.0, speed_pct))
-        prog = [_face_op(explicit_face or "nod")]
+        prog = list(_leading_face("nod"))
         for c_idx in range(cycles):
             prog.append(_pose_op(down_deg, nod_spd, taper_deg=1.0))
             if c_idx < cycles - 1:
@@ -1763,7 +1777,7 @@ def compile_parameterized_intent(
             lo_deg = PoseManifold.SHOULDER_MECHANICAL_LIMITS_DEG[leg_i][0]
             shrug_deg[sh_idx] = round(max(lo_deg, shrug_deg[sh_idx] - 10.0), 3)
         prog = [
-            _face_op(explicit_face or "shrug"),
+            *_leading_face("shrug"),
             _pose_op(shrug_deg, min(100.0, max(65.0, speed_pct))),
             _hold_op(hold_s if hold_s is not None else 0.35),
             _pose_op(settled_target_deg, speed_pct),
@@ -1785,7 +1799,7 @@ def compile_parameterized_intent(
                 live_body=live_body,
             )
             prog = [
-                _face_op(explicit_face or "wave"),
+                *_leading_face("wave"),
                 _pose_op([-25.0, 46.0, 14.0], wave_spd, joints=leg_joint_names, taper_deg=1.0),
                 {
                     "name": "oscillate",
@@ -1798,7 +1812,7 @@ def compile_parameterized_intent(
                     },
                 },
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "sit"),
+                *_trailing_face("sit"),
             ]
         else:
             sign = 1.0 if side == "left" else -1.0
@@ -1814,7 +1828,7 @@ def compile_parameterized_intent(
                 live_body=live_body,
             )
             prog = [
-                _face_op(explicit_face or "wave"),
+                *_leading_face("wave"),
                 _pose_op(shift_deg, wave_spd),
                 {
                     "name": "feet",
@@ -1836,7 +1850,7 @@ def compile_parameterized_intent(
                     },
                 },
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or active_stance),
+                *_trailing_face(active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
@@ -1854,11 +1868,11 @@ def compile_parameterized_intent(
                 live_body=live_body,
             )
             prog = [
-                _face_op(explicit_face or "bow"),
+                *_leading_face("bow"),
                 _pose_op(bow_deg, speed_pct),
                 _hold_op(hold_s if hold_s is not None else 0.7),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "sit"),
+                *_trailing_face("sit"),
             ]
         else:
             settled_target_deg = _resolve_spatial_deg_fast(
@@ -1879,11 +1893,11 @@ def compile_parameterized_intent(
                 live_body=live_body,
             )
             prog = [
-                _face_op(explicit_face or "bow"),
+                *_leading_face("bow"),
                 _pose_op(bow_deg, speed_pct),
                 _hold_op(hold_s if hold_s is not None else 0.85),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or active_stance),
+                *_trailing_face(active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 
@@ -1901,11 +1915,11 @@ def compile_parameterized_intent(
             stretch_raw[6:12] = [-14.0, 44.0, 20.0, -14.0, 44.0, 20.0]
             stretch_deg = _project_angles_fast(manifold, stretch_raw, live_body=live_body)
             prog = [
-                _face_op(explicit_face or "stretch"),
+                *_leading_face("stretch"),
                 _pose_op(stretch_deg, max(45.0, speed_pct - 10.0)),
                 _hold_op(hold_s if hold_s is not None else 0.9),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or "sit"),
+                *_trailing_face("sit"),
             ]
         else:
             stage1 = _project_angles_fast(
@@ -1914,11 +1928,11 @@ def compile_parameterized_intent(
                 live_body=live_body,
             )
             prog = [
-                _face_op(explicit_face or "stretch"),
+                *_leading_face("stretch"),
                 _pose_op(stage1, max(45.0, speed_pct - 10.0)),
                 _hold_op(hold_s if hold_s is not None else 1.0),
                 _pose_op(settled_target_deg, speed_pct),
-                _face_op(explicit_face or active_stance),
+                *_trailing_face(active_stance),
             ]
         return {"program": prog, "stance": current_stance, "target_stance": active_stance, "intent": normalized}
 

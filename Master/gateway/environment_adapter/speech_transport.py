@@ -17,6 +17,7 @@ MAX_METADATA_BYTES = 4 * 1024
 PCM_FRAME_BYTES = 640
 PCM_FRAME_SECONDS = 0.020
 _IDENTIFIER = re.compile(r"^[a-zA-Z0-9_-]{1,160}$")
+_CORRELATION_IDENTIFIER = re.compile(r"^[a-zA-Z0-9_.:-]{1,200}$")
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,11 @@ class SpeechAudioMessage:
     duration_ms: int
     pcm: bytes
     text: str | None = None
+    utterance_id: str | None = None
+    execution_id: str | None = None
+    beat_index: int = 0
+    chunk_index: int = 0
+    chunk_count: int = 1
 
 
 def parse_speech_audio_message(
@@ -79,6 +85,32 @@ def parse_speech_audio_message(
     raw_text = metadata.get("text")
     if raw_text is not None and (not isinstance(raw_text, str) or len(raw_text) > 2000):
         raise ValueError("invalid robot speech text metadata")
+    raw_utterance_id = metadata.get("utteranceId")
+    if raw_utterance_id is not None and (
+        not isinstance(raw_utterance_id, str)
+        or not _CORRELATION_IDENTIFIER.fullmatch(raw_utterance_id)
+    ):
+        raise ValueError("invalid robot speech utteranceId metadata")
+    raw_execution_id = metadata.get("executionId")
+    if raw_execution_id is not None and (
+        not isinstance(raw_execution_id, str)
+        or not _CORRELATION_IDENTIFIER.fullmatch(raw_execution_id)
+    ):
+        raise ValueError("invalid robot speech executionId metadata")
+    raw_beat_index = metadata.get("beatIndex", 0)
+    if type(raw_beat_index) is not int or not 0 <= raw_beat_index <= 1024:
+        raise ValueError("invalid robot speech beatIndex metadata")
+    raw_chunk_index = metadata.get("chunkIndex", 0)
+    raw_chunk_count = metadata.get("chunkCount", 1)
+    if (
+        type(raw_chunk_index) is not int
+        or type(raw_chunk_count) is not int
+        or raw_chunk_index < 0
+        or raw_chunk_count < 1
+        or raw_chunk_count > 1024
+        or raw_chunk_index >= raw_chunk_count
+    ):
+        raise ValueError("invalid robot speech chunk metadata")
     return SpeechAudioMessage(
         session_id=session_id,
         action_id=action_id,
@@ -86,6 +118,11 @@ def parse_speech_audio_message(
         duration_ms=duration_ms,
         pcm=pcm,
         text=raw_text.strip() if isinstance(raw_text, str) and raw_text.strip() else None,
+        utterance_id=raw_utterance_id,
+        execution_id=raw_execution_id,
+        beat_index=raw_beat_index,
+        chunk_index=raw_chunk_index,
+        chunk_count=raw_chunk_count,
     )
 
 
