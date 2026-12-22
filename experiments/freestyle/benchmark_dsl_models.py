@@ -158,7 +158,7 @@ CANDIDATE_MODELS: dict[str, dict[str, object]] = {
     },
 }
 
-# Held-out unseen open-ended miming & metaphor prompts (never appear verbatim in procedural templates)
+# Held-out unseen open-ended miming & metaphor prompts (strictly disjoint from procedural SFT templates)
 HELD_OUT_METAPHOR_SUITE: list[dict[str, object]] = [
     {"id": "ho_biscuits_tea_stand", "stance": "stand", "preserve_stance": True, "request": "pretend like you are making biscuits and tea"},
     {"id": "ho_biscuits_tea_sit", "stance": "sit", "preserve_stance": True, "request": "pretend like you are making biscuits and tea"},
@@ -172,6 +172,18 @@ HELD_OUT_METAPHOR_SUITE: list[dict[str, object]] = [
     {"id": "ho_earthquake_balance", "stance": "stand", "preserve_stance": True, "request": "brace wide like you are surfing through a small earthquake"},
     {"id": "ho_cold_shiver", "stance": "crouch", "preserve_stance": True, "request": "huddle low and shiver like you are out in the snow"},
     {"id": "ho_dj_groove", "stance": "stand", "preserve_stance": True, "request": "drop the bass and bounce like a club DJ"},
+    {"id": "ho_truffle_pig", "stance": "stand", "preserve_stance": True, "request": "sniff around for truffles like a little pig and dig them up"},
+    {"id": "ho_sleepy_lion", "stance": "stand", "preserve_stance": True, "request": "stretch out like a sleepy lion greeting the sunrise"},
+    {"id": "ho_butterfly_reach", "stance": "sit", "preserve_stance": True, "request": "look up at a butterfly hovering above your nose and reach for it"},
+    {"id": "ho_rock_drummer", "stance": "stand", "preserve_stance": True, "request": "drum an energetic rock solo with both front paws"},
+    {"id": "ho_curious_owl", "stance": "sit", "preserve_stance": True, "request": "tilt your head like a curious owl listening intently"},
+    {"id": "ho_startled_cucumber", "stance": "stand", "preserve_stance": True, "request": "recoil in shock like a cat seeing a cucumber"},
+    {"id": "ho_impatient_customer", "stance": "stand", "preserve_stance": True, "request": "tap one paw impatiently while waiting in line"},
+    {"id": "ho_championship_win", "stance": "stand", "preserve_stance": True, "request": "celebrate winning the world cup championship"},
+    {"id": "ho_polite_no", "stance": "sit", "preserve_stance": True, "request": "shake your head no to decline broccoli"},
+    {"id": "ho_sit_and_wave", "stance": "stand", "preserve_stance": False, "expected_target_stance": "sit", "request": "sit down politely and wave hello"},
+    {"id": "ho_crouch_and_scan", "stance": "stand", "preserve_stance": False, "expected_target_stance": "crouch", "request": "drop low into a tactical crouch and scan the room"},
+    {"id": "ho_stand_from_sit", "stance": "sit", "preserve_stance": False, "expected_target_stance": "stand", "request": "stand back up tall and take a calm breath"},
 ]
 
 
@@ -493,6 +505,9 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
     ds_train = Dataset.from_list([_fmt(r) for r in train_rows])
     ds_val = Dataset.from_list([_fmt(r) for r in val_rows])
 
+    total_steps_est = max(1, (len(train_rows) // 32) * epochs)
+    warmup_steps = max(10, int(round(0.06 * total_steps_est)))
+    t_train0 = time.perf_counter()
     trainer = SFTTrainer(
         model=model,
         processing_class=tokenizer,
@@ -507,15 +522,17 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
             num_train_epochs=epochs,
             learning_rate=float(spec["lr"]),
             lr_scheduler_type="cosine",
-            warmup_ratio=0.06,
-            logging_steps=20,
+            warmup_steps=warmup_steps,
+            logging_steps=25,
             eval_strategy="steps",
-            eval_steps=100,
+            eval_steps=150,
             bf16=torch.cuda.is_available(),
             report_to="none",
         ),
     )
-    trainer.train()
+    train_res = trainer.train()
+    eval_res = trainer.evaluate()
+    train_wall_s = round(time.perf_counter() - t_train0, 2)
 
     adapter_dir = out_dir / "adapter"
     model.save_pretrained(adapter_dir)
@@ -535,6 +552,9 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
         "candidate": candidate,
         "hf_id": spec["hf_id"],
         "epochs": epochs,
+        "train_wall_s": train_wall_s,
+        "train_loss": round(float(train_res.training_loss), 4),
+        "eval_loss": round(float(eval_res.get("eval_loss", 0.0)), 4),
         "runtime_adjustments": runtime_adj,
         **gguf_meta,
     }
@@ -550,14 +570,38 @@ def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
     encoding = ProgramEncoding(tools)
     oracle = HeadlessMuJoCoOracle()
 
+    # Warm endpoint once before recording latency statistics
+    warm_obs = make_stance_observation("stand")
+    warm_q = model_query({"request": "wave hello", "observation": warm_obs}, encoding, wire_format=DSL_FORMAT)
+    warm_req = urllib.request.Request(
+        endpoint.rstrip("/") + "/chat/completions",
+        data=json.dumps(
+            {
+                "model": model_name,
+                "temperature": 0.0,
+                "max_tokens": 64,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "grammar": grammar_text,
+                "messages": [
+                    {"role": "system", "content": DSL_SYSTEM_PROMPT},
+                    {"role": "user", "content": warm_q},
+                ],
+            }
+        ).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(warm_req, timeout=30) as resp:
+        _ = json.load(resp)
+
     eval_rows = []
+    syntax_valid_cnt = 0
     for item in HELD_OUT_METAPHOR_SUITE:
         obs = make_stance_observation(str(item["stance"]))
         user_query = model_query({"request": item["request"], "observation": obs}, encoding, wire_format=DSL_FORMAT)
         payload = {
             "model": model_name,
             "temperature": 0.0,
-            "max_tokens": 128,
+            "max_tokens": 192,
             "chat_template_kwargs": {"enable_thinking": False},
             "grammar": grammar_text,
             "messages": [
@@ -576,25 +620,69 @@ def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
         llm_ms = (time.perf_counter() - t0) * 1000.0
         dsl_text = (raw["choices"][0]["message"].get("content") or "").strip()
         usage = raw.get("usage") or {}
-        comp_tokens = int(usage.get("completion_tokens", len(dsl_text.split())))
-        phys = oracle.evaluate_dsl({**item, "dsl": dsl_text})
+        timings = raw.get("timings") or {}
+        comp_tokens = int(usage.get("completion_tokens", timings.get("predicted_n", len(dsl_text.split()))))
+        prompt_tokens = int(usage.get("prompt_tokens", timings.get("prompt_n", 0)))
+        tok_per_s = float(timings.get("predicted_per_second") or (comp_tokens / max(1e-3, llm_ms / 1000.0)))
+        try:
+            _ = validate_freestyle_dsl(dsl_text)
+            syntax_ok = True
+            syntax_valid_cnt += 1
+            phys = oracle.evaluate_dsl({**item, "dsl": dsl_text})
+        except Exception as exc:
+            syntax_ok = False
+            phys = {
+                "id": item["id"],
+                "request": item["request"],
+                "initial_stance": item["stance"],
+                "stance_preserved": False,
+                "compile_dsl_ms": 999.0,
+                "fell": True,
+                "self_collision": False,
+                "carrier_floor_ok": False,
+                "peak_i2t_thermal_load": 1.0,
+                "torso_z_span_mm": 0.0,
+                "pitch_span_deg": 0.0,
+                "roll_span_deg": 0.0,
+                "passed": False,
+                "error": str(exc),
+                "dsl": dsl_text,
+            }
         eval_rows.append(
             {
                 **phys,
+                "syntax_valid": syntax_ok,
                 "llm_latency_ms": round(llm_ms, 1),
+                "prompt_ms": round(float(timings.get("prompt_ms", 0.0)), 1),
+                "predicted_ms": round(float(timings.get("predicted_ms", 0.0)), 1),
+                "tokens_per_s": round(tok_per_s, 1),
+                "prompt_tokens": prompt_tokens,
                 "completion_tokens": comp_tokens,
                 "projected_q6a_a78_ms": round(llm_ms * 1.45, 1),
             }
         )
 
+    latencies_sorted = sorted(r["llm_latency_ms"] for r in eval_rows)
+    p95_idx = min(len(latencies_sorted) - 1, int(round(0.95 * (len(latencies_sorted) - 1))))
     return {
         "model": model_name,
         "count": len(eval_rows),
+        "syntax_valid_rate": round(syntax_valid_cnt / len(eval_rows), 4),
+        "compile_lt_2ms_rate": round(sum(1 for r in eval_rows if r["compile_dsl_ms"] < 2.0) / len(eval_rows), 4),
         "physics_pass_rate": round(sum(1 for r in eval_rows if r["passed"]) / len(eval_rows), 4),
         "stance_preserved_rate": round(sum(1 for r in eval_rows if r["stance_preserved"]) / len(eval_rows), 4),
+        "zero_falls_rate": round(sum(1 for r in eval_rows if not r["fell"]) / len(eval_rows), 4),
+        "zero_self_collision_rate": round(sum(1 for r in eval_rows if not r["self_collision"]) / len(eval_rows), 4),
+        "i2t_safe_rate": round(sum(1 for r in eval_rows if r["peak_i2t_thermal_load"] <= 0.20) / len(eval_rows), 4),
         "mean_llm_latency_ms": round(sum(r["llm_latency_ms"] for r in eval_rows) / len(eval_rows), 1),
+        "p95_llm_latency_ms": latencies_sorted[p95_idx],
+        "mean_projected_q6a_a78_ms": round(sum(r["projected_q6a_a78_ms"] for r in eval_rows) / len(eval_rows), 1),
+        "mean_tokens_per_s": round(sum(r["tokens_per_s"] for r in eval_rows) / len(eval_rows), 1),
         "mean_completion_tokens": round(sum(r["completion_tokens"] for r in eval_rows) / len(eval_rows), 1),
+        "max_compile_dsl_ms": max(r["compile_dsl_ms"] for r in eval_rows),
         "max_i2t_thermal_load": max(r["peak_i2t_thermal_load"] for r in eval_rows),
+        "mean_torso_z_span_mm": round(sum(r.get("torso_z_span_mm", 0.0) for r in eval_rows) / len(eval_rows), 1),
+        "mean_pitch_span_deg": round(sum(r.get("pitch_span_deg", 0.0) for r in eval_rows) / len(eval_rows), 1),
         "rows": eval_rows,
     }
 

@@ -685,10 +685,11 @@ class PoseAction(ActionTerm):
             else self._entity.data.joint_pos[ids][:, self.joint_ids]
         )
 
-        # 30% of non-stand goals oscillate 1-6 joints dynamically at 0.8..2.6 Hz (including anti-phase FL/FR knead!)
+        # 24% of non-stand goals oscillate 1-6 joints dynamically at 0.8..2.6 Hz (including anti-phase FL/FR knead!);
+        # 12% sweep smoothly via C1 Hermite spline and then clear `via_sweep_active` so post-sweep holds damp cleanly.
         u_dyn = torch.rand(n, device=dev)
-        osc = (~to_stand) & (u_dyn < 0.30)
-        via_sweep = (~to_stand) & (~osc) & (u_dyn < 0.52)
+        osc = (~to_stand) & (u_dyn < 0.24)
+        via_sweep = (~to_stand) & (~osc) & (u_dyn < 0.36)
         self.osc_active[ids] = osc
         self.via_sweep_active[ids] = via_sweep
         self.via_start_rad[ids] = q_start
@@ -850,11 +851,12 @@ class PoseAction(ActionTerm):
         phase = 2.0 * math.pi * self.osc_hz * t + self.osc_phase_rad
         osc_delta = torch.where(self.osc_active.unsqueeze(-1), self.osc_amp_rad * torch.sin(phase), 0.0)
 
-        # Smooth C1 cubic Hermite `via` sweep (3u^2 - 2u^3) over 70% of segment budget
-        sweep_span = (self.goal_total_ticks.to(torch.float32) * 0.70).clamp_min(15.0).unsqueeze(-1)
+        # Smooth C1 cubic Hermite `via` sweep (3u^2 - 2u^3) over 65% of segment budget, then damp static hold
+        sweep_span = (self.goal_total_ticks.to(torch.float32) * 0.65).clamp_min(15.0).unsqueeze(-1)
         u_sw = (self.osc_step.to(torch.float32).unsqueeze(-1) / sweep_span).clamp(0.0, 1.0)
         h_sw = u_sw * u_sw * (3.0 - 2.0 * u_sw)
         q_via = self.via_start_rad + h_sw * (self.base_goal_rad - self.via_start_rad)
+        still_sweeping = u_sw.squeeze(-1) < 1.0
 
         q_cand = torch.where(self.via_sweep_active.unsqueeze(-1), q_via, self.base_goal_rad + osc_delta)
         q43 = q_cand.to(torch.float64).reshape(-1, 4, 3)
@@ -869,6 +871,7 @@ class PoseAction(ActionTerm):
         foot_next = torch.where(use_cand.unsqueeze(-1), foot_cand, base_foot43)
         self.current_goal_rad.copy_(q_next.reshape(-1, 12))
         self.current_goal_foot.copy_(foot_next.reshape(-1, 12))
+        self.via_sweep_active = self.via_sweep_active & still_sweeping
 
     def _snapshot_p4_packet(self, *, add_mux_spikes: bool = True) -> torch.Tensor:
         joint_vel = self.sensors.joint_velocity
@@ -1274,7 +1277,7 @@ def make_pose_env_cfg(config: EnvironmentConfig, num_envs: int = 1024, *, includ
         "jam_compliance": RewardTermCfg(func=pose_mdp.jam_compliance_cost, weight=-3.5),
         "grounded_balance": RewardTermCfg(func=pose_mdp.grounded_balance_cost, weight=-1.8),
         "action_smoothness": RewardTermCfg(func=pose_mdp.action_smoothness_cost, weight=-0.16),
-        "settle_damping": RewardTermCfg(func=pose_mdp.settle_damping_cost, weight=-0.10),
+        "settle_damping": RewardTermCfg(func=pose_mdp.settle_damping_cost, weight=-0.135),
         "stance_slip": RewardTermCfg(func=pose_mdp.stance_slip_cost, weight=-0.75),
     }
     cfg.terminations = {
@@ -1546,13 +1549,19 @@ def _dagger_jam_warmstart(runner, wrapped, env, raw_ckpt: dict | None, prev_scal
         # Sub-6.5 deg locked carpet splays OR deeply crouched stance legs hold calm zero-lift goal tracking;
         # unobstructed near-goal static holds also get elevated weight so 180 ms Wi-Fi crank ringing is ignored.
         hold_or_stand = active_locked.any(dim=-1) & (~has_step) & (~ready_leg.any(dim=-1))
-        u_out = torch.where(hold_or_stand.unsqueeze(-1), torch.zeros_like(u_out), u_out)
         near_quiet = (
             (~active_locked.any(dim=-1))
             & (~has_step)
             & (~ready_leg.any(dim=-1))
             & ((pose_term.current_goal_rad - q_true).abs().amax(dim=-1) < 0.28)
         )
+        near_quiet_4leg = (
+            near_quiet
+            & (pose_term.leg_support.sum(dim=-1) > 3.5)
+            & (~pose_term.osc_active)
+            & (~getattr(pose_term, "via_sweep_active", torch.zeros_like(pose_term.osc_active)))
+        )
+        u_out = torch.where((hold_or_stand | near_quiet_4leg).unsqueeze(-1), torch.zeros_like(u_out), u_out)
         sample_w = torch.where(
             hold_or_stand.unsqueeze(-1),
             torch.full_like(sample_w, 6.0),
@@ -1863,14 +1872,14 @@ def train(
                 )
                 critic_mse = _calibrate_critic_on_actor(runner, wrapped, device, rollout_steps=160, sweeps=4)
                 if hasattr(runner.alg.actor.distribution, "log_std_param"):
-                    runner.alg.actor.distribution.log_std_param.data.fill_(math.log(0.06))
+                    runner.alg.actor.distribution.log_std_param.data.fill_(math.log(0.04))
                 runner.alg.optimizer.state.clear()
                 manifest["warmstart"] = {
                     "resumed_actor_from": str(ckpt_p),
                     "calibrated_critic_mse": critic_mse,
                 }
             if hasattr(runner, "alg") and hasattr(runner.alg, "learning_rate"):
-                runner.alg.learning_rate = 8.0e-5
+                runner.alg.learning_rate = 4.0e-5
                 for group in runner.alg.optimizer.param_groups:
                     group["lr"] = runner.alg.learning_rate
             save_json(directory / "manifest.json", manifest)

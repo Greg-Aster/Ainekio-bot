@@ -563,9 +563,13 @@ class HeadlessMuJoCoOracle:
 
         final_meas_deg = self._read_true_joints_deg().tolist()
         final_stance = classify_posture_stance(final_meas_deg)
-        stance_ok = (not item.get("preserve_stance", True)) or (
-            compiled["target_stance"] == stance and final_stance == stance
-        )
+        expected_target = item.get("expected_target_stance")
+        if item.get("preserve_stance", True):
+            stance_ok = compiled["target_stance"] == stance and final_stance == stance
+        elif expected_target:
+            stance_ok = compiled["target_stance"] == expected_target and final_stance == expected_target
+        else:
+            stance_ok = compiled["target_stance"] == final_stance
         carrier_floor_ok = min_carrier_cmd_deg >= -28.5
         passed = (
             (not fell)
@@ -607,66 +611,140 @@ class HeadlessMuJoCoOracle:
 
 
 def sample_procedural_dsl_candidate(rng: random.Random, idx: int) -> dict:
-    """Sample a diverse, natural-language-paired `freestyle-dsl-v1` candidate across 10 expressive families."""
-    stance = rng.choices(["stand", "sit", "crouch"], weights=[0.55, 0.27, 0.18], k=1)[0]
-    fam = idx % 10
+    """Sample a diverse, compositional natural-language-paired `freestyle-dsl-v1` candidate across 20 families."""
+    stance = rng.choices(["stand", "sit", "crouch"], weights=[0.52, 0.28, 0.20], k=1)[0]
+    fam = idx % 20
     preserve = True
+    expected_target: str | None = None
 
     if fam == 0:
-        amp = rng.choice([14, 16, 18, 20, 22])
+        # Anti-phase front-paw kneading / dough / happy cat paws
+        amp = rng.choice([13, 15, 17, 19, 21])
         n = rng.choice([2, 3, 4])
-        hz = rng.choice([1.4, 1.6, 1.8])
-        req = rng.choice([
-            "knead biscuits happily with your front paws",
-            "pretend you are kneading warm bread dough",
-            "make happy cat biscuits in place",
-            "paddle your front paws like a contented cat",
+        hz = rng.choice([1.4, 1.5, 1.6, 1.8])
+        spd = rng.choice([68, 72, 76])
+        verb = rng.choice(["knead", "press and knead", "work", "massage", "paddle"])
+        obj = rng.choice([
+            "fluffy bread dough",
+            "a soft cozy blanket",
+            "invisible pastry dough",
+            "warm pizza dough",
+            "a plush pillow",
+            "happy cat biscuits",
         ])
-        dsl = f"face happy\nknead amp={amp} n={n} hz={hz} spd=72\nface love\nlean pitch=0 dz=0 spd=68"
+        mood = rng.choice(["contentedly", "happily", "gently", "like a cozybakery chef", "like a purring kitten", "with both front paws"])
+        req = f"{verb} {obj} {mood}".replace("cozybakery", "cozy bakery")
+        dsl = f"face happy\nknead amp={amp} n={n} hz={hz} spd={spd}\nface love\nlean pitch=0 dz=0 spd=68"
+
     elif fam == 1:
+        # Multi-beat culinary / potion / tea preparation (knead/prep + stir + raised sip/taste)
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
         leg = rng.choice(["fl", "fr"])
         side_w = "left" if leg == "fl" else "right"
         y_cup = 6 if leg == "fl" else -6
-        r = rng.choice([8, 10, 12])
-        req = rng.choice([
-            "pretend like you are making biscuits and tea",
-            f"stir a cup of tea with your {side_w} paw and take a sip",
-            "brew a tiny potion, stir it in circles, and taste it",
-        ])
+        r = rng.choice([8, 9, 10, 11])
+        hz = rng.choice([1.4, 1.5, 1.6])
+        with_knead = rng.random() < 0.65
+        drink = rng.choice(["hot cocoa", "herbal tea", "espresso", "warm soup", "a magic elixir", "matcha", "morning coffee"])
+        bake = rng.choice(["scones", "rolls", "cookies", "pastries", "dumplings", "muffins"])
+        if with_knead:
+            req = rng.choice([
+                f"bake fresh {bake} and brew a cup of {drink}",
+                f"knead dough for {bake}, stir {drink}, and take a little taste",
+                f"act like a tiny cafe chef preparing {bake} and {drink}",
+                f"roll out {bake} then stir your {drink} and sip it",
+            ])
+            knead_prefix = f"face happy\nknead amp={rng.choice([15, 17, 19])} n={rng.choice([2, 3])} hz=1.5 spd=70\n"
+        else:
+            req = rng.choice([
+                f"stir a warm mug of {drink} with your {side_w} paw and take a sip",
+                f"mix {drink} in little circles and taste it carefully",
+                f"pretend to swirl a cup of {drink} and lift it up to drink",
+            ])
+            knead_prefix = ""
         dsl = (
-            f"face happy\nknead amp=16 n=2 hz=1.5 spd=70\n"
-            f"face curious\nstir {leg} x=25 y={y_cup} z=34 r={r} pitch=-3 n=3 hz=1.5 spd=70\n"
-            f"paw {leg} x=17 y={-y_cup // 2} z=44 pitch=8 dz=3 spd=65\nhold 0.3\n"
+            f"{knead_prefix}"
+            f"face curious\nstir {leg} x=25 y={y_cup} z=34 r={r} pitch=-3 n=3 hz={hz} spd=70\n"
+            f"paw {leg} x=17 y={-y_cup // 2} z=44 pitch=8 dz=3 spd=65\nhold 0.35\n"
             f"face love\nlean pitch=0 dz=0 spd=66"
         )
+
     elif fam == 2:
-        stance = rng.choice(["crouch", "stand"])
-        preserve = stance == "crouch"
-        wid = rng.choice([6, 8, 10])
-        req = rng.choice([
-            "stalk like a cat",
-            "prowl low and sneaky like a panther",
-            "creep forward stealthily on silent paws",
+        # Elevated 3D circular/orbital paw miming (painting, polishing, spell-casting, cranking)
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
+        leg = rng.choice(["fl", "fr"])
+        side_w = "left" if leg == "fl" else "right"
+        use_paw_circle = rng.random() < 0.5
+        task = rng.choice([
+            ("paint swirl strokes on an invisible easel", "thinking", 26, 40),
+            ("polish a shiny mirror in smooth circles", "happy", 25, 38),
+            ("cast a glowing magic spell in the air", "surprised_motion", 27, 42),
+            ("wind up a miniature music box crank", "curious", 24, 35),
+            ("wave a tiny conductor baton in loops", "celebrate", 26, 42),
+            ("wax a surfboard with circular motions", "happy", 24, 34),
         ])
-        tail = "" if preserve else "\nstance stand spd=68"
-        if not preserve:
-            preserve = True  # returns to stand
-        dsl = (
-            f"face curious\ncrouch dz=-8 wid={wid} spd=62 via\n"
-            f"lean dx=-8 dy=-9 dz=-10 pitch=-4 yaw=-8 wid={wid} spd=55 via\n"
-            f"paw fl x=32 z=8 pitch=-4 dz=-8 spd=55 via\n"
-            f"lean dx=10 dy=9 dz=-10 pitch=-5 yaw=8 wid={wid} spd=55 via\n"
-            f"paw fr x=32 z=8 pitch=-4 dz=-5 spd=55 via\n"
-            f"lean dx=0 dz=-2 pitch=-2 yaw=0 wid={wid} spd=58{tail}"
-        )
+        phrase, face_m, x_t, z_t = task
+        if rng.random() < 0.45:
+            req = f"{phrase} using your {side_w} paw"
+        else:
+            req = phrase
+        y_t = 8 if leg == "fl" else -8
+        if use_paw_circle:
+            dsl = (
+                f"face {face_m}\n"
+                f"paw {leg} x={x_t} y={y_t} z={z_t} ox=9 oy=11 oz=7 n=3 hz=1.6 phase=circle spd=74\n"
+                f"face happy\nlean yaw=0 pitch=0 spd=68"
+            )
+        else:
+            dsl = (
+                f"face {face_m}\n"
+                f"stir {leg} x={x_t} y={y_t} z={z_t - 4} r=10 pitch=2 n=3 hz=1.6 spd=74\n"
+                f"face happy\nlean yaw=0 pitch=0 spd=68"
+            )
+
     elif fam == 3:
-        stance = "stand"
-        z_st = rng.choice([34, 38, 42])
-        wid = rng.choice([10, 12, 14])
+        # Stealthy feline / predator prowl with C1 `via` spline & low skimming paws
+        stance = rng.choice(["crouch", "stand"])
+        wid = rng.choice([6, 8, 10])
+        pred = rng.choice(["panther", "tiger", "jungle leopard", "housecat", "fox", "lynx", "shadow ninja"])
+        adv = rng.choice(["silently", "stealthily", "low to the ground", "quietly", "with sneaky paws"])
         req = rng.choice([
-            "stomp fiercely like an ancient demon",
-            "throw a dramatic monster tantrum with heavy stomps and a roar",
-            "intimidate an invisible dragon with fierce paw slams",
+            f"prowl {adv} like a {pred}",
+            f"creep forward {adv} as if hunting a toy mouse",
+            f"sneak around {adv} like a {pred} on patrol",
+        ])
+        if stance == "crouch":
+            dsl = (
+                f"face curious\ncrouch dz=-4 wid={wid} spd=60 via\n"
+                f"lean dx=-8 dy=-9 dz=-6 pitch=-4 yaw=-8 wid={wid} spd=55 via\n"
+                f"paw fl x=32 z=8 pitch=-4 dz=-5 spd=55 via\n"
+                f"lean dx=10 dy=9 dz=-6 pitch=-5 yaw=8 wid={wid} spd=55 via\n"
+                f"paw fr x=32 z=8 pitch=-4 dz=-5 spd=55 via\n"
+                f"lean dx=0 dz=-2 pitch=-2 yaw=0 wid={wid} spd=58"
+            )
+        else:
+            dsl = (
+                f"face curious\ncrouch dz=-6 wid={wid} spd=62 via\n"
+                f"lean dx=-8 dy=-9 dz=-8 pitch=-4 yaw=-8 wid={wid} spd=56 via\n"
+                f"paw fl x=32 z=8 pitch=-4 dz=-6 spd=56 via\n"
+                f"lean dx=10 dy=9 dz=-8 pitch=-5 yaw=8 wid={wid} spd=56 via\n"
+                f"paw fr x=32 z=8 pitch=-4 dz=-5 spd=56 via\n"
+                f"stance stand spd=68"
+            )
+
+    elif fam == 4:
+        # Fierce monster / beast / kaiju stomp + roar arch
+        stance = "stand"
+        z_st = rng.choice([34, 38, 40])
+        wid = rng.choice([10, 12, 14])
+        beast = rng.choice(["kaiju", "fire dragon", "golem", "giant troll", "dungeon boss", "awakened colossus", "angry gargoyle"])
+        req = rng.choice([
+            f"pound the ground and roar like a {beast}",
+            f"throw a fierce {beast} tantrum with heavy paw slams",
+            f"intimidate an intruder like a mighty {beast}",
+            f"slam both front paws down and bellow toward the sky",
         ])
         dsl = (
             f"face angry\nlean dz=-22 pitch=-10 wid={wid} spd=82 via\n"
@@ -675,76 +753,328 @@ def sample_procedural_dsl_candidate(rng: random.Random, idx: int) -> dict:
             f"face surprised_motion\narch amp=20 spd=84 via\nlean dz=12 pitch=15 wid={wid} spd=85\n"
             f"hold 0.3\nlean dz=0 pitch=0 wid=0 spd=70"
         )
-    elif fam == 4:
-        yaw_a = rng.choice([12, 15, 18])
-        dz_low = -10 if stance == "sit" else -18
+
+    elif fam == 5:
+        # Timid / bashful / nervous retreat + left/right peek + shiver
+        yaw_a = rng.choice([12, 15, 17])
+        dz_low = -8 if stance == "sit" else (-5 if stance == "crouch" else -18)
+        mood = rng.choice(["timidly", "bashfully", "nervously", "cautiously", "like a startled mouse"])
         req = rng.choice([
-            "act shy and peek around cautiously",
-            "cower back timidly then peek left and right",
-            "hide bashfully and tremble a little",
+            f"pull back {mood} and glance left and right",
+            f"cower {mood} then check if the coast is clear",
+            f"shrink back {mood} and tremble a tiny bit",
+            f"act embarrassed, duck down {mood}, and peek both ways",
         ])
         dsl = (
-            f"face sad_motion\nlean dx=-10 dz={dz_low} pitch=-8 wid=-5 spd=64 via\n"
-            f"lean dx=-8 dy=8 dz={dz_low + 3} yaw={yaw_a} roll=-7 pitch=3 wid=-4 spd=56 via\n"
-            f"lean dx=-8 dy=-8 dz={dz_low + 3} yaw={-yaw_a} roll=7 pitch=3 wid=-4 spd=56\n"
+            f"face sad_motion\nlean dx=-10 dz={dz_low} pitch=-7 wid=-4 spd=64 via\n"
+            f"lean dx=-8 dy=8 dz={dz_low + 2} yaw={yaw_a} roll=-7 pitch=3 wid=-4 spd=56 via\n"
+            f"lean dx=-8 dy=-8 dz={dz_low + 2} yaw={-yaw_a} roll=7 pitch=3 wid=-4 spd=56\n"
             f"face curious\ngroove shiver amp=4 n=3 hz=3.2 spd=68\nlean dz=0 yaw=0 roll=0 pitch=0 wid=0 spd=65"
         )
-    elif fam == 5:
-        g = rng.choice(["wag", "wiggle", "bounce", "sway"])
-        amp = rng.choice([9, 11, 13])
-        req = {
-            "wag": "wag your hips happily to greet me",
-            "wiggle": "do a silly happy body wiggle",
-            "bounce": "bounce up and down with excitement",
-            "sway": "sway gently to a chill lo-fi beat",
-        }[g]
-        face = "happy" if g in ("wag", "sway") else "excited"
-        dsl = f"face {face}\ngroove {g} amp={amp} n=3 spd=78\nlean dz=0 yaw=0 roll=0 spd=68"
+
     elif fam == 6:
-        leg = rng.choice(["fl", "fr"])
-        side_w = "left" if leg == "fl" else "right"
-        req = f"wave hello warmly with your {side_w} front paw"
-        dsl = f"face wave\nwave {leg} amp=19 n=3 hz=1.8 spd=76\nface happy\nlean yaw=0 pitch=0 spd=68"
+        # Curious head-tilt / directional orient & attentive hold
+        dir_choice = rng.choice(["left", "right", "up", "down", "tilt_left", "tilt_right"])
+        yaw_v = rng.choice([12, 15, 18]) if "left" in dir_choice else (-rng.choice([12, 15, 18]) if "right" in dir_choice else 0)
+        pitch_v = rng.choice([8, 11]) if dir_choice == "up" else (-rng.choice([8, 10]) if dir_choice == "down" else 4)
+        roll_v = -rng.choice([7, 9]) if dir_choice == "tilt_left" else (rng.choice([7, 9]) if dir_choice == "tilt_right" else 0)
+        phrases = {
+            "left": ["look over to the left curiously", "turn toward a sound on your left", "check what is happening on the left side"],
+            "right": ["look over to the right curiously", "turn toward a noise on your right", "glance right to inspect something"],
+            "up": ["gaze upward in wonder", "perk your snout up toward the ceiling", "look up attentively at a tall person"],
+            "down": ["peer down at the floor right in front of you", "inspect a tiny bug on the ground", "look downward thoughtfully"],
+            "tilt_left": ["cock your head to the left like a puzzled puppy", "tilt left with an inquisitive expression"],
+            "tilt_right": ["cock your head to the right curiously", "give a cute puzzled head tilt to the right"],
+        }[dir_choice]
+        req = rng.choice(phrases)
+        dsl = (
+            f"face curious\nlean yaw={yaw_v} pitch={pitch_v} roll={roll_v} dz=2 spd=68\n"
+            f"hold 0.45\nlean yaw=0 pitch=0 roll=0 dz=0 spd=65"
+        )
+
     elif fam == 7:
-        req = rng.choice([
-            "do a playful puppy bow and wag",
-            "bow politely then perk up cheerfully",
-        ])
-        dsl = "face bow\nbow amp=18 spd=76\nface happy\ngroove wag amp=12 n=3 hz=2.2 spd=80\nlean pitch=0 dz=0 spd=70"
-    elif fam == 8:
+        # Sniffing / foraging sweep + paw scratch/dig
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
         leg = rng.choice(["fl", "fr"])
+        quarry = rng.choice(["buried treasure", "a hidden treat", "a lost acorn", "a scent trail", "fossil bones", "a secret clue"])
         req = rng.choice([
-            "sniff the ground and scratch for buried treasure",
-            "dig playfully at the floor like a terrier",
+            f"nose around the floor for {quarry} and dig at it",
+            f"follow {quarry} left and right then scratch the spot",
+            f"forage eagerly for {quarry} like a little hound",
         ])
         dz_s = -9 if stance == "sit" else -16
         dsl = (
-            f"face thinking\nlean dx=10 dz={dz_s} pitch=-10 yaw=10 spd=64 via\n"
-            f"lean dx=10 dz={dz_s} pitch=-10 yaw=-10 spd=64\n"
+            f"face thinking\nlean dx=10 dy=8 dz={dz_s} pitch=-11 yaw=12 spd=64 via\n"
+            f"lean dx=10 dy=-8 dz={dz_s} pitch=-11 yaw=-12 spd=64\n"
             f"face excited\nscratch {leg} x=22 z=15 amp=18 n=3 hz=2.1 spd=82\nlean dz=0 pitch=0 yaw=0 spd=68"
         )
+
+    elif fam == 8:
+        # Friendly single-paw wave greeting
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
+        leg = rng.choice(["fl", "fr"])
+        side_w = "left" if leg == "fl" else "right"
+        amp = rng.choice([17, 19, 21])
+        n = rng.choice([2, 3, 4])
+        style = rng.choice(["cheerfully", "enthusiastically", "politely", "with a big smile", "to say hi"])
+        if rng.random() < 0.55:
+            req = f"wave {style} with your {side_w} front paw"
+        else:
+            req = f"give a friendly paw wave {style}"
+        dsl = f"face wave\nwave {leg} amp={amp} n={n} hz=1.8 spd=76\nface happy\nlean yaw=0 pitch=0 spd=68"
+
+    elif fam == 9:
+        # Play-bow / polite bow + happy wag
+        if stance == "crouch":
+            stance = "stand"
+        amp_b = rng.choice([16, 18, 20])
+        with_wag = rng.random() < 0.65
+        if with_wag:
+            req = rng.choice([
+                "drop into an eager puppy play bow and wag happily",
+                "invite a playmate over with a bow and a joyful hip wag",
+                "bow down playfully then wiggle your tail end",
+            ])
+            dsl = f"face excited\nbow amp={amp_b} spd=78\nface happy\ngroove wag amp=12 n=3 hz=2.2 spd=80\nlean pitch=0 dz=0 spd=70"
+        else:
+            req = rng.choice([
+                "take a graceful stage bow after a performance",
+                "offer a respectful formal bow of gratitude",
+                "dip into a polite greeting bow",
+            ])
+            dsl = f"face bow\nbow amp={amp_b} spd=70\nhold 0.4\nface happy\nlean pitch=0 dz=0 spd=68"
+
+    elif fam == 10:
+        # Big morning stretch + back arch + calm purr/breathing
+        if stance == "crouch":
+            stance = "stand"
+        amp_s = rng.choice([17, 19, 21])
+        req = rng.choice([
+            "wake up from a nap with a long stretch and calm purr",
+            "stretch your front legs out, arch your back, and breathe slowly",
+            "shake off sleepiness with a full body stretch and relaxed sigh",
+        ])
+        dsl = (
+            f"face sleepy\nstretch amp={amp_s} spd=60\narch amp=17 spd=60\n"
+            f"face love\ngroove breathe amp=8 n=2 hz=0.7 spd=55\nlean pitch=0 dz=0 spd=65"
+        )
+
+    elif fam == 11:
+        # Joyful tap-dance / front-paw drumming + celebratory wiggle
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
+        hz_t = rng.choice([2.2, 2.4, 2.5])
+        req = rng.choice([
+            "do a snappy broadway tap dance routine",
+            "patter both front paws like an excited riverdance",
+            "play a cheerful bongo beat on the floor and dance",
+            "tap out a lively rhythm with left and right paws then wiggle",
+        ])
+        dsl = (
+            f"face dance\ntap fl x=24 z=19 n=2 hz={hz_t} spd=84\n"
+            f"tap fr x=24 z=19 n=2 hz={hz_t} spd=84\n"
+            f"groove wiggle amp=11 n=3 hz=2.1 spd=82\n"
+            f"face celebrate\nlean dz=0 pitch=0 spd=70"
+        )
+
+    elif fam == 12:
+        # Pure rhythmic grooves: wag / wiggle / bounce / sway / breathe
+        g = rng.choice(["wag", "wiggle", "bounce", "sway", "breathe"])
+        amp = rng.choice([8, 10, 12, 14]) if g != "breathe" else rng.choice([7, 9])
+        n = rng.choice([2, 3, 4]) if g != "breathe" else 2
+        hz = {"wag": 2.2, "wiggle": 2.0, "bounce": 1.9, "sway": 1.2, "breathe": 0.7}[g]
+        phrases = {
+            "wag": ["wag your hips joyfully to welcome me home", "give an affectionate tail wag in place", "swish your hindquarters happily"],
+            "wiggle": ["do a goofy full-body happy shimmy", "wiggle all over with pure excitement", "shake out a playful little dance shimmy"],
+            "bounce": ["hop-bounce up and down eagerly in place", "bob rhythmically to an upbeat pop song", "pulse with energetic little bounces"],
+            "sway": ["rock gently side to side to a slow jazz tune", "sway peacefully like seaweed in calm water", "groove smoothly left and right"],
+            "breathe": ["take slow meditative breaths to relax", "settle calmly with deep steady breathing", "sigh peacefully and breathe slowly"],
+        }[g]
+        req = rng.choice(phrases)
+        face = {"wag": "happy", "wiggle": "dance", "bounce": "excited", "sway": "love", "breathe": "sleepy"}[g]
+        dsl = f"face {face}\ngroove {g} amp={amp} n={n} hz={hz} spd=76\nlean dz=0 yaw=0 roll=0 pitch=0 spd=66"
+
+    elif fam == 13:
+        # Conversational affirmative nod
+        amp = rng.choice([7, 8, 9, 10])
+        n = rng.choice([2, 3])
+        req = rng.choice([
+            "nod in clear agreement with what I just said",
+            "give two affirmative head nods to say understood",
+            "perk up and nod approvingly",
+            "confirm yes with a polite upbeat nod",
+        ])
+        dsl = f"face nod\ngroove nod amp={amp} n={n} hz=1.7 spd=74\nface happy\nlean pitch=0 dz=0 spd=66"
+
+    elif fam == 14:
+        # Conversational headshake refusal / playful nope
+        amp = rng.choice([9, 11, 13])
+        n = rng.choice([2, 3])
+        req = rng.choice([
+            "refuse politely by shaking your head side to side",
+            "give a firm headshake to say no thank you",
+            "waggle your snout left and right in disbelief",
+            "say nope with a playful head shake",
+        ])
+        dsl = f"face confused\ngroove headshake amp={amp} n={n} hz=1.8 spd=74\nlean yaw=0 roll=0 spd=66"
+
+    elif fam == 15:
+        # Startle / surprise recoil + freeze + curious recovery lean
+        dz_up = 6 if stance != "crouch" else -2
+        dz_end = -3 if stance == "crouch" else 0
+        req = rng.choice([
+            "jump back in sudden surprise then lean in to double check",
+            "flinch from an unexpected pop and stare curiously",
+            "do a comical double-take as if spotting a ghost",
+        ])
+        dsl = (
+            f"face surprised_motion\nlean dx=-12 dz={dz_up} pitch=9 spd=86\n"
+            f"hold 0.35\nface curious\nlean dx=8 dz={dz_end} pitch=-4 roll=6 spd=64\n"
+            f"hold 0.3\nlean dx=0 dz={dz_end} pitch=0 roll=0 spd=66"
+        )
+
+    elif fam == 16:
+        # Wide athletic brace / sumo stance / deck balance sway
+        if stance == "sit":
+            stance = rng.choice(["stand", "crouch"])
+        wid = rng.choice([10, 12, 14])
+        dz_b = -6 if stance == "crouch" else -16
+        dz_end = -2 if stance == "crouch" else 0
+        req = rng.choice([
+            "plant a wide sturdy stance like riding a rocking boat deck",
+            "brace low and wide like a tiny sumo wrestler shifting weight",
+            "balance steadily side to side on a moving train",
+        ])
+        dsl = (
+            f"face thinking\nlean dz={dz_b} wid={wid} spd=74 via\n"
+            f"lean dy=11 roll=-6 dz={dz_b} wid={wid} spd=66 via\n"
+            f"lean dy=-11 roll=6 dz={dz_b} wid={wid} spd=66 via\n"
+            f"lean dy=0 roll=0 dz={dz_end} wid=0 spd=68"
+        )
+
+    elif fam == 17:
+        # Elevated reach / point toward an object overhead or in front
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
+        leg = rng.choice(["fl", "fr"])
+        side_w = "left" if leg == "fl" else "right"
+        z_hi = rng.choice([42, 45, 48])
+        target_obj = rng.choice(["a floating soap bubble", "a high shelf", "a constellation in the sky", "a firefly", "a button on the wall"])
+        req = rng.choice([
+            f"reach your {side_w} paw up toward {target_obj}",
+            f"point high ahead at {target_obj} and hold steady",
+            f"look up and try to boop {target_obj} gently",
+        ])
+        dsl = (
+            f"face point\npaw {leg} x=26 y=0 z={z_hi} pitch=9 dz=4 spd=70\n"
+            f"hold 0.45\nface happy\nlean pitch=0 dz=0 spd=66"
+        )
+
+    elif fam == 18:
+        # Impatient single-paw foot tap + sassy head tilt
+        if stance == "crouch":
+            stance = rng.choice(["stand", "sit"])
+        leg = rng.choice(["fl", "fr"])
+        side_w = "left" if leg == "fl" else "right"
+        roll_s = 7 if leg == "fl" else -7
+        req = rng.choice([
+            f"tap your {side_w} paw impatiently like waiting for dinner",
+            "act sassy and tap one front foot while waiting",
+            f"count off the beat by tapping your {side_w} paw three times",
+        ])
+        dsl = (
+            f"face bored\nlean roll={roll_s} pitch=3 spd=68\n"
+            f"tap {leg} x=22 z=18 n=3 hz=2.1 spd=78\nlean roll=0 pitch=0 spd=66"
+        )
+
     else:
-        target = rng.choice(["sit", "crouch", "stand"])
+        # Explicit stance transitions (`sit`, `crouch`, `stand`) with natural follow-up action
+        choices = [s for s in ("sit", "crouch", "stand") if s != stance]
+        target = rng.choice(choices)
         preserve = False
-        req = {
-            "sit": "sit down neatly and nod yes",
-            "crouch": "drop into an alert crouch and scan both sides",
-            "stand": "stand tall and take a calm deep breath",
-        }[target]
-        after = {
-            "sit": "groove nod amp=8 n=2 hz=1.6 spd=70",
-            "crouch": "lean yaw=14 pitch=3 spd=66 via\nlean yaw=-14 pitch=3 spd=66 via\nlean yaw=0 pitch=0 spd=66",
-            "stand": "groove breathe amp=8 n=2 hz=0.7 spd=58",
-        }[target]
+        expected_target = target
+        variant = rng.choice([0, 1, 2, 3])
+        if target == "sit":
+            sit_v = rng.choice(["take a seat", "settle into a sit", "sit down comfortably", "park yourself in a sit"])
+            if variant == 0:
+                req = f"{sit_v} and {rng.choice(['nod attentively', 'give an understanding nod', 'nod yes twice'])}"
+                after = "groove nod amp=8 n=2 hz=1.6 spd=70"
+            elif variant == 1:
+                req = f"{sit_v} and {rng.choice(['breathe calmly', 'take a peaceful breath', 'relax quietly'])}"
+                after = "groove breathe amp=8 n=2 hz=0.7 spd=58"
+            elif variant == 2:
+                req = f"{sit_v} and {rng.choice(['knead your front paws happily', 'make little biscuits', 'paddle your paws'])}"
+                after = "knead amp=15 n=2 hz=1.5 spd=70\nlean pitch=0 dz=0 spd=65"
+            else:
+                leg = rng.choice(["fl", "fr"])
+                req = f"{sit_v} and {rng.choice(['give a cheerful wave', 'wave hi to the room', 'say hello with one paw'])}"
+                after = f"face wave\nwave {leg} amp=18 n=2 hz=1.8 spd=75\nface sit\nlean yaw=0 pitch=0 spd=66"
+        elif target == "crouch":
+            cr_v = rng.choice(["get down into an alert crouch", "hunker into a low crouch", "sink into a ready crouch", "crouch down low"])
+            if variant == 0:
+                req = f"{cr_v} and {rng.choice(['look both ways', 'check left and right', 'survey the area'])}"
+                after = "lean yaw=14 dz=-3 pitch=3 spd=64 via\nlean yaw=-14 dz=-3 pitch=3 spd=64 via\nlean yaw=0 dz=-2 pitch=0 spd=64"
+            elif variant == 1:
+                req = f"{cr_v} and {rng.choice(['hold totally still', 'freeze on standby', 'wait quietly'])}"
+                after = "lean dz=-3 wid=6 spd=64\nhold 0.35"
+            elif variant == 2:
+                req = f"{cr_v} and {rng.choice(['tremble softly', 'shiver in the breeze', 'quiver slightly'])}"
+                after = "groove shiver amp=4 n=3 hz=3.0 spd=68\nlean dz=-2 yaw=0 roll=0 spd=64"
+            else:
+                req = f"{cr_v} and {rng.choice(['sway side to side', 'shift weight left and right'])}"
+                after = "groove sway amp=8 n=2 hz=1.2 spd=66\nlean dz=-2 yaw=0 roll=0 spd=64"
+        else:
+            st_v = rng.choice(["rise up to a stand", "get back on your feet", "stand upright", "pop back up to standing"])
+            if variant == 0:
+                req = f"{st_v} and {rng.choice(['perk up brightly', 'look proud and alert', 'stand at attention'])}"
+                after = "face happy\nlean dz=7 pitch=6 spd=70\nhold 0.3\nlean dz=0 pitch=0 spd=66"
+            elif variant == 1:
+                req = f"{st_v} and {rng.choice(['wag cheerfully', 'wiggle happily', 'greet me with a wag'])}"
+                after = "face happy\ngroove wag amp=11 n=3 hz=2.2 spd=78\nlean dz=0 yaw=0 spd=68"
+            elif variant == 2:
+                req = f"{st_v} and {rng.choice(['do a relaxing stretch', 'stretch out your legs', 'limber up'])}"
+                after = "stretch amp=18 spd=62\nlean pitch=0 dz=0 spd=66"
+            else:
+                req = f"{st_v} and {rng.choice(['nod ready', 'confirm you are ready with a nod'])}"
+                after = "groove nod amp=8 n=2 hz=1.7 spd=72\nlean pitch=0 dz=0 spd=66"
         dsl = f"face {target}\nstance {target} spd=72\n{after}"
 
-    return {
+    # Apply natural conversational lead-in variation on ~45% of examples so SFT generalizes across phrasings
+    if rng.random() < 0.45:
+        lead = rng.choice([
+            "please ",
+            "can you ",
+            "go ahead and ",
+            "show me how you ",
+            "pretend to ",
+            "act like you want to ",
+            "right where you are, ",
+            "for a moment, ",
+        ])
+        if not req.startswith(("pretend ", "act ")):
+            req = lead + req
+    if rng.random() < 0.25:
+        tail_mod = rng.choice([
+            " right now",
+            " for me",
+            " with lots of personality",
+            " in a cute way",
+            " smoothly",
+        ])
+        req = req + tail_mod
+
+    out_item: dict[str, object] = {
         "id": f"proc_{idx:05d}",
         "stance": stance,
         "preserve_stance": preserve,
         "request": req,
         "dsl": validate_freestyle_dsl(dsl),
     }
+    if expected_target is not None:
+        out_item["expected_target_stance"] = expected_target
+    return out_item
 
 
 _WORKER_ORACLE: HeadlessMuJoCoOracle | None = None
