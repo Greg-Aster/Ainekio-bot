@@ -102,9 +102,8 @@ void ainekio_p4_feedback_walk_frame(const ainekio_p4_joint_config_t *mapping,
     ainekio_p4_feedback_snapshot_t s;ainekio_p4_feedback_snapshot(&s);
     for(unsigned j=0;j<AINEKIO_FEEDBACK_ACTIVE_JOINTS;j++) {
         if(mapping[j].channel<0)continue;
-        const unsigned c=s.config.joint[j].channel;
-        if(s.raw[c]==0 || s.raw[c]==4095)continue;
         double pulse;
+        if(!joint_pulse(&s,j,&pulse))continue;
         (void)joint_position(&s,mapping,j,&pulse,frame);
     }
 }

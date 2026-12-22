@@ -226,17 +226,25 @@ def _load_sequence_telemetry(
     epoch: int | None,
     sequences: list[int],
     *,
+    started_ns: int | None = None,
+    completed_ns: int | None = None,
     max_rows_per_seq: int = 400,
 ) -> list[dict[str, Any]]:
     if rec_conn is None or not robot_id or type(epoch) is not int or not sequences:
         return []
     out: list[dict[str, Any]] = []
     for seq in sequences[:16]:
-        rows = rec_conn.execute(
-            "SELECT payload FROM evidence WHERE robot_id=? AND epoch=? AND sequence=? AND kind='body_event' "
-            "ORDER BY time_ns ASC LIMIT ?",
-            (robot_id, epoch, seq, max_rows_per_seq),
-        ).fetchall()
+        sql = "SELECT payload FROM evidence WHERE robot_id=? AND epoch=? AND sequence=? AND kind='body_event'"
+        params: list[Any] = [robot_id, epoch, seq]
+        if type(started_ns) is int:
+            sql += " AND time_ns >= ?"
+            params.append(started_ns)
+        if type(completed_ns) is int:
+            sql += " AND time_ns <= ?"
+            params.append(completed_ns)
+        sql += " ORDER BY time_ns ASC LIMIT ?"
+        params.append(max_rows_per_seq)
+        rows = rec_conn.execute(sql, params).fetchall()
         for r in rows:
             decoded = _decode_zlib_json(r["payload"])
             if decoded is not None:
@@ -336,7 +344,14 @@ def _load_freestyle_job_summary(
             if inf.get("error") and not error:
                 error = str(inf["error"])
 
-    events = _load_sequence_telemetry(rec_conn, robot_id, epoch, sequences)
+    events = _load_sequence_telemetry(
+        rec_conn,
+        robot_id,
+        epoch,
+        sequences,
+        started_ns=started_ns - 1_000_000_000 if type(started_ns) is int else None,
+        completed_ns=ended_ns + 1_000_000_000 if type(ended_ns) is int else None,
+    )
     motion_summary = _summarize_telemetry_events(events)
 
     if "start_rpy_deg" not in motion_summary and first_obs is not None:
@@ -565,7 +580,16 @@ def read_recent_episodes(
                     upd_seq = (wire.get("walkUpdate") or {}).get("sequence")
                     if type(upd_seq) is int and upd_seq not in seqs:
                         seqs.append(upd_seq)
-                    events = _load_sequence_telemetry(rec_conn, ep_robot, int(wire["epoch"]), seqs)
+                    start_bound_ns = int(((created_s if created_s is not None else updated_s) - 5.0) * 1e9)
+                    end_bound_ns = int((max(end_s, updated_s) + 5.0) * 1e9)
+                    events = _load_sequence_telemetry(
+                        rec_conn,
+                        ep_robot,
+                        int(wire["epoch"]),
+                        seqs,
+                        started_ns=start_bound_ns,
+                        completed_ns=end_bound_ns,
+                    )
                     if events:
                         ep["motion_summary"] = _summarize_telemetry_events(events)
 

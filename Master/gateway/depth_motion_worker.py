@@ -61,6 +61,29 @@ def configure_worker_cuda_visibility(
 OPTICAL_TO_FORWARD = np.array([[0., 0, 1, 0], [-1., 0, 0, 0],
                                [0., -1., 0, 0], [0., 0, 0, 1]])
 
+V2_CAMERA_TO_BODY = np.array([
+    [0.0, 0.0, 1.0, 0.10502882385],
+    [-1.0, 0.0, 0.0, 0.0],
+    [0.0, -1.0, 0.0, -0.01390969849],
+    [0.0, 0.0, 0.0, 1.0],
+], dtype=float)
+
+
+def resolve_camera_to_body(config, robot=None):
+    """Return (camera_to_body, mounting_source) with V2 CAD lever arm default for V2 bodies."""
+    configured = (config or {}).get("cameraToBody")
+    if configured is not None:
+        return configured, "configured-transform"
+    model = str((config or {}).get("model") or "").strip().lower()
+    robot_name = str(robot or "").strip().lower()
+    if (
+        model in ("v2", "v2-12servo")
+        or "v2" in robot_name
+        or robot_name.startswith("ainekio-p4-")
+    ):
+        return V2_CAMERA_TO_BODY.tolist(), "v2-cad-default"
+    return None, "assumed-forward-upright"
+
 
 def body_pose(world_from_camera, camera_to_body=None):
     """Convert the tracked camera pose with the mounting lever arm retained."""
@@ -351,9 +374,11 @@ class Estimator:
         rgb = cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)
         config = request["config"]
         robot = request["robot"]
+        effective_camera_to_body, mounting_source = resolve_camera_to_body(config, robot)
         key = (request["instance"], request["epoch"], rgb.shape[:2],
-               json.dumps(config, sort_keys=True))
-        optics_key = (request["instance"], rgb.shape[:2], json.dumps(config, sort_keys=True))
+               json.dumps({**config, "cameraToBody": effective_camera_to_body}, sort_keys=True))
+        optics_key = (request["instance"], rgb.shape[:2],
+                      json.dumps({**config, "cameraToBody": effective_camera_to_body}, sort_keys=True))
         cached_optics = self.optics.get((robot, optics_key))
         state = self.states.get(robot)
         if state is None or state["key"] != key:
@@ -368,7 +393,9 @@ class Estimator:
         if state["intrinsics"] is None:
             state["intrinsics"] = intrinsics
             state["calibration_id"] = hashlib.sha256(json.dumps(
-                ["imu-known-rotation-landmark-odometry-v2", self.model_id, config, intrinsics.tolist()], sort_keys=True).encode()).hexdigest()
+                ["imu-known-rotation-landmark-odometry-v2", self.model_id,
+                 {**config, "cameraToBody": effective_camera_to_body}, intrinsics.tolist()],
+                sort_keys=True).encode()).hexdigest()
             self.optics[(robot, optics_key)] = {k: state[k] for k in ("intrinsics", "calibration_id")}
         quality = {"matches": 0, "inliers": 0, "reprojectionPixels": None}
         tracking_error = None
@@ -378,14 +405,14 @@ class Estimator:
         try:
             if not attitude.get("available"):
                 raise ValueError(attitude.get("reason", "Camera frame has no capture-aligned IMU attitude"))
-            if config.get("cameraToBody") is None:
+            if effective_camera_to_body is None:
                 raise ValueError("Camera-to-body transform is required for IMU-constrained pose")
             current_rotation = quaternion_rotation(attitude["orientation_wxyz"])
             if state.get("attitude_boot") != attitude["boot_id"]:
                 state.update(attitude_boot=attitude["boot_id"], attitude_reference=current_rotation,
                              tracker=FeatureMap(), reference=uuid4().hex, pose=np.eye(4), motion_sample=None)
             reference = state.setdefault("attitude_reference", current_rotation)
-            mounting = np.asarray(config["cameraToBody"])[:3,:3]
+            mounting = np.asarray(effective_camera_to_body)[:3,:3]
             camera_rotation = mounting.T @ reference.T @ current_rotation @ mounting
             state["pose"], quality = state["tracker"].process(rgb, depth, state["intrinsics"], camera_rotation)
         except (RuntimeError, ValueError, cv2.error) as error:
@@ -406,7 +433,7 @@ class Estimator:
         pose = None
         previous = None
         if tracking_error is None:
-            pose = body_pose(state["pose"], config.get("cameraToBody"))
+            pose = body_pose(state["pose"], effective_camera_to_body)
             previous = state.get("motion_sample")
             if (previous is not None and previous[0] == state["reference"] and
                     stamp > previous[1]):
@@ -480,7 +507,7 @@ class Estimator:
                     contact.update(available=False, reason="Selected ground contact left the image")
                 else:
                     contact.update(pixel=[tracked_px[0], tracked_px[1]], currentFrameId=frame_id)
-        entry = (gray, depth, state["intrinsics"].copy(), config.get("cameraToBody"), identity)
+        entry = (gray, depth, state["intrinsics"].copy(), effective_camera_to_body, identity)
         frames[robot] = entry
         frame_poses[robot] = (state["reference"], state["pose"].copy()) if tracking_error is None else None
         history = frame_history.get(robot)
@@ -498,8 +525,8 @@ class Estimator:
         depth_spatial = spatial_depth(depth, state["intrinsics"],
             units="estimated-metres", scale_source="learned-metric-estimate",
             intrinsics_source="model-estimated-per-image-mode",
-            camera_to_body=config.get("cameraToBody"),
-            extrinsics_source="configured-transform" if config.get("cameraToBody") else "unavailable",
+            camera_to_body=effective_camera_to_body,
+            extrinsics_source=mounting_source if effective_camera_to_body is not None else "unavailable",
             metric_accuracy_verified=False)
         obstacle_rings = self.__dict__.setdefault("obstacle_rings", {})
         ring_state = obstacle_rings.get(robot)
@@ -512,7 +539,7 @@ class Estimator:
             ring.reset()
             ring_state["epoch"] = request["epoch"]
             ring_state["reference"] = None
-        if tracking_error is None and config.get("cameraToBody") is not None and pose is not None:
+        if tracking_error is None and effective_camera_to_body is not None and pose is not None:
             if (ring_state["reference"] == state["reference"]
                     and previous is not None and previous[0] == state["reference"]):
                 delta_pose = np.linalg.inv(previous[2]) @ pose
@@ -535,8 +562,8 @@ class Estimator:
             reason="Camera tracking lost; new local reference established" if tracking_error else None,
             trackingError=tracking_error,
             metricAccuracyVerified=False, uncertainty={"metricMetres": None, **quality},
-            coordinateOrigin="body" if config.get("cameraToBody") else "camera",
-            mounting="configured-transform" if config.get("cameraToBody") else "assumed-forward-upright",
+            coordinateOrigin="body" if effective_camera_to_body is not None else "camera",
+            mounting=mounting_source,
             robotId=robot, epoch=request["epoch"], gatewayInstance=request["instance"],
             frameCounter=request["counter"], frameId=frame_id, frameTimestamp=request["timestamp"],
             observedAt=request["timestamp"], receivedAtMonotonic=request["received"],
@@ -544,9 +571,9 @@ class Estimator:
             motionClock="device-csi-transfer-completion", exposureAlignmentVerified=False,
             referenceId=state["reference"], calibrationId="estimated-"+state["calibration_id"],
             modelId=self.model_id, referenceKind="local-odometry-no-loop-closure",
-            position=camera_position(state["pose"], config.get("cameraToBody")) if tracking_error is None else None,
+            position=camera_position(state["pose"], effective_camera_to_body) if tracking_error is None else None,
             velocity_body_m_s=(motion["velocity_body_m_s"]
-                if motion is not None and config.get("cameraToBody") else None),
+                if motion is not None and effective_camera_to_body is not None else None),
             yaw_rate_rad_s=motion["yaw_rate_rad_s"] if motion is not None else None,
             path_length_m=state["path_m"] if tracking_error is None else None,
             heading_change_rad=state["heading_rad"] if tracking_error is None else None,

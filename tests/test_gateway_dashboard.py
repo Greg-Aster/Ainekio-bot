@@ -1739,6 +1739,16 @@ class GatewayDashboardTests(unittest.IsolatedAsyncioTestCase):
             recorder.close()
             receipts.close()
 
+        import sqlite3 as _sqlite3
+        with _sqlite3.connect(data_dir / "freestyle-recordings.sqlite") as _db:
+            _db.execute(
+                "INSERT INTO evidence (time_ns, kind, robot_id, epoch, sequence, payload) VALUES (?, 'body_event', ?, 3, 50, ?)",
+                (1_000_000_000, "ainekio-test-01", json.dumps({"t": "imu", "robot_id": "ainekio-test-01", "epoch": 3,
+                    "imu": {"orientation_wxyz": [0.0, 0.0, 0.0, 1.0],
+                            "joint_feedback": {"map": 2, "usable_mask": 0xFFF, "stalled_joints": 0,
+                                "filtered_model_deg": [0.0] * 12, "commanded_model_deg": [88.0] + [0.0] * 11}}}).encode("utf-8")),
+            )
+
         self.assertEqual((await self._request("GET", "/api/episodes"))[0], 401)
         cookie, _ = await self._login()
         self.assertEqual((await self._request("GET", "/api/episodes?limit=0", cookie=cookie))[0], 400)

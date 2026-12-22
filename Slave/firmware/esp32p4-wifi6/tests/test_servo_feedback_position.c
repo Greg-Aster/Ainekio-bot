@@ -57,6 +57,35 @@ int main(void)
     assert(fabs(observation.measured.position[4]+9666.6666667)<.01);
     assert(observation.raw_adc[4]==400 && observation.signal_millivolts[4]==286);
     assert(!ainekio_p4_feedback_frame(mapping,&frame));
+    /* MicroDuck walk feedback gates per-channel strictly on calibrated range:
+     * in-range channels report shaft position/velocity, while out-of-range or
+     * clipped channels retain the caller's commanded ramp state without rail extrapolation. */
+    ainekio_v2_frame_t walk_frame={0};
+    for(unsigned j=0;j<12;j++) {
+        walk_frame.position[j]=-580.f-(float)j*10.f;
+        walk_frame.velocity[j]=-25.f-(float)j;
+    }
+    const unsigned above_ch=sample.config.joint[7].channel;
+    const unsigned clip_ch=sample.config.joint[9].channel;
+    const uint16_t saved_above_raw=sample.raw[above_ch];
+    const float saved_above_flt=sample.filtered_raw[above_ch];
+    const float saved_above_vel=sample.velocity_raw_s[above_ch];
+    const uint16_t saved_clip_raw=sample.raw[clip_ch];
+    sample.raw[above_ch]=3900;sample.filtered_raw[above_ch]=3900.f;sample.velocity_raw_s[above_ch]=9000.f;
+    sample.raw[clip_ch]=4095;
+    ainekio_p4_feedback_walk_frame(mapping,&walk_frame);
+    for(unsigned j=0;j<12;j++) {
+        if(j==4 || j==7 || j==9) {
+            assert(fabs(walk_frame.position[j]-(-580.f-(float)j*10.f))<1e-5);
+            assert(fabs(walk_frame.velocity[j]-(-25.f-(float)j))<1e-5);
+        } else {
+            assert(fabs(walk_frame.position[j]-(j%2?0.f:2000.f))<1e-5);
+            assert(fabs(walk_frame.velocity[j]-200.f)<1e-5);
+        }
+    }
+    sample.raw[above_ch]=saved_above_raw;sample.filtered_raw[above_ch]=saved_above_flt;
+    sample.velocity_raw_s[above_ch]=saved_above_vel;
+    sample.raw[clip_ch]=saved_clip_raw;
     sample.raw[observed_channel]=sample.filtered_raw[observed_channel]=2150;
     targets[mapping[0].channel]=0;
     sample.raw[sample.config.joint[1].channel]=4095;

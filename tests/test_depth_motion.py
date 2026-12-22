@@ -464,6 +464,39 @@ class DepthGeometryTests(unittest.TestCase):
         np.testing.assert_allclose(motion["velocity_body_m_s"], [.1, -.05, 0.])
         self.assertAlmostEqual(motion["travelled_m"], math.hypot(.1,.2))
 
+    def test_v2_body_applies_default_camera_lever_arm_eliminating_pure_yaw_parallax(self):
+        import cv2
+        from gateway.depth_motion_worker import V2_CAMERA_TO_BODY
+        estimator = object.__new__(Estimator)
+        estimator.states, estimator.optics, estimator.model_id = {}, {}, "test-model"
+        k = np.array([[150., 0, 80], [0, 150, 60], [0, 0, 1.]])
+        estimator.depth = Mock(return_value=(np.ones((120, 160), np.float32), k))
+        jpeg_b64 = base64.b64encode(cv2.imencode(".jpg", np.ones((120, 160, 3), np.uint8) * 120)[1].tobytes()).decode()
+        # Pure 90 deg CCW body yaw around body origin: camera arcs by V2 lever arm in world frame
+        body_turn = np.eye(4)
+        body_turn[:2, :2] = [[0.0, -1.0], [1.0, 0.0]]
+        cam_pose = np.linalg.inv(V2_CAMERA_TO_BODY) @ body_turn @ V2_CAMERA_TO_BODY
+        cfg_no_explicit = settings({"mode": "moge-open3d"})
+        q_yaw90 = [math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4)]
+        with patch.object(FeatureMap, "process", side_effect=[(np.eye(4), {}), (cam_pose, {})]):
+            first = estimator.process({
+                "robot": "ainekio-p4-e6ebe5", "instance": "gw", "epoch": 1, "counter": 1,
+                "received": 1.0, "timestamp": "t0", "jpeg": jpeg_b64, "config": cfg_no_explicit,
+                "attitude": {"available": True, "boot_id": 1, "frame_completed_us": 1_000_000, "orientation_wxyz": [1, 0, 0, 0]},
+            })
+            turned = estimator.process({
+                "robot": "ainekio-p4-e6ebe5", "instance": "gw", "epoch": 1, "counter": 2,
+                "received": 2.0, "timestamp": "t1", "jpeg": jpeg_b64, "config": cfg_no_explicit,
+                "attitude": {"available": True, "boot_id": 1, "frame_completed_us": 2_000_000, "orientation_wxyz": q_yaw90},
+            })
+        self.assertTrue(first["available"] and turned["available"])
+        self.assertEqual(turned["mounting"], "v2-cad-default")
+        self.assertEqual(turned["coordinateOrigin"], "body")
+        self.assertAlmostEqual(turned["path_length_m"], 0.0, places=9)
+        self.assertAlmostEqual(turned["position"]["xMetres"], 0.0, places=9)
+        self.assertAlmostEqual(turned["position"]["yMetres"], 0.0, places=9)
+        self.assertAlmostEqual(turned["position"]["headingDegrees"], 90.0, places=6)
+
     def test_settings_preserve_optional_measured_transform(self):
         self.assertEqual(settings({})["mode"], "ground-plane")
         self.assertIsNone(settings({"mode": "moge-open3d"})["cameraToBody"])
