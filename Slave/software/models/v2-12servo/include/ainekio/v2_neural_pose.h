@@ -80,8 +80,13 @@ typedef struct {
     double dx0[4];
     double dz0[4];
     double crank_branch[4];
+    double leg_len[4];
+    double inv_leg_len2[4];
     double scale_mm[3];
+    double cb0;
+    double sb0;
     double tick_us;
+    float stand_ref_deg[AINEKIO_V2_NEURAL_POSE_ACTIONS];
     bool valid;
 } ainekio_v2_neural_pose_manifold_t;
 

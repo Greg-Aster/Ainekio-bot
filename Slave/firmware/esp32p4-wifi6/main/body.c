@@ -145,6 +145,8 @@ ainekio_p4_body_timing_t ainekio_p4_body_timing(void)
 static void record_frame_timing(uint64_t calculation,uint64_t frame)
 {
     portENTER_CRITICAL(&pulse_lock);
+    timing.last_calculation_us=(uint32_t)calculation;
+    timing.last_frame_us=(uint32_t)frame;
     if(calculation>timing.calculation_us)timing.calculation_us=(uint32_t)calculation;
     if(frame>timing.frame_us)timing.frame_us=(uint32_t)frame;
     timing.frames++;
@@ -2808,6 +2810,18 @@ esp_err_t ainekio_p4_body_start(void)
         if (neural_pose_ram_model)
             memcpy(neural_pose_ram_model, &ainekio_v2_neural_pose_default_model, sizeof(*neural_pose_ram_model));
     }
+#ifdef ESP_PLATFORM
+    {
+        char mem_diag[160];
+        snprintf(mem_diag, sizeof(mem_diag),
+            "neural models: microduck_psram=%d neural_pose_psram=%d sram_free=%u psram_free=%u",
+            microduck_ram_model != NULL ? 1 : 0,
+            neural_pose_ram_model != NULL ? 1 : 0,
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        ainekio_p4_log_stage(mem_diag);
+    }
+#endif
     requests = xQueueCreate(1, sizeof(body_request_t));
     results = xQueueCreate(1, sizeof(body_result_t));
     events = xQueueCreate(16, sizeof(ainekio_p4_body_event_t));

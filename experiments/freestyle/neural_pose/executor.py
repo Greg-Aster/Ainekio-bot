@@ -278,7 +278,7 @@ def fit_c1_hermite_knots(
 def _encode_trajectory_wire_segments(
     seg: dict,
     *,
-    max_knots_per_seg: int = 16,
+    max_knots_per_seg: int = 18,
     tol_deg: float = 0.15,
     split_err_deg: float = 4.5,
 ) -> list[dict[str, object]]:

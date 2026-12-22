@@ -122,6 +122,7 @@ ainekio_p4_execution_t ainekio_p4_body_execution_at(uint64_t timestamp_us);
 /* Observed maxima since boot, not deadline guarantees. No logging in the loop. */
 typedef struct {
     uint32_t frames, calculation_us, frame_us, request_us, over_2ms, over_5ms;
+    uint32_t last_calculation_us, last_frame_us;
     uint32_t stack_free_bytes;
     uint32_t queue_depth;
 } ainekio_p4_body_timing_t;

@@ -229,9 +229,12 @@ static size_t append_motion_diagnostics(char *text, size_t capacity, size_t leng
         "\"output_timing\":{\"last_io_us\":%" PRIu64 ",\"max_io_us\":%" PRIu64
         ",\"transfers\":%" PRIu32 ",\"failures\":%" PRIu32 ",\"budget_us\":%" PRIu64
         ",\"last_esp_error\":%d},"
-        "\"motion_timing\":{\"frames\":%" PRIu32 ",\"max_calculation_us\":%" PRIu32
+        "\"motion_timing\":{\"frames\":%" PRIu32 ",\"last_calculation_us\":%" PRIu32
+        ",\"max_calculation_us\":%" PRIu32 ",\"last_frame_us\":%" PRIu32
         ",\"max_frame_us\":%" PRIu32 ",\"max_request_us\":%" PRIu32
-        ",\"over_2ms\":%" PRIu32 ",\"over_5ms\":%" PRIu32 ",\"queue_depth\":%" PRIu32 "},"
+        ",\"over_2ms\":%" PRIu32 ",\"over_5ms\":%" PRIu32 ",\"queue_depth\":%" PRIu32
+        ",\"stack_free_bytes\":%" PRIu32 ",\"internal_min_bytes\":%" PRIu32
+        ",\"psram_free_bytes\":%" PRIu32 ",\"psram_min_bytes\":%" PRIu32 "},"
         "\"walking_feedback\":{\"enabled\":%s,\"active\":%s,\"reduced\":%s,\"heading_error_rad\":%.6g,\"turn_percent\":%.6g},"
         "\"balance\":{\"enabled\":%s,\"active\":%s,\"reduced\":%s,\"settled\":%s,\"settle_deg\":%.3g,\"wake_deg\":%.3g,\"roll_rad\":%.6g,\"pitch_rad\":%.6g,"
         "\"roll_correction_rad\":%.6g,\"pitch_correction_rad\":%.6g,"
@@ -250,8 +253,13 @@ static size_t append_motion_diagnostics(char *text, size_t capacity, size_t leng
         motion.speed_limited ? "true" : "false", ainekio_v2_gait_joint_speed_limit(),
         now_us()/1000U, (unsigned)output.fault, (unsigned)uxQueueMessagesWaiting(requests),
         output.last_io_us, output.max_io_us, output.io_transfers, output.io_failures,
-        AINEKIO_PCA_IO_BUDGET_US, (int)ainekio_p4_i2c_error(), timing.frames, timing.calculation_us, timing.frame_us,
+        AINEKIO_PCA_IO_BUDGET_US, (int)ainekio_p4_i2c_error(), timing.frames,
+        timing.last_calculation_us, timing.calculation_us, timing.last_frame_us, timing.frame_us,
         timing.request_us, timing.over_2ms, timing.over_5ms, timing.queue_depth,
+        timing.stack_free_bytes,
+        (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+        (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
         ainekio_p4_walking_feedback_enabled()?"true":"false",
         (output.armed && motion.walking_feedback_active)?"true":"false",
         motion.walking_feedback_reduced?"true":"false",

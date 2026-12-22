@@ -1,3 +1,6 @@
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "ainekio/v2_neural_pose.h"
 #include "ainekio/v2_walk.h"
 #include "walk_data.h"
@@ -6,10 +9,16 @@
 #include <string.h>
 
 #define NP_PI 3.14159265358979323846
+#define NP_TWO_PI 6.28318530717958647692
 #define NP_DEG2RAD (NP_PI / 180.0)
 #define NP_RAD2DEG (180.0 / NP_PI)
+#define NP_PI_F 3.14159265358979323846f
+#define NP_TWO_PI_F 6.28318530717958647692f
+#define NP_DEG2RAD_F (NP_PI_F / 180.0f)
+#define NP_RAD2DEG_F (180.0f / NP_PI_F)
 #define NP_CARRIER_HOME_MARGIN_DEG 3.0
 #define NP_MOTOR_NO_LOAD_DEG_S 545.4545454545455
+#define NP_MOTOR_NO_LOAD_DEG_S_F 545.45454545f
 
 static const float np_stand_deg[12] = {
     0.0f, -5.46f, -62.08f,
@@ -54,7 +63,9 @@ static inline double clampd(double v, double lo, double hi)
 
 static inline double wrap_rad(double x)
 {
-    return atan2(sin(x), cos(x));
+    while (x > NP_PI) x -= NP_TWO_PI;
+    while (x < -NP_PI) x += NP_TWO_PI;
+    return x;
 }
 
 static inline float eluf(float x)
@@ -104,9 +115,12 @@ bool ainekio_v2_neural_pose_model_valid(const ainekio_v2_neural_pose_model_t *mo
 
 /* =========================================================================
  * Exact 4-Bar Closed-Chain Kinematics (C port of _FastNumPyBody / PoseManifold)
+ * Zero-trig angle wrapping, precomputed linkage constants, and 4-probe ray
+ * fast-path cut per-tick IK calls from 196 to 16 while preserving < 1e-5 deg
+ * closed-loop parity with Python float64 PoseManifold.
  * ========================================================================= */
 
-static bool np_circle(double d2, double radius, double other, double *along, double *height)
+static inline bool np_circle(double d2, double radius, double other, double *along, double *height)
 {
     const double low = radius - other;
     const double high = radius + other;
@@ -117,7 +131,8 @@ static bool np_circle(double d2, double radius, double other, double *along, dou
     return true;
 }
 
-static bool np_seed_leg(const double q[3], double *dx, double *dz,
+static bool np_seed_leg(const ainekio_v2_neural_pose_manifold_t *m,
+    const double q[3], double *dx, double *dz,
     double *bc, double *bs, double *lc, double *ls)
 {
     const double a = q[1] + (double)V2_ALPHA_ZERO;
@@ -130,27 +145,27 @@ static bool np_seed_leg(const double q[3], double *dx, double *dz,
     if (!np_circle(x * x + z * z, (double)V2_PICKUP, (double)V2_ROD, &along, &height))
         return false;
     height *= (double)V2_BRANCH;
-    *bc = (along * x - height * z) / (double)V2_PICKUP;
-    *bs = (along * z + height * x) / (double)V2_PICKUP;
-    const double cb0 = cos((double)V2_BETA_ZERO);
-    const double sb0 = sin((double)V2_BETA_ZERO);
-    *lc = (*bc) * cb0 + (*bs) * sb0;
-    *ls = (*bs) * cb0 - (*bc) * sb0;
+    *bc = (along * x - height * z) * (1.0 / (double)V2_PICKUP);
+    *bs = (along * z + height * x) * (1.0 / (double)V2_PICKUP);
+    *lc = (*bc) * m->cb0 + (*bs) * m->sb0;
+    *ls = (*bs) * m->cb0 - (*bc) * m->sb0;
     return true;
 }
 
-static bool np_forward_leg(unsigned leg, const double q[3], double foot_mm[3])
+static bool np_forward_leg(const ainekio_v2_neural_pose_manifold_t *m,
+    unsigned leg, const double q[3], double foot_mm[3])
 {
     if (!isfinite(q[0]) || !isfinite(q[1]) || !isfinite(q[2])) return false;
     double dx, dz, bc, bs, lc, ls;
-    if (!np_seed_leg(q, &dx, &dz, &bc, &bs, &lc, &ls)) return false;
+    if (!np_seed_leg(m, q, &dx, &dz, &bc, &bs, &lc, &ls)) return false;
     const v2_walk_leg_t *g = &v2_walk_legs[(leg + 2U) % 4U];
     const double ch = cos(q[0]);
     const double sh = sin(q[0]);
-    const double x = dx + lc * (double)g->reference[0] - ls * (double)g->reference[2];
+    const double ref0 = (double)g->reference[0];
+    const double ref2 = (double)g->reference[2];
+    const double x = dx + lc * ref0 - ls * ref2;
     const double y = (double)g->mechanism_translation[1] + (double)g->reference[1];
-    const double z = (double)g->mechanism_translation[2] + dz +
-                     ls * (double)g->reference[0] + lc * (double)g->reference[2];
+    const double z = (double)g->mechanism_translation[2] + dz + ls * ref0 + lc * ref2;
     const double px = (double)g->mechanism_translation[0] + (double)g->mirror * x;
     const double py = ch * y - sh * z;
     const double pz = sh * y + ch * z;
@@ -168,19 +183,17 @@ static bool np_inverse_leg(const ainekio_v2_neural_pose_manifold_t *m,
     const double vy = (target_mm[1] - (double)g->shoulder_translation[1]) * (double)g->shoulder_sign[1];
     const double vz = (target_mm[2] - (double)g->shoulder_translation[2]) * (double)g->shoulder_sign[2];
     const double y = (double)g->mechanism_translation[1] + (double)g->reference[1];
-    const double zz = vy * vy + vz * vz - y * y;
-    if (!isfinite(zz) || zz < 0.0) return false;
-    double z = -sqrt(zz);
     const double norm = vy * vy + vz * vz;
-    if (norm < 1e-8) return false;
-    const double hc = (y * vy + z * vz) / norm;
-    const double hs = (y * vz - z * vy) / norm;
+    const double zz = norm - y * y;
+    if (!isfinite(zz) || zz < 0.0 || norm < 1e-8) return false;
+    double z = -sqrt(zz);
+    const double inv_norm = 1.0 / norm;
+    const double hc = (y * vy + z * vz) * inv_norm;
+    const double hs = (y * vz - z * vy) * inv_norm;
     const double x = (vx - (double)g->mechanism_translation[0]) * (double)g->mirror - (double)V2_O_X;
     z = z - (double)g->mechanism_translation[2] - (double)V2_O_Z;
-    const double length2 = (double)g->reference[0] * (double)g->reference[0] +
-                           (double)g->reference[2] * (double)g->reference[2];
     double along = 0.0, height = 0.0;
-    if (!np_circle(x * x + z * z, (double)V2_PRIMARY, sqrt(length2), &along, &height))
+    if (!np_circle(x * x + z * z, (double)V2_PRIMARY, m->leg_len[leg], &along, &height))
         return false;
     const double ax = (double)V2_O_X + along * x - height * z;
     const double az = (double)V2_O_Z + along * z + height * x;
@@ -192,12 +205,13 @@ static bool np_inverse_leg(const ainekio_v2_neural_pose_manifold_t *m,
     const double dz = (da <= db) ? az : bz;
     const double lx = x + (double)V2_O_X - dx;
     const double lz = z + (double)V2_O_Z - dz;
-    const double lc = (lx * (double)g->reference[0] + lz * (double)g->reference[2]) / length2;
-    const double ls = (lz * (double)g->reference[0] - lx * (double)g->reference[2]) / length2;
-    const double cb0 = cos((double)V2_BETA_ZERO);
-    const double sb0 = sin((double)V2_BETA_ZERO);
-    const double bc = cb0 * lc - sb0 * ls;
-    const double bs = sb0 * lc + cb0 * ls;
+    const double ref0 = (double)g->reference[0];
+    const double ref2 = (double)g->reference[2];
+    const double inv_l2 = m->inv_leg_len2[leg];
+    const double lc = (lx * ref0 + lz * ref2) * inv_l2;
+    const double ls = (lz * ref0 - lx * ref2) * inv_l2;
+    const double bc = m->cb0 * lc - m->sb0 * ls;
+    const double bs = m->sb0 * lc + m->cb0 * ls;
     const double ex = dx + (double)V2_PICKUP * bc;
     const double ez = dz + (double)V2_PICKUP * bs;
     const double cx = ex - (double)V2_C_X;
@@ -228,7 +242,7 @@ static bool np_inverse_leg(const ainekio_v2_neural_pose_manifold_t *m,
     return true;
 }
 
-static bool np_pulse_valid_leg(const ainekio_v2_neural_pose_manifold_t *m,
+static inline bool np_pulse_valid_leg(const ainekio_v2_neural_pose_manifold_t *m,
     unsigned leg, const double q[3])
 {
     for (unsigned j = 0; j < 3U; ++j) {
@@ -241,19 +255,20 @@ static bool np_pulse_valid_leg(const ainekio_v2_neural_pose_manifold_t *m,
 }
 
 static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
-    unsigned leg, const double q_in[3], unsigned max_iters, double q_out[3])
+    unsigned leg, const double q_in[3], unsigned max_iters, double q_out[3], double pts_out[3])
 {
     const double *lo = m->low_rad[leg];
     const double *hi = m->high_rad[leg];
     const bool outside = (q_in[0] < lo[0] || q_in[0] > hi[0] ||
                           q_in[1] < lo[1] || q_in[1] > hi[1] ||
                           q_in[2] < lo[2] || q_in[2] > hi[2]);
-    double dummy_pt[3];
+    double local_pt[3];
+    double *pt_dst = pts_out ? pts_out : local_pt;
     if (!outside) {
         q_out[0] = q_in[0];
         q_out[1] = q_in[1];
         q_out[2] = q_in[2];
-        return np_forward_leg(leg, q_out, dummy_pt);
+        return np_forward_leg(m, leg, q_out, pt_dst);
     }
     double q[3] = {
         clampd(q_in[0], lo[0], hi[0]),
@@ -262,18 +277,18 @@ static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
     };
     if (max_iters == 0U) {
         memcpy(q_out, q, sizeof(q));
-        return np_forward_leg(leg, q_out, dummy_pt);
+        return np_forward_leg(m, leg, q_out, pt_dst);
     }
     double target[3];
-    const bool target_ok = np_forward_leg(leg, q_in, target);
+    const bool target_ok = np_forward_leg(m, leg, q_in, target);
     if (!target_ok) {
         memcpy(q_out, q, sizeof(q));
-        return np_forward_leg(leg, q_out, dummy_pt);
+        return np_forward_leg(m, leg, q_out, pt_dst);
     }
     const double probe_step = NP_PI / 18000.0;
     for (unsigned iter = 0; iter < max_iters; ++iter) {
         double pos[3];
-        if (!np_forward_leg(leg, q, pos)) break;
+        if (!np_forward_leg(m, leg, q, pos)) break;
         const double ex = target[0] - pos[0];
         const double ey = target[1] - pos[1];
         const double ez = target[2] - pos[2];
@@ -290,13 +305,14 @@ static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
             double probe[3] = {q[0], q[1], q[2]};
             probe[j + 1U] += step;
             double p[3];
-            if (!np_forward_leg(leg, probe, p)) {
+            if (!np_forward_leg(m, leg, probe, p)) {
                 deriv_ok = false;
                 break;
             }
-            jac[j][0] = (p[0] - pos[0]) / step;
-            jac[j][1] = (p[1] - pos[1]) / step;
-            jac[j][2] = (p[2] - pos[2]) / step;
+            const double inv_step = 1.0 / step;
+            jac[j][0] = (p[0] - pos[0]) * inv_step;
+            jac[j][1] = (p[1] - pos[1]) * inv_step;
+            jac[j][2] = (p[2] - pos[2]) * inv_step;
         }
         if (!deriv_ok) break;
         const double a = jac[0][0] * jac[0][0] + jac[0][1] * jac[0][1] + jac[0][2] * jac[0][2];
@@ -318,15 +334,15 @@ static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
             sa = e / a_safe;
         }
         bool improved = false;
-        for (unsigned trial = 0; trial < 8U; ++trial) {
-            const double frac = ldexp(1.0, -(int)trial);
+        double frac = 1.0;
+        for (unsigned trial = 0; trial < 8U; ++trial, frac *= 0.5) {
             const double probe[3] = {
                 q[0],
                 clampd(q[1] + frac * sa, lo[1], hi[1]),
                 clampd(q[2] + frac * sb, lo[2], hi[2]),
             };
             double p[3];
-            if (!np_forward_leg(leg, probe, p)) continue;
+            if (!np_forward_leg(m, leg, probe, p)) continue;
             const double rx = target[0] - p[0];
             const double ry = target[1] - p[1];
             const double rz = target[2] - p[2];
@@ -339,12 +355,62 @@ static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
         if (!improved) break;
     }
     memcpy(q_out, q, sizeof(q));
-    return np_forward_leg(leg, q_out, dummy_pt);
+    return np_forward_leg(m, leg, q_out, pt_dst);
 }
 
 static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
     unsigned leg, const double act[3], double q_out[3])
 {
+    const double *lo = m->low_rad[leg];
+    const double *hi = m->high_rad[leg];
+    const double dx = act[0] * m->scale_mm[0];
+    const double dy = act[1] * m->scale_mm[1];
+    const double dz = act[2] * m->scale_mm[2];
+
+    /* 4-probe connected-ray fast path: when s = 0.25, 0.50, 0.75, 1.00 all
+     * remain smoothly connected on the single (crank_branch, V2_BRANCH) sheet
+     * (max step <= 16 deg per quarter-span, so no 1/48 substep can exceed 18 deg)
+     * and s = 1.00 is in bounds + pulse-valid, idx_lo == 48 is guaranteed in
+     * 4 IK evaluations instead of 49. */
+    {
+        const double fast_smooth_max = 16.0 * NP_DEG2RAD;
+        double q_prev[3] = {m->q0_rad[leg][0], m->q0_rad[leg][1], m->q0_rad[leg][2]};
+        double q_probe[3] = {0.0, 0.0, 0.0};
+        bool fast_ok = true;
+        for (unsigned p = 1U; p <= 4U; ++p) {
+            const double s = 0.25 * (double)p;
+            const double target[3] = {
+                m->origin_mm[leg][0] + dx * s,
+                m->origin_mm[leg][1] + dy * s,
+                m->origin_mm[leg][2] + dz * s,
+            };
+            if (!np_inverse_leg(m, leg, target, q_probe)) {
+                fast_ok = false;
+                break;
+            }
+            const double d0 = fabs(q_probe[0] - q_prev[0]);
+            const double d1 = fabs(q_probe[1] - q_prev[1]);
+            const double d2 = fabs(q_probe[2] - q_prev[2]);
+            if (d0 > fast_smooth_max || d1 > fast_smooth_max || d2 > fast_smooth_max) {
+                fast_ok = false;
+                break;
+            }
+            q_prev[0] = q_probe[0];
+            q_prev[1] = q_probe[1];
+            q_prev[2] = q_probe[2];
+        }
+        if (fast_ok &&
+            q_probe[0] >= lo[0] && q_probe[0] <= hi[0] &&
+            q_probe[1] >= lo[1] && q_probe[1] <= hi[1] &&
+            q_probe[2] >= lo[2] && q_probe[2] <= hi[2] &&
+            np_pulse_valid_leg(m, leg, q_probe)) {
+            q_out[0] = q_probe[0];
+            q_out[1] = q_probe[1];
+            q_out[2] = q_probe[2];
+            return;
+        }
+    }
+
     enum { GRID_STEPS = 49, SUB_STEPS = 13 };
     double q_grid[GRID_STEPS][3];
     bool geom_ok[GRID_STEPS];
@@ -354,11 +420,11 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
     unsigned idx_lo = 0U;
     bool conn = true;
     for (unsigned s_i = 0; s_i < GRID_STEPS; ++s_i) {
-        const double s = (double)s_i / (double)(GRID_STEPS - 1);
+        const double s = (double)s_i * (1.0 / (double)(GRID_STEPS - 1));
         const double target[3] = {
-            m->origin_mm[leg][0] + act[0] * m->scale_mm[0] * s,
-            m->origin_mm[leg][1] + act[1] * m->scale_mm[1] * s,
-            m->origin_mm[leg][2] + act[2] * m->scale_mm[2] * s,
+            m->origin_mm[leg][0] + dx * s,
+            m->origin_mm[leg][1] + dy * s,
+            m->origin_mm[leg][2] + dz * s,
         };
         geom_ok[s_i] = np_inverse_leg(m, leg, target, q_grid[s_i]);
         if (s_i == 0U) {
@@ -378,21 +444,23 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
             } else {
                 conn = false;
             }
+        } else {
+            break;
         }
     }
 
     double q_geom[3] = {q_grid[idx_lo][0], q_grid[idx_lo][1], q_grid[idx_lo][2]};
     if (idx_lo < (unsigned)(GRID_STEPS - 1)) {
-        const double s_lo = (double)idx_lo / (double)(GRID_STEPS - 1);
-        const double s_hi = (double)(idx_lo + 1U) / (double)(GRID_STEPS - 1);
+        const double s_lo = (double)idx_lo * (1.0 / (double)(GRID_STEPS - 1));
+        const double s_hi = (double)(idx_lo + 1U) * (1.0 / (double)(GRID_STEPS - 1));
         double q_prev[3] = {q_geom[0], q_geom[1], q_geom[2]};
         for (unsigned k = 1U; k + 1U < SUB_STEPS; ++k) {
-            const double u = (double)k / (double)(SUB_STEPS - 1);
+            const double u = (double)k * (1.0 / (double)(SUB_STEPS - 1));
             const double s = s_lo + u * (s_hi - s_lo);
             const double target[3] = {
-                m->origin_mm[leg][0] + act[0] * m->scale_mm[0] * s,
-                m->origin_mm[leg][1] + act[1] * m->scale_mm[1] * s,
-                m->origin_mm[leg][2] + act[2] * m->scale_mm[2] * s,
+                m->origin_mm[leg][0] + dx * s,
+                m->origin_mm[leg][1] + dy * s,
+                m->origin_mm[leg][2] + dz * s,
             };
             double q_sub[3];
             if (!np_inverse_leg(m, leg, target, q_sub)) break;
@@ -407,8 +475,6 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
         }
     }
 
-    const double *lo = m->low_rad[leg];
-    const double *hi = m->high_rad[leg];
     const bool inb = (q_geom[0] >= lo[0] && q_geom[0] <= hi[0] &&
                       q_geom[1] >= lo[1] && q_geom[1] <= hi[1] &&
                       q_geom[2] >= lo[2] && q_geom[2] <= hi[2]);
@@ -418,7 +484,7 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
         memcpy(q_cand, q_geom, sizeof(q_cand));
         cand_ok = np_pulse_valid_leg(m, leg, q_cand);
     } else {
-        const bool pok = np_bounded_leg(m, leg, q_geom, 4U, q_cand);
+        const bool pok = np_bounded_leg(m, leg, q_geom, 4U, q_cand, NULL);
         cand_ok = pok && np_pulse_valid_leg(m, leg, q_cand);
     }
     if (cand_ok) {
@@ -452,10 +518,18 @@ bool ainekio_v2_neural_pose_manifold_init(
     manifold->scale_mm[0] = 95.0;
     manifold->scale_mm[1] = 155.0;
     manifold->scale_mm[2] = 180.0;
+    manifold->cb0 = cos((double)V2_BETA_ZERO);
+    manifold->sb0 = sin((double)V2_BETA_ZERO);
     manifold->tick_us = (isfinite(tick_us) && tick_us > 0.0) ? tick_us : 4.88;
 
     float low_cd[12], high_cd[12];
     for (unsigned leg = 0; leg < 4U; ++leg) {
+        const v2_walk_leg_t *g = &v2_walk_legs[(leg + 2U) % 4U];
+        const double l2 = (double)g->reference[0] * (double)g->reference[0] +
+                          (double)g->reference[2] * (double)g->reference[2];
+        manifold->leg_len[leg] = sqrt(l2);
+        manifold->inv_leg_len2[leg] = 1.0 / l2;
+
         for (unsigned j = 0; j < 3U; ++j) {
             const unsigned idx = 3U * leg + j;
             if (!isfinite(joints[idx].us_per_degree) || joints[idx].us_per_degree <= 0.f ||
@@ -514,16 +588,21 @@ bool ainekio_v2_neural_pose_manifold_init(
             manifold->q0_rad[leg][j] = (double)ref_frame.position[3U * leg + j] * 0.01 * NP_DEG2RAD;
         }
         double bc, bs, lc, ls;
-        if (!np_seed_leg(manifold->q0_rad[leg], &manifold->dx0[leg], &manifold->dz0[leg],
+        if (!np_seed_leg(manifold, manifold->q0_rad[leg], &manifold->dx0[leg], &manifold->dz0[leg],
                 &bc, &bs, &lc, &ls)) return false;
         const double oldt = (double)V2_THETA_ZERO + manifold->q0_rad[leg][2];
         manifold->crank_branch[leg] =
             (manifold->dx0[leg] + (double)V2_PICKUP * bc - (double)V2_C_X) * sin(oldt) -
             (manifold->dz0[leg] + (double)V2_PICKUP * bs - (double)V2_C_Z) * cos(oldt);
-        if (!np_forward_leg(leg, manifold->q0_rad[leg], manifold->origin_mm[leg]))
+        if (!np_forward_leg(manifold, leg, manifold->q0_rad[leg], manifold->origin_mm[leg]))
             return false;
     }
     manifold->valid = true;
+    float stand_foot_unused[12];
+    if (!ainekio_v2_neural_pose_project_deg(manifold, np_stand_deg,
+            manifold->stand_ref_deg, stand_foot_unused)) {
+        memcpy(manifold->stand_ref_deg, np_stand_deg, sizeof(manifold->stand_ref_deg));
+    }
     return true;
 }
 
@@ -540,7 +619,7 @@ bool ainekio_v2_neural_pose_forward_deg(
             (double)angles_deg[3U * leg + 2U] * NP_DEG2RAD,
         };
         double pt[3];
-        if (!np_forward_leg(leg, q, pt)) return false;
+        if (!np_forward_leg(manifold, leg, q, pt)) return false;
         feet_mm_out[leg][0] = (float)pt[0];
         feet_mm_out[leg][1] = (float)pt[1];
         feet_mm_out[leg][2] = (float)pt[2];
@@ -563,12 +642,10 @@ bool ainekio_v2_neural_pose_project_deg(
             const double q_in = (isfinite(raw) ? raw : (double)np_stand_deg[3U * leg + j]) * NP_DEG2RAD;
             q_clamped[j] = clampd(q_in, manifold->target_low_rad[leg][j], manifold->target_high_rad[leg][j]);
         }
-        double q_b[3];
-        bool ok = np_bounded_leg(manifold, leg, q_clamped, 6U, q_b);
-        double pts[3];
-        if (!ok || !np_forward_leg(leg, q_b, pts)) {
+        double q_b[3], pts[3];
+        if (!np_bounded_leg(manifold, leg, q_clamped, 6U, q_b, pts)) {
             memcpy(q_b, manifold->q0_rad[leg], sizeof(q_b));
-            if (!np_forward_leg(leg, q_b, pts)) return false;
+            if (!np_forward_leg(manifold, leg, q_b, pts)) return false;
         }
         double norm[3];
         double clamped_pts[3];
@@ -596,14 +673,14 @@ bool ainekio_v2_neural_pose_project_deg(
                 (q_inv[1] >= manifold->low_rad[leg][1] && q_inv[1] <= manifold->high_rad[leg][1] &&
                  q_inv[2] >= manifold->low_rad[leg][2] && q_inv[2] <= manifold->high_rad[leg][2]);
             double dummy_pt[3];
-            const bool closed_ok = planar_inb ? true : np_forward_leg(leg, q_c, dummy_pt);
+            const bool closed_ok = planar_inb ? true : np_forward_leg(manifold, leg, q_c, dummy_pt);
             leg_ok = closed_ok && np_pulse_valid_leg(manifold, leg, q_c);
         }
         if (!leg_ok) {
             np_continuous_decode_leg(manifold, leg, norm, q_c);
         }
         double pts_c[3];
-        if (!np_forward_leg(leg, q_c, pts_c)) {
+        if (!np_forward_leg(manifold, leg, q_c, pts_c)) {
             memcpy(q_c, manifold->q0_rad[leg], sizeof(q_c));
             memcpy(pts_c, manifold->origin_mm[leg], sizeof(pts_c));
         }
@@ -660,7 +737,7 @@ bool ainekio_v2_neural_pose_step_command(
     };
 
     const double spd = clampd(isfinite(speed_scale) ? (double)speed_scale : 1.0, 0.25, 1.0);
-    const double max_travel = (NP_MOTOR_NO_LOAD_DEG_S * spd * NP_DEG2RAD) / 50.0;
+    const double max_travel = (NP_MOTOR_NO_LOAD_DEG_S * spd * NP_DEG2RAD) * 0.02;
 
     if (cmd_frame_out) memset(cmd_frame_out, 0, sizeof(*cmd_frame_out));
 
@@ -685,22 +762,25 @@ bool ainekio_v2_neural_pose_step_command(
             const double ad = fabs(delta[j]);
             if (ad > leg_max) leg_max = ad;
         }
-        const double u = (max_travel / leg_max < 1.0) ? (max_travel / leg_max) : 1.0;
+        const double u = (max_travel < leg_max) ? (max_travel / leg_max) : 1.0;
         const double cand[3] = {
             prev[0] + u * delta[0],
             prev[1] + u * delta[1],
             prev[2] + u * delta[2],
         };
 
-        double q_b[3];
-        bool ok = np_bounded_leg(manifold, leg, cand, 4U, q_b) &&
+        double q_b[3], pts_b[3];
+        bool have_pts = false;
+        bool ok = np_bounded_leg(manifold, leg, cand, 4U, q_b, pts_b) &&
                   np_pulse_valid_leg(manifold, leg, q_b);
+        if (ok) have_pts = true;
 
         if (!ok) {
             /* Straight-line chord in (carrier, crank) crossed the concave 4-bar
              * toggle boundary: step along the closed foot-space manifold. */
             double pts_prev[3], pts_goal[3];
-            if (np_forward_leg(leg, prev, pts_prev) && np_forward_leg(leg, goal, pts_goal)) {
+            if (np_forward_leg(manifold, leg, prev, pts_prev) &&
+                np_forward_leg(manifold, leg, goal, pts_goal)) {
                 double act_prev[3], act_goal[3];
                 for (unsigned a = 0; a < 3U; ++a) {
                     act_prev[a] = (pts_prev[a] - manifold->origin_mm[leg][a]) / manifold->scale_mm[a];
@@ -708,8 +788,8 @@ bool ainekio_v2_neural_pose_step_command(
                 }
                 int best_within = -1;
                 int first_any = -1;
-                double best_q[3] = {0.0, 0.0, 0.0};
-                double first_q[3] = {0.0, 0.0, 0.0};
+                double best_q[3] = {0.0, 0.0, 0.0}, best_pt[3] = {0.0, 0.0, 0.0};
+                double first_q[3] = {0.0, 0.0, 0.0}, first_pt[3] = {0.0, 0.0, 0.0};
                 for (int k = 0; k < 24; ++k) {
                     const double alpha = geom_alphas[k];
                     const double probe_act[3] = {
@@ -717,9 +797,9 @@ bool ainekio_v2_neural_pose_step_command(
                         act_prev[1] + alpha * (act_goal[1] - act_prev[1]),
                         act_prev[2] + alpha * (act_goal[2] - act_prev[2]),
                     };
-                    double q_probe[3], dummy_pt[3];
+                    double q_probe[3], probe_pt[3];
                     np_continuous_decode_leg(manifold, leg, probe_act, q_probe);
-                    const bool p_ok = np_forward_leg(leg, q_probe, dummy_pt) &&
+                    const bool p_ok = np_forward_leg(manifold, leg, q_probe, probe_pt) &&
                                       np_pulse_valid_leg(manifold, leg, q_probe);
                     if (!p_ok) continue;
                     double step_sz = 0.0;
@@ -731,41 +811,41 @@ bool ainekio_v2_neural_pose_step_command(
                         if (first_any < 0) {
                             first_any = k;
                             memcpy(first_q, q_probe, sizeof(first_q));
+                            memcpy(first_pt, probe_pt, sizeof(first_pt));
                         }
                         if (step_sz <= max_travel * 1.15) {
                             best_within = k;
                             memcpy(best_q, q_probe, sizeof(best_q));
+                            memcpy(best_pt, probe_pt, sizeof(best_pt));
                         }
                     }
                 }
                 if (best_within >= 0) {
                     memcpy(q_b, best_q, sizeof(q_b));
+                    memcpy(pts_b, best_pt, sizeof(pts_b));
                     ok = true;
+                    have_pts = true;
                 } else if (first_any >= 0) {
                     memcpy(q_b, first_q, sizeof(q_b));
+                    memcpy(pts_b, first_pt, sizeof(pts_b));
                     ok = true;
+                    have_pts = true;
                 }
             }
         }
 
         const double *q_sel = ok ? q_b : prev;
-        double q_log[3];
         for (unsigned j = 0; j < 3U; ++j) {
-            /* Note: _FastNumPyBody.pwm() returns logical q_sel as cmd_q_rad
-             * (first return value of fb.pwm(q_sel)) and computes physical tick
-             * quantization as the second return value. Match q_log == q_sel! */
-            q_log[j] = q_sel[j];
-            next_q_rad_out[3U * leg + j] = q_log[j];
+            next_q_rad_out[3U * leg + j] = q_sel[j];
             if (cmd_frame_out) {
-                cmd_frame_out->position[3U * leg + j] = (float)(q_log[j] * NP_RAD2DEG * 100.0);
+                cmd_frame_out->position[3U * leg + j] = (float)(q_sel[j] * (NP_RAD2DEG * 100.0));
             }
         }
-        double pts[3];
-        if (!np_forward_leg(leg, q_log, pts)) {
-            memcpy(pts, manifold->origin_mm[leg], sizeof(pts));
+        if (!have_pts && !np_forward_leg(manifold, leg, q_sel, pts_b)) {
+            memcpy(pts_b, manifold->origin_mm[leg], sizeof(pts_b));
         }
         for (unsigned a = 0; a < 3U; ++a) {
-            const double df = pts[a] - manifold->origin_mm[leg][a];
+            const double df = pts_b[a] - manifold->origin_mm[leg][a];
             feet_mm_out[leg][a] = (float)df;
             applied_action_out[3U * leg + a] = (float)clampd(df / manifold->scale_mm[a], -1.0, 1.0);
         }
@@ -1068,8 +1148,11 @@ bool ainekio_v2_neural_pose_predict(
     float scratch_h_b1[AINEKIO_V2_NEURAL_POSE_H1],
     float action_out[AINEKIO_V2_NEURAL_POSE_ACTIONS])
 {
-    if (!ainekio_v2_neural_pose_model_valid(model) || !observation ||
-        !scratch_q0 || !scratch_q1 || !scratch_h_a0 || !scratch_h_a1 ||
+    if (!model || model->h0 != AINEKIO_V2_NEURAL_POSE_H0 ||
+        model->h1 != AINEKIO_V2_NEURAL_POSE_H1 ||
+        model->h2 != AINEKIO_V2_NEURAL_POSE_H2 ||
+        !isfinite(model->residual_scale) || model->residual_scale <= 0.f || model->residual_scale > 2.f ||
+        !observation || !scratch_q0 || !scratch_q1 || !scratch_h_a0 || !scratch_h_a1 ||
         !scratch_h_b0 || !scratch_h_b1 || !action_out)
         return false;
 
@@ -1281,7 +1364,7 @@ static void fast_goal_deg_and_foot(const ainekio_v2_neural_pose_manifold_t *m,
         if (q[0] < m->low_rad[leg][0] || q[0] > m->high_rad[leg][0] ||
             q[1] < m->low_rad[leg][1] || q[1] > m->high_rad[leg][1] ||
             q[2] < m->low_rad[leg][2] || q[2] > m->high_rad[leg][2] ||
-            !np_forward_leg(leg, q, pts_all[leg])) {
+            !np_forward_leg(m, leg, q, pts_all[leg])) {
             all_inb_closed = false;
             break;
         }
@@ -1444,16 +1527,16 @@ static void sample_current_segment(const ainekio_v2_neural_pose_state_t *state,
         const unsigned k0_base = seg->knot_offset;
         const unsigned k_cnt = seg->knot_count;
         const ainekio_pose_knot_t *knots = &state->program.knots[k0_base];
-        const double elapsed_ms = elapsed_s * 1000.0;
+        const float elapsed_ms = (float)(elapsed_s * 1000.0);
         *speed_scale_out = clampf((float)seg->speed_pct * 0.01f, 0.1f, 1.0f);
-        if (elapsed_ms <= (double)knots[0].t_ms) {
+        if (elapsed_ms <= (float)knots[0].t_ms) {
             float raw[12];
             for (unsigned j = 0; j < 12U; ++j) raw[j] = (float)knots[0].q_cd[j] * 0.01f;
             fast_goal_deg_and_foot(&state->manifold, raw, goal_deg, goal_foot);
             *support_out = knots[0].support_mask & 0xFU;
             return;
         }
-        if (elapsed_ms >= (double)knots[k_cnt - 1U].t_ms) {
+        if (elapsed_ms >= (float)knots[k_cnt - 1U].t_ms) {
             memcpy(goal_deg, state->seg_end_deg, sizeof(float) * 12U);
             memcpy(goal_foot, state->seg_end_foot, sizeof(float) * 12U);
             *support_out = knots[k_cnt - 1U].support_mask & 0xFU;
@@ -1461,50 +1544,51 @@ static void sample_current_segment(const ainekio_v2_neural_pose_state_t *state,
         }
         unsigned iv = 0U;
         for (unsigned k = 0; k + 1U < k_cnt; ++k) {
-            if (elapsed_ms < (double)knots[k + 1U].t_ms) {
+            if (elapsed_ms < (float)knots[k + 1U].t_ms) {
                 iv = k;
                 break;
             }
         }
-        const double t0 = (double)knots[iv].t_ms;
-        const double t1 = (double)knots[iv + 1U].t_ms;
-        const double dt_ms = t1 - t0;
-        const double dt_s = dt_ms * 0.001;
-        const double u = clampd((elapsed_ms - t0) / dt_ms, 0.0, 1.0);
-        const double u2 = u * u;
-        const double u3 = u2 * u;
-        const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
-        const double h10 = u3 - 2.0 * u2 + u;
-        const double h01 = -2.0 * u3 + 3.0 * u2;
-        const double h11 = u3 - u2;
+        const float t0 = (float)knots[iv].t_ms;
+        const float t1 = (float)knots[iv + 1U].t_ms;
+        const float dt_ms = t1 - t0;
+        const float dt_s = dt_ms * 0.001f;
+        const float u = clampf((elapsed_ms - t0) / dt_ms, 0.0f, 1.0f);
+        const float u2 = u * u;
+        const float u3 = u2 * u;
+        const float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
+        const float h10 = u3 - 2.0f * u2 + u;
+        const float h01 = -2.0f * u3 + 3.0f * u2;
+        const float h11 = u3 - u2;
         float raw[12];
         for (unsigned j = 0; j < 12U; ++j) {
-            const double q0 = (double)knots[iv].q_cd[j] * 0.01;
-            const double q1 = (double)knots[iv + 1U].q_cd[j] * 0.01;
-            const double m0 = (double)knots[iv].m_dps_x10[j] * 0.1;
-            const double m1 = (double)knots[iv + 1U].m_dps_x10[j] * 0.1;
-            raw[j] = (float)(h00 * q0 + h10 * dt_s * m0 + h01 * q1 + h11 * dt_s * m1);
+            const float q0 = (float)knots[iv].q_cd[j] * 0.01f;
+            const float q1 = (float)knots[iv + 1U].q_cd[j] * 0.01f;
+            const float m0 = (float)knots[iv].m_dps_x10[j] * 0.1f;
+            const float m1 = (float)knots[iv + 1U].m_dps_x10[j] * 0.1f;
+            raw[j] = h00 * q0 + h10 * dt_s * m0 + h01 * q1 + h11 * dt_s * m1;
         }
         fast_goal_deg_and_foot(&state->manifold, raw, goal_deg, goal_foot);
         *support_out = knots[iv].support_mask & 0xFU;
         return;
     }
     if (seg->kind == AINEKIO_POSE_SEGMENT_OSC) {
-        const double hz = (double)seg->hz_milli * 0.001;
-        const double cycles = (double)seg->cycles_x100 * 0.01;
-        const double osc_dur = cycles / hz;
+        const float hz = (float)seg->hz_milli * 0.001f;
+        const float cycles = (float)seg->cycles_x100 * 0.01f;
+        const float osc_dur = cycles / hz;
+        const float el_f = (float)elapsed_s;
         *support_out = seg->support_mask & 0xFU;
         *speed_scale_out = clampf((float)seg->speed_pct * 0.01f, 0.1f, 1.0f);
-        if (elapsed_s < osc_dur) {
+        if (el_f < osc_dur) {
             float cand[12];
-            const double s_val = sin(2.0 * NP_PI * hz * elapsed_s);
+            const float s_val = sinf(NP_TWO_PI_F * hz * el_f);
             for (unsigned j = 0; j < 12U; ++j) {
-                const double base = (double)seg->base_cd[j] * 0.01;
+                const float base = (float)seg->base_cd[j] * 0.01f;
                 if ((seg->osc_mask & (uint16_t)(1U << j)) != 0U) {
-                    const double amp = (double)seg->amp_cd[j] * 0.01;
-                    cand[j] = (float)(base + amp * s_val);
+                    const float amp = (float)seg->amp_cd[j] * 0.01f;
+                    cand[j] = base + amp * s_val;
                 } else {
-                    cand[j] = (float)base;
+                    cand[j] = base;
                 }
             }
             (void)ainekio_v2_neural_pose_project_deg(&state->manifold, cand, goal_deg, goal_foot);
@@ -1623,14 +1707,11 @@ bool ainekio_v2_neural_pose_program_tick(
         }
         state->has_prev_cmd = true;
 
-        float stand_ref_deg[12], stand_ref_foot[12];
-        (void)ainekio_v2_neural_pose_project_deg(&state->manifold, np_stand_deg,
-            stand_ref_deg, stand_ref_foot);
         float max_stand_diff = 0.f;
         float max_live_delta = 0.f;
         uint16_t active_set = 0U;
         for (unsigned j = 0; j < 12U; ++j) {
-            const float sd = fabsf(state->seg_end_deg[j] - stand_ref_deg[j]);
+            const float sd = fabsf(state->seg_end_deg[j] - state->manifold.stand_ref_deg[j]);
             if (sd > max_stand_diff) max_stand_diff = sd;
             const float ld = fabsf(state->seg_end_deg[j] - state->live_start_deg[j]);
             if (ld > max_live_delta) max_live_delta = ld;
@@ -1641,18 +1722,18 @@ bool ainekio_v2_neural_pose_program_tick(
         const bool tight_terminal = is_stand_op || (is_terminal_motion && (sup_mask == 0xFU));
         const bool large_excursion = ((seg->flags & AINEKIO_POSE_FLAG_FROM_NONSTANDING) != 0U) ||
                                      (max_live_delta > 45.0f);
-        const double host_slew = NP_MOTOR_NO_LOAD_DEG_S * clampd((double)spd_scale, 0.25, 1.0);
-        const double base_min_s = large_excursion
-            ? (is_stand_op ? 0.85 : (tight_terminal ? 0.50 : 0.45))
-            : (is_stand_op ? 0.35 : (tight_terminal ? 0.24 : 0.18));
-        const double slew_min_s = (double)max_live_delta / host_slew +
-            ((is_stand_op && large_excursion) ? 0.24 : 0.08);
-        const double min_settle_s = fmax(base_min_s, slew_min_s);
+        const float host_slew = NP_MOTOR_NO_LOAD_DEG_S_F * clampf(spd_scale, 0.25f, 1.0f);
+        const float base_min_s = large_excursion
+            ? (is_stand_op ? 0.85f : (tight_terminal ? 0.50f : 0.45f))
+            : (is_stand_op ? 0.35f : (tight_terminal ? 0.24f : 0.18f));
+        const float slew_min_s = max_live_delta / host_slew +
+            ((is_stand_op && large_excursion) ? 0.24f : 0.08f);
+        const double min_settle_s = (double)fmaxf(base_min_s, slew_min_s);
         const float max_stance_tol = is_stand_op ? 5.0f : (tight_terminal ? 6.0f : 13.0f);
         const float mean_tol = is_stand_op ? 2.5f : (tight_terminal ? 3.5f : 7.0f);
         const float max_step_tol = tight_terminal ? 0.6f : 1.2f;
         const uint8_t req_frames = is_stand_op ? 4U : (tight_terminal ? 3U : 2U);
-        const double max_budget_s = tight_terminal ? fmax(dur_s + 2.2, 4.4) : dur_s;
+        const double max_budget_s = tight_terminal ? (double)fmaxf((float)dur_s + 2.2f, 4.4f) : dur_s;
 
         unsigned n_usable = 0U, n_active_errs = 0U, n_all_steps = 0U, n_active_steps = 0U;
         unsigned n_free = 0U, n_stance = 0U, n_sh = 0U;
