@@ -359,7 +359,20 @@ static void hello(uint64_t connection)
     const ainekio_p4_calibration_t calibration = ainekio_p4_calibration();
     const char *commands[BASE_COMMAND_COUNT + ainekio_v2_clip_count];
     const ainekio_capabilities_t caps = capabilities(&media, &calibration, commands);
-    const char *features[] = {AINEKIO_MOTION_TARGETS_FEATURE, AINEKIO_MOTION_CURVES_FEATURE, "command_deadline_v1", "body_capabilities_v1", "body_commands_v1", "body_calibration_v2", "storage_control_v1", "walk_controls_v2", AINEKIO_WALK_STEERING_FEATURE, AINEKIO_WALK_LATERAL_FEATURE, AINEKIO_WALK_NOMINAL_FEATURE, "run_gait_v1", "crab_gait_v1", "motion_speed_v1", "joint_speed_limit_v1", "balance_control_v1", "balance_tuning_v1", "balance_feedback_v1", "walking_feedback_v1", "servo_feedback_v1", "robot_settings_v1", "camera_profiles_v1", "camera_adaptive_v1", AINEKIO_CAMERA_MOTION_EXPOSURE_FEATURE, AINEKIO_GATEWAY_SWITCHING_FEATURE, "audio_input_v1", AINEKIO_FACE_FEEDBACK_FEATURE, AINEKIO_FACE_STYLE_FEATURE};
+    const char *features[] = {
+        AINEKIO_MOTION_TARGETS_FEATURE, AINEKIO_MOTION_CURVES_FEATURE, "command_deadline_v1",
+        "body_capabilities_v1", "body_commands_v1", "body_calibration_v2", "storage_control_v1",
+        "walk_controls_v2", AINEKIO_WALK_STEERING_FEATURE, AINEKIO_WALK_LATERAL_FEATURE,
+        AINEKIO_WALK_NOMINAL_FEATURE,
+#if !defined(CONFIG_AINEKIO_MODEL_V1_8SERVO) && !defined(CONFIG_AINEKIO_MODEL_V3_12SERVO)
+        AINEKIO_NEURAL_POSE_FEATURE,
+#endif
+        "run_gait_v1", "crab_gait_v1", "motion_speed_v1", "joint_speed_limit_v1",
+        "balance_control_v1", "balance_tuning_v1", "balance_feedback_v1", "walking_feedback_v1",
+        "servo_feedback_v1", "robot_settings_v1", "camera_profiles_v1", "camera_adaptive_v1",
+        AINEKIO_CAMERA_MOTION_EXPOSURE_FEATURE, AINEKIO_GATEWAY_SWITCHING_FEATURE,
+        "audio_input_v1", AINEKIO_FACE_FEEDBACK_FEATURE, AINEKIO_FACE_STYLE_FEATURE
+    };
     const ainekio_hello_t message = {.firmware=esp_app_get_description()->version,
         .robot_id=config->robot_id, .auth_token=config->robot_token,
         .features=features, .feature_count=sizeof(features)/sizeof(features[0]),
@@ -1198,6 +1211,7 @@ static esp_err_t apply(const request_t *request)
             command->data.wake.has_threshold ? &command->data.wake.threshold : NULL);
     case AINEKIO_COMMAND_WALK_TARGET:
     case AINEKIO_COMMAND_MOTION_PLAN:
+    case AINEKIO_COMMAND_POSE_PROGRAM:
         return ainekio_p4_body_execute(request->output_generation, request->connection, command);
     case AINEKIO_COMMAND_INTENT:
         if (command->data.intent.kind == AINEKIO_INTENT_FACE)
@@ -1271,7 +1285,8 @@ static void control_task(void *arg)
         const ainekio_body_state_t previous_state = admission.core.state;
         const ainekio_mode_t previous_mode = admission.core.mode;
         const bool model_supported = (command->kind == AINEKIO_COMMAND_MOTION_PLAN ||
-            command->kind == AINEKIO_COMMAND_WALK_TARGET) ?
+            command->kind == AINEKIO_COMMAND_WALK_TARGET ||
+            command->kind == AINEKIO_COMMAND_POSE_PROGRAM) ?
             ainekio_p4_body_supports(command) : (command->kind != AINEKIO_COMMAND_INTENT || command->data.intent.kind == AINEKIO_INTENT_SAY ||
              command->data.intent.kind == AINEKIO_INTENT_FACE ||
              ainekio_p4_body_supports(command));
@@ -1296,6 +1311,7 @@ static void control_task(void *arg)
                 execution_failed(request->connection, request->message.sequence, result);
             } else {
                 if(command->kind==AINEKIO_COMMAND_INTENT || command->kind==AINEKIO_COMMAND_MOTION_PLAN ||
+                   command->kind==AINEKIO_COMMAND_POSE_PROGRAM ||
                    command->kind==AINEKIO_COMMAND_STOP || command->kind==AINEKIO_COMMAND_SNAPSHOT ||
                    command->kind==AINEKIO_COMMAND_TTS || command->kind==AINEKIO_COMMAND_STATE ||
                    command->kind==AINEKIO_COMMAND_CAMERA || command->kind==AINEKIO_COMMAND_MICROPHONE ||
@@ -1331,6 +1347,7 @@ esp_err_t ainekio_p4_controller_start(void)
 {
     sensor_boot_id=esp_random();
     const uint32_t allowed = AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_WALK_TARGET) |
+        AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_POSE_PROGRAM) |
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_MOTION_PLAN) |
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_INTENT) |
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_STOP) | AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_MODE) |

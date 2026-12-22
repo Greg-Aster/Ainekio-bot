@@ -10,6 +10,7 @@
 #define AINEKIO_WALK_STEERING_FEATURE "walk_steering_v1"
 #define AINEKIO_WALK_LATERAL_FEATURE "walk_lateral_v1"
 #define AINEKIO_WALK_NOMINAL_FEATURE "walk_nominal_v1"
+#define AINEKIO_NEURAL_POSE_FEATURE "neural_pose_v1"
 #define AINEKIO_WALK_GEOMETRY_BYTES 96U
 #define AINEKIO_GATEWAY_SWITCHING_FEATURE "gateway_switching_v1"
 #define AINEKIO_FACE_FEEDBACK_FEATURE "face_feedback_v1"
@@ -66,6 +67,7 @@ typedef enum {
     AINEKIO_COMMAND_SPEAKER,
     AINEKIO_COMMAND_BALANCE,
     AINEKIO_COMMAND_WALK_TARGET,
+    AINEKIO_COMMAND_POSE_PROGRAM,
 } ainekio_command_kind_t;
 
 #define AINEKIO_NETWORK_SLOTS 4U
@@ -283,6 +285,50 @@ typedef struct {
     float feet_mm[4][3]; /* Physical model leg order; offsets from Walk's reference. */
 } ainekio_walk_target_t;
 
+#define AINEKIO_POSE_PROGRAM_MAX_SEGMENTS 8U
+#define AINEKIO_POSE_PROGRAM_MAX_KNOTS 20U
+#define AINEKIO_POSE_FLAG_STAND (1U << 0)
+#define AINEKIO_POSE_FLAG_FROM_NONSTANDING (1U << 1)
+#define AINEKIO_POSE_FLAG_SETTLE (1U << 2)
+
+typedef enum {
+    AINEKIO_POSE_SEGMENT_POSE = 0,
+    AINEKIO_POSE_SEGMENT_SPLINE = 1,
+    AINEKIO_POSE_SEGMENT_OSC = 2,
+    AINEKIO_POSE_SEGMENT_HOLD = 3,
+} ainekio_pose_segment_kind_t;
+
+typedef struct {
+    uint16_t t_ms;
+    uint8_t support_mask; /* 4-bit [RL, RR, FL, FR] support mask (0x1..0xF). */
+    uint8_t reserved;
+    int16_t q_cd[AINEKIO_BODY_JOINT_COUNT];      /* Knot joint angles in centidegrees (0.01 deg). */
+    int16_t m_dps_x10[AINEKIO_BODY_JOINT_COUNT]; /* C1 Hermite slope in 0.1 deg/s. */
+} ainekio_pose_knot_t;
+
+typedef struct {
+    uint8_t kind;         /* ainekio_pose_segment_kind_t */
+    uint8_t support_mask; /* 4-bit [RL, RR, FL, FR] support mask (0x1..0xF). */
+    uint8_t speed_pct;    /* 10..100 */
+    uint8_t flags;        /* AINEKIO_POSE_FLAG_* bitmask */
+    uint8_t knot_offset;
+    uint8_t knot_count;
+    uint16_t osc_mask;    /* 12-bit active joint mask for OSC segments */
+    uint16_t hz_milli;    /* Oscillation frequency in mHz (100..6000) */
+    uint16_t cycles_x100; /* Oscillation cycle count * 100 (10..5000) */
+    uint32_t duration_ms; /* 20..30000 */
+    int16_t target_cd[AINEKIO_BODY_JOINT_COUNT]; /* POSE goal or OSC end pose (centidegrees) */
+    int16_t base_cd[AINEKIO_BODY_JOINT_COUNT];   /* OSC base/center pose (centidegrees) */
+    int16_t amp_cd[AINEKIO_BODY_JOINT_COUNT];    /* OSC amplitude per joint (centidegrees) */
+} ainekio_pose_segment_t;
+
+typedef struct {
+    uint8_t segment_count;
+    uint8_t knot_count;
+    ainekio_pose_segment_t segments[AINEKIO_POSE_PROGRAM_MAX_SEGMENTS];
+    ainekio_pose_knot_t knots[AINEKIO_POSE_PROGRAM_MAX_KNOTS];
+} ainekio_pose_program_t;
+
 typedef struct {
     uint32_t sequence;
     ainekio_command_kind_t kind;
@@ -306,6 +352,7 @@ typedef struct {
         ainekio_intent_t intent;
         ainekio_walk_target_t walk_target;
         ainekio_motion_plan_t motion_plan;
+        ainekio_pose_program_t pose_program;
         ainekio_tts_operation_t tts_operation;
         ainekio_storage_operation_t storage_operation;
         ainekio_robot_settings_command_t robot_settings;

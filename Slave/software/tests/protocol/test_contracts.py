@@ -277,6 +277,25 @@ def assert_matches_schema(instance: object, schema: object, root: dict[str, Any]
             ]
             if len(indices) != len(set(indices)):
                 raise SchemaMismatch("duplicate network slot")
+        elif rule == "pose-program-knots":
+            if not isinstance(instance, dict) or not isinstance(instance.get("segments"), list):
+                raise SchemaMismatch("pose_program segments is not a list")
+            total_knots = 0
+            for seg in instance["segments"]:
+                if isinstance(seg, dict) and seg.get("k") == "spline":
+                    t_ms = seg.get("t_ms")
+                    sup = seg.get("sup")
+                    q_cd = seg.get("q_cd")
+                    m_dps = seg.get("m_dps_x10")
+                    dur = seg.get("dur_ms")
+                    if not (isinstance(t_ms, list) and isinstance(sup, list) and isinstance(q_cd, list) and isinstance(m_dps, list)):
+                        raise SchemaMismatch("spline arrays malformed")
+                    k_cnt = len(t_ms)
+                    total_knots += k_cnt
+                    if total_knots > 20 or len(sup) != k_cnt or len(q_cd) != 12 * k_cnt or len(m_dps) != 12 * k_cnt:
+                        raise SchemaMismatch("spline knot array lengths mismatch")
+                    if t_ms[0] != 0 or t_ms[-1] != dur or any(t_ms[i] <= t_ms[i - 1] for i in range(1, k_cnt)):
+                        raise SchemaMismatch("spline knot timestamps invalid")
         else:
             raise SchemaMismatch(f"unknown semantic rule: {rule}")
 

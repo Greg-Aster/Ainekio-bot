@@ -137,6 +137,9 @@
     },
     {
       "$ref": "#/$defs/walk_target"
+    },
+    {
+      "$ref": "#/$defs/pose_program"
     }
   ],
   "allOf": [
@@ -3419,6 +3422,245 @@
         },
         "end": {
           "const": "hold"
+        }
+      }
+    },
+    "pose_program": {
+      "x-ainekio-message-type": "pose_program",
+      "x-ainekio-rules": [
+        "pose-program-knots"
+      ],
+      "type": "object",
+      "required": [
+        "t",
+        "seq",
+        "segments"
+      ],
+      "properties": {
+        "t": {
+          "const": "pose_program"
+        },
+        "seq": {
+          "$ref": "#/$defs/sequence"
+        },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/pose_segment_pose"
+              },
+              {
+                "$ref": "#/$defs/pose_segment_spline"
+              },
+              {
+                "$ref": "#/$defs/pose_segment_osc"
+              },
+              {
+                "$ref": "#/$defs/pose_segment_hold"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "pose_joint_array_cd": {
+      "type": "array",
+      "minItems": 12,
+      "maxItems": 12,
+      "items": {
+        "type": "integer",
+        "minimum": -32000,
+        "maximum": 32000
+      }
+    },
+    "pose_segment_pose": {
+      "type": "object",
+      "required": [
+        "k",
+        "q_cd",
+        "sup",
+        "spd",
+        "dur_ms"
+      ],
+      "properties": {
+        "k": {
+          "const": "pose"
+        },
+        "q_cd": {
+          "$ref": "#/$defs/pose_joint_array_cd"
+        },
+        "sup": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "spd": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100
+        },
+        "dur_ms": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 30000
+        },
+        "stand": {
+          "type": "boolean"
+        },
+        "from_nonstand": {
+          "type": "boolean"
+        }
+      }
+    },
+    "pose_segment_spline": {
+      "type": "object",
+      "required": [
+        "k",
+        "spd",
+        "dur_ms",
+        "t_ms",
+        "sup",
+        "q_cd",
+        "m_dps_x10"
+      ],
+      "properties": {
+        "k": {
+          "const": "spline"
+        },
+        "spd": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100
+        },
+        "dur_ms": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 30000
+        },
+        "settle": {
+          "type": "boolean"
+        },
+        "stand": {
+          "type": "boolean"
+        },
+        "t_ms": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 20,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30000
+          }
+        },
+        "sup": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 20,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15
+          }
+        },
+        "q_cd": {
+          "type": "array",
+          "minItems": 24,
+          "maxItems": 240,
+          "items": {
+            "type": "integer",
+            "minimum": -32000,
+            "maximum": 32000
+          }
+        },
+        "m_dps_x10": {
+          "type": "array",
+          "minItems": 24,
+          "maxItems": 240,
+          "items": {
+            "type": "integer",
+            "minimum": -32000,
+            "maximum": 32000
+          }
+        }
+      }
+    },
+    "pose_segment_osc": {
+      "type": "object",
+      "required": [
+        "k",
+        "base_cd",
+        "end_cd",
+        "amp_cd",
+        "mask",
+        "hz_milli",
+        "cycles_x100",
+        "sup",
+        "spd",
+        "dur_ms"
+      ],
+      "properties": {
+        "k": {
+          "const": "osc"
+        },
+        "base_cd": {
+          "$ref": "#/$defs/pose_joint_array_cd"
+        },
+        "end_cd": {
+          "$ref": "#/$defs/pose_joint_array_cd"
+        },
+        "amp_cd": {
+          "$ref": "#/$defs/pose_joint_array_cd"
+        },
+        "mask": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4095
+        },
+        "hz_milli": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 6000
+        },
+        "cycles_x100": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 5000
+        },
+        "sup": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "spd": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100
+        },
+        "dur_ms": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 30000
+        }
+      }
+    },
+    "pose_segment_hold": {
+      "type": "object",
+      "required": [
+        "k",
+        "dur_ms"
+      ],
+      "properties": {
+        "k": {
+          "const": "hold"
+        },
+        "dur_ms": {
+          "type": "integer",
+          "minimum": 20,
+          "maximum": 30000
         }
       }
     }

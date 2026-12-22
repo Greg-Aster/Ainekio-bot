@@ -1,0 +1,18 @@
+{
+  "schema": "ainekio-neural-pose-v1",
+  "action": "normalized-pose-foot-offsets-v1",
+  "source_onnx_sha256": "8f598ab5665f77b1170502b27138082c2f1fc80508314631d0f1970a33522092",
+  "checkpoint_sha256": "0f6457f6dc649af124bef092baa04b64a8c797a6009b657eab52b7832a78f9e7",
+  "policy_bin_sha256": "f8e3d6c70407ad0f3aa1c7edfb51c0464c092cbd356259b7fd4273a0184faa15",
+  "hidden_dims": [
+    512,
+    256,
+    128
+  ],
+  "action_scale_mm": [
+    95.0,
+    155.0,
+    180.0
+  ],
+  "residual_scale": 0.43
+}

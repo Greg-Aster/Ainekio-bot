@@ -38,6 +38,7 @@ from protocol.control_v1 import (
     WALK_STEERING_FEATURE,
     WALK_LATERAL_FEATURE,
     WALK_NOMINAL_FEATURE,
+    NEURAL_POSE_FEATURE,
     RUN_GAIT_FEATURE,
     CRAB_GAIT_FEATURE,
     COMMAND_DEADLINE_FEATURE,
@@ -348,7 +349,7 @@ class GatewayConnection:
             if pending.future.done():
                 continue
             cmd = pending.command
-            is_motion = cmd.get("t") in {"motion_plan", "servo", "walk_target"} or (
+            is_motion = cmd.get("t") in {"motion_plan", "pose_program", "servo", "walk_target"} or (
                 cmd.get("t") == "intent" and cmd.get("name") in {"walk", "stand", "emote"}
             )
             if not is_motion:
@@ -716,6 +717,13 @@ class GatewayConnection:
                     raise GatewayError("use walking controls for ongoing gaits")
             # V1 S3 keeps its preprogrammed Run asset. P4 Run is the same ongoing
             # walking command with Speed above 100; feature admission follows.
+            if message.get("t") == "pose_program":
+                if not self.is_p4_body or NEURAL_POSE_FEATURE not in self.features:
+                    raise GatewayError("body does not support neural_pose_v1 pose_program")
+                if self.capabilities is not None and self.capabilities.get("motion") is not True:
+                    reasons = self.capabilities.get("reasons", {})
+                    reason = reasons.get("motion") if isinstance(reasons, dict) else None
+                    raise GatewayError(str(reason or "motion is unavailable on this body"))
             if message.get("t") == "walk_target" or (message.get("t") == "intent" and
                     message.get("name") == "walk" and message.get("source") == "host"):
                 if not self.is_p4_body or WALK_NOMINAL_FEATURE not in self.features:
@@ -847,7 +855,7 @@ class GatewayConnection:
                     if (message.get("t") == "tts" and message.get("op") in {"start", "cancel"}
                         or message.get("t") == "intent" and message.get("name") == "say"):
                         self.speech_command_sequence = sequence
-                    if (message.get("t") in {"stop", "motion_plan", "servo", "mode", "state"}
+                    if (message.get("t") in {"stop", "motion_plan", "pose_program", "servo", "mode", "state"}
                         or message.get("t") == "calibration" and message.get("op") != "get"
                         or message.get("t") == "intent" and message.get("name") not in {"face", "say"}):
                         # Adapter updates retain the original owner. Unguarded dashboard
@@ -1756,6 +1764,26 @@ class GatewayService:
             on_sequence=on_sequence,
         )
 
+    async def queue_pose_program(
+        self,
+        segments: list[dict[str, object]],
+        *,
+        robot_id: str | None = None,
+        received_at: float | None = None,
+        on_sequence: Callable[[int], AsyncContextManager[None] | None] | None = None,
+    ) -> int:
+        connection = self._connection(robot_id)
+        if NEURAL_POSE_FEATURE not in connection.features:
+            raise GatewayError(f"robot {connection.robot_id} does not advertise {NEURAL_POSE_FEATURE}")
+        return await connection.send_command(
+            {
+                "t": "pose_program",
+                "segments": segments,
+            },
+            received_at=self.clock() if received_at is None else received_at,
+            on_sequence=on_sequence,
+        )
+
     async def estop(
         self,
         *,
@@ -2497,7 +2525,7 @@ def _command_needs_done(command: Mapping[str, object]) -> bool:
     if message_type == "intent" and command.get("name") == "walk" and "update" in command:
         return False  # settings acknowledgement; original walk owns completion
     return (
-        message_type in {"intent", "motion_plan", "snap", "calibration", "storage", "motion_speed", "robot_settings", "balance"}
+        message_type in {"intent", "motion_plan", "pose_program", "snap", "calibration", "storage", "motion_speed", "robot_settings", "balance"}
         or (message_type == "tts" and command.get("op") == "start")
         or (message_type == "state" and command.get("name") == "sleep")
     )

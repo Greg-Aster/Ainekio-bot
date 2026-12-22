@@ -24,6 +24,21 @@ a shared status/routing contract. See the
 [distributed foundation](../DISTRIBUTED_ROBOT_FOUNDATION.md). This changes the
 selected deployment direction, not the component limits or recorded arithmetic.
 
+**3-tier motion compute split update, 2026-12-22:** Both 50 Hz neural motor
+policies now execute locally on ESP32-P4 Core 1 (`output_task`, priority 10)
+using RISC-V PIE 128-bit `s8×s8` SIMD (`Microduck` walk + `batch=2`
+sagittal-mirror equivariant `NeuralPose v10` `[1290→512→256→128→12]`), sharing
+one internal-SRAM state union (`+11,840 B` internal BSS delta; `858,624 B /
+838.50 KiB` 16-byte-aligned PSRAM copy for `NeuralPose v10` alongside
+`110,452 B` for `Microduck`; `4,635,136 B / 4.420 MiB` `ota_0` app image with
+`3.580 MiB` flash free). Body Control on the 12 GB Radxa Dragon Q6A no longer
+runs 50 Hz ONNX inference or 50 Hz `walk_target` Wi-Fi loops for Freestyle; it
+compiles `PoseManifold` / `freestyle-dsl-v1` C1 Hermite knots in `< 2 ms`,
+sends one compact `pose_program` (`neural_pose_v1`) frame per gesture, and hosts
+`freestyle-dsl-v1-qwen3.5-0.8b.Q4_K_M.gguf` (`504.8 MiB` text-only GGUF, default)
+or `freestyle-dsl-v1-granite-4.0-h-350m.Q4_K_M.gguf` (`212.3 MiB` pure-CPU
+fallback) on `:8794` / `llama-cpp`.
+
 [Audit evidence and sources](BUDGET_AUDIT_EVIDENCE.md).
 Reproduce arithmetic from the repo root:
 `python3 docs/v2-12servo/budget_math.py`.

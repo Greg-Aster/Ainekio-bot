@@ -15,7 +15,11 @@ from .generator import async_remote_generate
 from .recordings import read_records
 from .observations import feedback_geometry
 from .program import JOINTS, calibrated_positions, compile_motion, packets, gait_intents
-from .neural_pose.executor import NeuralPoseRuntime, execute_neural_pose_program
+from .neural_pose.executor import (
+    NeuralPoseRuntime,
+    execute_neural_pose_program,
+    resolve_active_policy_path,
+)
 from .neural_pose.goals import (
     PoseManifold,
     compile_freestyle_dsl,
@@ -108,17 +112,30 @@ class Bridge:
                      'owns_motion':self.active.get(job['robot_id']) == key,
                      'latest_generation':job['programs'][-1] if job['programs'] else None,
                      'completed_commands':len(job['receipts'])} for key,job in self.jobs.items()}
+        conns = getattr(self.gateway, '_connections', None)
+        onchip_ready = isinstance(conns, dict) and any(
+            'neural_pose_v1' in getattr(c, 'features', ()) for c in conns.values()
+        )
+        if onchip_ready:
+            neural_pose_active = True
+        elif type(self.neural_pose) is NeuralPoseRuntime:
+            neural_pose_active = resolve_active_policy_path() is not None
+        else:
+            neural_pose_active = self.neural_pose.load() is not None
         return {'settings':copy.deepcopy(self.settings), 'jobs':copy.deepcopy(jobs),
-                'neural_pose_active':bool(self.neural_pose.load() is not None),
+                'neural_pose_active':bool(neural_pose_active),
                 'recording':self.recorder.status() if self.recorder else {'enabled':False}}
 
     def _use_neural_pose(self, obs):
+        features = obs.get('features', [])
         return (
             not self._custom_compiler
-            and 'walk_nominal_v1' in obs.get('features', [])
             and hasattr(self.gateway, 'body_sensor_observation')
             and hasattr(self.gateway, '_connection')
-            and self.neural_pose.load() is not None
+            and (
+                'neural_pose_v1' in features
+                or ('walk_nominal_v1' in features and self.neural_pose.load() is not None)
+            )
         )
 
     def record(self, job, kind, payload, sequence=None):
@@ -128,14 +145,17 @@ class Bridge:
 
     async def _sync_neural_pose_servo_feedback(self, robot, epoch=None, feedback=None):
         """Disable C-side stand_hold_recover when NeuralPose owns stance, keeping jam_enabled thermal cutoff armed."""
-        if self._custom_compiler or self.neural_pose.load() is None:
+        if self._custom_compiler:
             return
         try:
             snapshot = (await self.gateway.status_snapshot())['robots'].get(robot)
             if not snapshot or not snapshot.get('connected', True) or snapshot.get('virtual'):
                 return
             features = snapshot.get('features', [])
-            if 'walk_nominal_v1' not in features or 'servo_feedback_v1' not in features:
+            has_onchip = 'neural_pose_v1' in features
+            if not has_onchip and self.neural_pose.load() is None:
+                return
+            if (not has_onchip and 'walk_nominal_v1' not in features) or 'servo_feedback_v1' not in features:
                 return
             cur_epoch = snapshot.get('epoch') if epoch is None else epoch
             if self.synced_feedback_epochs.get(robot) == cur_epoch and feedback is None:
@@ -264,6 +284,8 @@ class Bridge:
                     'review_id':review_id})
 
     def _manifold_for_intent(self) -> PoseManifold:
+        if hasattr(self.neural_pose, 'manifold'):
+            return self.neural_pose.manifold()
         loaded = self.neural_pose.load()
         if loaded is not None:
             return loaded[1]
@@ -927,7 +949,7 @@ class Bridge:
 
     async def command(self,command):
         robot=command.get('robot_id'); previous=self.active.get(robot)
-        motion = command.get('t') in ('stop','motion_plan','servo','mode','state') or (
+        motion = command.get('t') in ('stop','motion_plan','pose_program','servo','mode','state') or (
             command.get('t')=='intent' and command.get('name') not in ('face','say')) or (
             command.get('t')=='calibration' and command.get('op')!='get')
         if motion and previous and OWNER.get() == previous:

@@ -418,6 +418,59 @@ static void test_host_walk_wire_and_ack_only_samples(void)
     assert(ainekio_control_decode_for_body(bad,strlen(bad),&m)!=AINEKIO_DECODE_OK);
 }
 
+static void test_pose_program_decode_and_lifecycle(void)
+{
+    const char *wire =
+        "{\"t\":\"pose_program\",\"seq\":7,\"epoch\":1,\"deadline_ms\":5000,\"segments\":["
+        "{\"k\":\"pose\",\"q_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,0,-546,-6208],"
+        "\"sup\":15,\"spd\":75,\"dur_ms\":600,\"stand\":true},"
+        "{\"k\":\"spline\",\"spd\":80,\"dur_ms\":300,\"settle\":true,"
+        "\"t_ms\":[0,300],\"sup\":[15,7],"
+        "\"q_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,0,-546,-6208,"
+        "0,-546,-6208,0,-546,-6208,0,-546,-6208,1000,3200,-1500],"
+        "\"m_dps_x10\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,100,250,-150]},"
+        "{\"k\":\"osc\",\"base_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,1000,3200,-1500],"
+        "\"end_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,1000,3200,-1500],"
+        "\"amp_cd\":[0,0,0,0,0,0,0,0,0,1500,0,0],"
+        "\"mask\":512,\"hz_milli\":1800,\"cycles_x100\":200,\"sup\":7,\"spd\":85,\"dur_ms\":1120},"
+        "{\"k\":\"hold\",\"dur_ms\":250}"
+        "]}";
+    ainekio_control_message_t m;
+    assert(ainekio_control_decode_for_body(wire, strlen(wire), &m) == AINEKIO_DECODE_OK);
+    assert(m.kind == AINEKIO_MESSAGE_POSE_PROGRAM && m.has_command);
+    assert(m.command.kind == AINEKIO_COMMAND_POSE_PROGRAM);
+    assert(m.command.data.pose_program.segment_count == 4U);
+    assert(m.command.data.pose_program.knot_count == 2U);
+    assert(m.command.data.pose_program.segments[0].flags == AINEKIO_POSE_FLAG_STAND);
+    assert(m.command.data.pose_program.segments[2].osc_mask == 512U);
+    assert(ainekio_command_lifecycle(&m.command) == AINEKIO_LIFECYCLE_ACK_THEN_DONE);
+    /* V1 non-body decode must reject pose_program. */
+    ainekio_control_message_t v1_m;
+    assert(ainekio_control_decode(wire, strlen(wire), &v1_m) != AINEKIO_DECODE_OK);
+
+    ainekio_core_t core;
+    ainekio_core_init(&core);
+    ainekio_core_begin_session(&core, 1);
+    ainekio_core_set_boot_ready(&core, true);
+    const ainekio_decision_t dec = ainekio_core_accept(&core, &m.command);
+    assert(dec.accepted && dec.lifecycle == AINEKIO_LIFECYCLE_ACK_THEN_DONE);
+    assert(core.servos_attached && !core.stop_latched && core.state == AINEKIO_STATE_ACTIVE);
+
+    /* Forward-compatible unknown keys are ignored; invalid support mask and mismatched spline duration are rejected. */
+    const char *forward_compat =
+        "{\"t\":\"pose_program\",\"seq\":8,\"future_hint\":1,\"segments\":[{\"k\":\"hold\",\"dur_ms\":100}]}";
+    assert(ainekio_control_decode_for_body(forward_compat, strlen(forward_compat), &m) == AINEKIO_DECODE_OK);
+    const char *bad_sup =
+        "{\"t\":\"pose_program\",\"seq\":8,\"segments\":[{\"k\":\"pose\",\"q_cd\":[0,0,0,0,0,0,0,0,0,0,0,0],\"sup\":0,\"spd\":50,\"dur_ms\":200}]}";
+    assert(ainekio_control_decode_for_body(bad_sup, strlen(bad_sup), &m) != AINEKIO_DECODE_OK);
+    const char *bad_spline =
+        "{\"t\":\"pose_program\",\"seq\":9,\"segments\":[{\"k\":\"spline\",\"spd\":80,\"dur_ms\":400,"
+        "\"t_ms\":[0,300],\"sup\":[15,15],"
+        "\"q_cd\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"
+        "\"m_dps_x10\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}]}";
+    assert(ainekio_control_decode_for_body(bad_spline, strlen(bad_spline), &m) != AINEKIO_DECODE_OK);
+}
+
 int main(void)
 {
     {
@@ -433,6 +486,7 @@ int main(void)
         assert(ainekio_control_decode_for_body(invalid, strlen(invalid), &notice) != AINEKIO_DECODE_OK);
     }
     test_host_walk_wire_and_ack_only_samples();
+    test_pose_program_decode_and_lifecycle();
     test_camera_chunk_transfer();
     test_balance_setting_decode();
     test_face_feedback_decode();

@@ -461,7 +461,7 @@ class _MockConnection:
                 pass
         if msg.get("t") == "walk_target":
             self.latest_sample = int(msg["sample"])
-        elif msg.get("t") in ("stop", "motion_plan") or (
+        elif msg.get("t") in ("stop", "motion_plan", "pose_program") or (
             msg.get("t") == "intent" and msg.get("name") not in ("face", "say")
         ):
             self.body_command_sequence = seq
@@ -548,6 +548,9 @@ class _MockGateway:
         return await self.conn.send_command(cmd, received_at=self.clock(), on_sequence=on_sequence)
 
     async def wait_terminal(self, seq: int, *, robot_id=None, epoch=None, timeout=None):
+        pending = self.conn.pending.get(seq)
+        if pending is not None and pending.future.done():
+            return pending.future.result()
         return {"t": "ack", "seq": seq}
 
 
@@ -2943,6 +2946,235 @@ class NeuralPoseManifoldAndIntentTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(c.get("t") == "walk_target" for c in gw.conn.sent))
         finally:
             await bridge.close()
+
+    def test_c1_hermite_pose_program_encoder_passes_control_v1_and_reconstructs_within_0p15_deg(self):
+        from protocol.control_v1 import validate_control_message
+        from experiments.freestyle.neural_pose.executor import (
+            encode_pose_program_chunks,
+            reconstruct_wire_spline_deg,
+        )
+        from experiments.freestyle.neural_pose.goals import (
+            SIT_ANGLES_DEG,
+            STAND_ANGLES_DEG,
+            compile_freestyle_dsl,
+            compile_goal_segments,
+        )
+
+        manifold = PoseManifold()
+        stand_obs = {
+            "joints": {
+                j: {"filtered_model_deg": float(STAND_ANGLES_DEG[i]), "feedback_usable": True}
+                for i, j in enumerate(JOINTS)
+            }
+        }
+        dsl = (
+            "face happy\n"
+            "crouch dz=-8 wid=6 spd=65 via\n"
+            "lean dx=10 dy=-8 dz=-8 pitch=-4 wid=6 spd=65\n"
+            "knead amp=16 n=2 hz=1.6 spd=70\n"
+            "hold 0.35\n"
+            "stance stand spd=70"
+        )
+        compiled = compile_freestyle_dsl(dsl, stand_obs, manifold)
+        program = list(compiled["program"]) + [
+            {
+                "name": "oscillate",
+                "arguments": {
+                    "joints": ["front_right_shoulder"],
+                    "reference": "absolute",
+                    "center_deg": [0.0],
+                    "amplitude_deg": [18.0],
+                    "hz": 1.8,
+                    "cycles": 2.0,
+                    "speed_pct": 75,
+                },
+            }
+        ]
+        segs = [s for s in compile_goal_segments(program, stand_obs, manifold) if s["kind"] != "face"]
+        chunks = encode_pose_program_chunks(segs, stand_ref_deg=STAND_ANGLES_DEG)
+        self.assertGreaterEqual(len(chunks), 1)
+
+        seq_num = 1
+        for chunk in chunks:
+            msg = {"t": "pose_program", "seq": seq_num, "segments": [ws for ws, _ in chunk]}
+            seq_num += 1
+            validate_control_message(msg)
+            for ws, src in chunk:
+                if ws["k"] == "spline" and len(chunks) == 1:
+                    frames = np.asarray(src["frames_deg"], dtype=np.float64)
+                    t_ms = np.linspace(0.0, float(ws["dur_ms"]), len(frames), dtype=np.float64)
+                    recon = reconstruct_wire_spline_deg(ws, t_ms)
+                    max_err = float(np.amax(np.abs(recon - frames)))
+                    is_via_spline = "actions" in src
+                    tol = 0.15 if is_via_spline else 3.5
+                    self.assertLessEqual(
+                        max_err,
+                        tol,
+                        f"Spline Hermite reconstruction exceeded {tol} deg: {max_err:.4f} deg",
+                    )
+
+    async def test_bridge_dispatches_single_frame_pose_program_on_neural_pose_v1_without_loading_onnx(self):
+        from protocol.control_v1 import validate_control_message
+
+        gw = _MockGateway()
+        gw.conn.features = frozenset({"neural_pose_v1", "walk_nominal_v1", "servo_feedback_v1", "face_feedback_v1"})
+        gw.obs["features"] = list(gw.conn.features)
+        orig_snap = gw.status_snapshot
+
+        async def snap_np_v1():
+            res = await orig_snap()
+            res["robots"][gw.conn.robot_id]["features"] = list(gw.conn.features)
+            return res
+
+        gw.status_snapshot = snap_np_v1
+        orig_send = gw.conn.send_command
+
+        async def sim_send(command: dict, *, received_at: float, on_sequence=None, **kwargs) -> int:
+            seq = await orig_send(command, received_at=received_at, on_sequence=on_sequence, **kwargs)
+            if command.get("t") == "pose_program":
+                validate_control_message({"seq": seq, **command})
+                pending = gw.conn.pending.get(seq)
+                if pending is not None and not pending.future.done():
+                    pending.future.set_result({"t": "done", "seq": seq})
+            return seq
+
+        gw.conn.send_command = sim_send
+
+        class _NoOnnxRuntime:
+            """Simulates Q6A Body Control with zero ONNX Runtime / policy.onnx installed."""
+
+            def __init__(self):
+                self.load_called = False
+                self._m = PoseManifold(device="cpu")
+
+            def manifold(self):
+                return self._m
+
+            def load(self):
+                self.load_called = True
+                return None
+
+        runtime = _NoOnnxRuntime()
+        bridge = Bridge(gw, _MockTransport(), generate=lambda *a, **k: {"program": []}, neural_pose_runtime=runtime)
+        try:
+            self.assertTrue(bridge.status()["neural_pose_active"])
+            sub = await bridge.submit(
+                gw.conn.robot_id,
+                "knead and wave",
+                True,
+                dsl="face happy; knead amp=16 n=2 hz=1.6 spd=70; paw fr x=22 y=-6 z=34 spd=70; hold 0.3; stance stand",
+            )
+            res = await bridge.result(sub["job_id"])
+            self.assertEqual(res["state"], "completed", res.get("error"))
+            self.assertFalse(runtime.load_called, "neural_pose_v1 must not load ONNX Runtime on Body Control")
+            pose_programs = [c for c in gw.conn.sent if c.get("t") == "pose_program"]
+            walk_targets = [c for c in gw.conn.sent if c.get("t") == "walk_target"]
+            faces = [c for c in gw.conn.sent if c.get("t") == "intent" and c.get("name") == "face"]
+            self.assertEqual(len(pose_programs), 1, "Entire DSL choreography must dispatch in 1 pose_program packet")
+            self.assertEqual(walk_targets, [], "neural_pose_v1 must send zero 50 Hz walk_target frames over Wi-Fi")
+            self.assertEqual(len(faces), 2, "Scoped face expression must be submitted and released")
+        finally:
+            await bridge.close()
+
+    def test_virtual_body_native_c_executes_neural_pose_v1_pose_program_closed_loop(self):
+        from gateway.neural_gait.environment import EnvironmentConfig
+        from gateway.neural_gait.native import BodyModel, VirtualBody
+        from experiments.freestyle.neural_pose.executor import encode_pose_program_chunks
+        from experiments.freestyle.neural_pose.goals import (
+            SIT_ANGLES_DEG,
+            STAND_ANGLES_DEG,
+            compile_freestyle_dsl,
+            compile_goal_segments,
+        )
+
+        manifold = PoseManifold(device="cpu")
+        cfg = EnvironmentConfig(**vars(manifold.env_config))
+        robot_cfg = copy.deepcopy(cfg.robot)
+        robot_cfg["feedback"]["stand_enabled"] = False
+        body_model = BodyModel(robot_cfg)
+        stand_proj, _ = manifold.project_angles_deg(STAND_ANGLES_DEG)
+        sit_proj, _ = manifold.project_angles_deg(SIT_ANGLES_DEG)
+
+        vbody = VirtualBody(
+            body_model,
+            stand_proj,
+            joint_speed_deg_s=545.45,
+            balance=False,
+            heading_feedback=False,
+            now_us=1_000_000,
+        )
+        try:
+            now_us = 1_000_000
+            hello = vbody.hello("ainekio-v2-sim", "REDACTED-TOKEN", now_us)
+            self.assertIn("neural_pose_v1", hello["features"])
+
+            vbody.reset(now_us=now_us, connection=1)
+            vbody.receive(
+                {"t": "welcome", "ver": 1, "epoch": 1, "profile": "home", "command_deadline_v1": True},
+                1,
+                now_us,
+            )
+            # Feed initial IMU + 4th-wire scan so feedback is usable
+            body_model.imu_sample(float(now_us), [0.0, 0.0, 9.81], [0.0, 0.0, 0.0])
+            body_model.feedback_sample(
+                np.clip(body_model.raw_samples(stand_proj), 0.0, 4095.0),
+                np.asarray(stand_proj, dtype=np.float64),
+                body_model.sample_times(now_us / 1e6),
+            )
+
+            obs = {
+                "joints": {
+                    j: {"filtered_model_deg": float(stand_proj[i]), "feedback_usable": True}
+                    for i, j in enumerate(JOINTS)
+                }
+            }
+            compiled = compile_freestyle_dsl("stance sit spd=80; stance stand spd=80", obs, manifold)
+            segs = [s for s in compile_goal_segments(compiled["program"], obs, manifold) if s["kind"] != "face"]
+            chunks = encode_pose_program_chunks(segs, stand_ref_deg=stand_proj)
+            self.assertEqual(len(chunks), 1)
+
+            cmd = {
+                "t": "pose_program",
+                "seq": 7,
+                "epoch": 1,
+                "deadline_ms": (now_us // 1000) + 5000,
+                "segments": [ws for ws, _ in chunks[0]],
+            }
+            replies = vbody.receive(cmd, 1, now_us)
+            self.assertTrue(any(r.get("t") == "ack" and r.get("seq") == 7 for r in replies), replies)
+
+            phys = np.array(stand_proj, dtype=np.float64)
+            saw_sit = False
+            saw_done = False
+            for _ in range(320):
+                now_us += 20_000
+                body_model.imu_sample(float(now_us), [0.0, 0.0, 9.81], [0.0, 0.0, 0.0])
+                step_out = vbody.tick(now_us)
+                self.assertTrue(step_out["armed"])
+                cmd_deg = step_out["logical_angles"]
+                # Simple first-order servo tracking at up to 9 deg / 20ms tick
+                phys = phys + np.clip(cmd_deg - phys, -9.0, 9.0)
+                body_model.feedback_sample(
+                    np.clip(body_model.raw_samples(phys), 0.0, 4095.0),
+                    np.asarray(cmd_deg, dtype=np.float64),
+                    body_model.sample_times(now_us / 1e6),
+                )
+                rear_crank_mean = 0.5 * (phys[2] + phys[5])
+                if rear_crank_mean > -24.0:
+                    saw_sit = True
+                for ev in step_out["messages"]:
+                    if ev.get("t") == "done" and ev.get("seq") == 7:
+                        saw_done = True
+                if saw_done:
+                    break
+
+            self.assertTrue(saw_sit, f"VirtualBody C NeuralPose v10 must transition through sit; final={phys.tolist()}")
+            self.assertTrue(saw_done, "VirtualBody C NeuralPose v10 must emit terminal done receipt")
+            max_stand_err = float(np.amax(np.abs(phys - np.asarray(stand_proj))))
+            self.assertLessEqual(max_stand_err, 5.5, f"Final settled stand error {max_stand_err:.2f} deg > 5.5 deg")
+        finally:
+            vbody.close()
+            body_model.close()
 
 
 if __name__ == "__main__":

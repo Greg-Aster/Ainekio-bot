@@ -140,6 +140,33 @@ void ainekio_p4_feedback_walk_frame(const ainekio_p4_joint_config_t *mapping,
 {
     (void)ainekio_p4_feedback_frame(mapping,frame);
 }
+void ainekio_p4_feedback_snapshot(ainekio_p4_feedback_snapshot_t *out)
+{
+    memset(out,0,sizeof(*out));
+    out->config.enabled=true;
+    out->config.stand_enabled=shaft_feedback_enabled;
+    out->config.jam_enabled=shaft_jam_enabled;
+    for(unsigned j=0;j<12;j++) {
+        out->config.joint[j].channel=(uint8_t)j;
+        out->config.joint[j].points=3;
+        out->config.joint[j].point[0]=(ainekio_feedback_point_t){260,500};
+        out->config.joint[j].point[1]=(ainekio_feedback_point_t){1760,1650};
+        out->config.joint[j].point[2]=(ainekio_feedback_point_t){3280,2800};
+    }
+}
+void ainekio_p4_feedback_observe(const ainekio_p4_feedback_snapshot_t *sample,
+    const ainekio_p4_joint_config_t *mapping,const uint16_t *targets,
+    ainekio_p4_feedback_observation_t *out)
+{
+    (void)sample;
+    memset(out,0,sizeof(*out));
+    out->measured=body.pose;
+    if(targets)(void)ainekio_p4_joint_unmap_frame(mapping,targets,&out->measured);
+    if(ainekio_p4_feedback_frame(mapping,&out->measured)) {
+        out->measured_mask=0xFFFU;
+        out->usable_mask=0xFFFU;
+    }
+}
 bool ainekio_p4_feedback_check(const ainekio_p4_joint_config_t *mapping,
     const uint16_t *targets,int64_t commanded_us,uint16_t *waiting)
 {
@@ -3191,8 +3218,87 @@ static void standing_catch_recovery_and_compliant_clamp(void)
     puts("Standing catch recovery & post-replan 2 deg compliant clamp: host_nominal hold arming, 1.0 s sag replan under balance trims, unloaded loop cap, contact_entry deadlock escape, and 15 s zero-heat compliant stance passed.");
 }
 
+static void neural_pose_dual_mode_supersession_and_link_loss(void)
+{
+    reset();
+    assert(ainekio_p4_joint_defaults(mapped_joints));
+    leveling_enabled=true;
+    shaft_feedback_enabled=true;
+    shaft_tracking_available=true;
+    shaft_sample_available=true;
+    imu_status.calibration_applied=true;
+    imu_status.attitude.available=imu_status.attitude.fresh=true;
+    imu_status.attitude.orientation_wxyz[0]=1.0f;
+
+    /* 1. Walk (Microduck) -> pose_program (NeuralPose) mutual exclusion + C1 live supersession */
+    ainekio_command_t walk_cmd=command(9100,AINEKIO_INTENT_WALK);
+    walk_cmd.data.intent.data.walk.direction=AINEKIO_WALK_FORWARD;
+    walk_cmd.data.intent.data.walk.steps=0;
+    assert(execute(&walk_cmd)==ESP_OK);
+    advance(100);
+    assert(body.motion.kind==MOTION_WALK);
+
+    const char *prog1_wire =
+        "{\"t\":\"pose_program\",\"seq\":9101,\"segments\":["
+        "{\"k\":\"pose\",\"q_cd\":[0,-2150,-3600,0,-2150,-3600,0,-2150,-3600,0,-2150,-3600],"
+        "\"sup\":15,\"spd\":80,\"dur_ms\":900}"
+        "]}";
+    ainekio_control_message_t msg1;
+    assert(ainekio_control_decode_for_body(prog1_wire,strlen(prog1_wire),&msg1)==AINEKIO_DECODE_OK);
+    assert(execute(&msg1.command)==ESP_OK);
+    ainekio_p4_body_event_t ev;
+    assert(ainekio_p4_body_event(&ev) && !ev.completed && ev.sequence==9100);
+    assert(body.motion.kind==MOTION_NEURAL_POSE && !body.stand_goal_active && !body.balance_hold);
+    advance(120);
+    const unsigned ring_before=body.neural_pose.count;
+    assert(ring_before>=6);
+
+    /* C1 live supersession: new pose_program cancels 9101 while preserving ring history! */
+    const char *prog2_wire =
+        "{\"t\":\"pose_program\",\"seq\":9102,\"segments\":["
+        "{\"k\":\"pose\",\"q_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,0,-546,-6208],"
+        "\"sup\":15,\"spd\":90,\"dur_ms\":500,\"stand\":true},"
+        "{\"k\":\"hold\",\"dur_ms\":100}"
+        "]}";
+    ainekio_control_message_t msg2;
+    assert(ainekio_control_decode_for_body(prog2_wire,strlen(prog2_wire),&msg2)==AINEKIO_DECODE_OK);
+    assert(execute(&msg2.command)==ESP_OK);
+    assert(ainekio_p4_body_event(&ev) && !ev.completed && ev.sequence==9101);
+    assert(body.motion.kind==MOTION_NEURAL_POSE && body.neural_pose.count==ring_before);
+
+    ev=finish(6000);
+    assert(ev.completed && ev.sequence==9102);
+    /* C-side stand_goal_active replanner MUST stay suppressed after NeuralPose completes! */
+    assert(body.motion.kind==MOTION_NONE && !body.stand_goal_active && !body.balance_hold);
+
+    /* 2. Link loss while a paw is lifted (sup = 7 != 15) smoothly plants 4 legs over 0.4 s. */
+    const char *wave_wire =
+        "{\"t\":\"pose_program\",\"seq\":9103,\"segments\":["
+        "{\"k\":\"osc\",\"base_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,800,3200,-1500],"
+        "\"end_cd\":[0,-546,-6208,0,-546,-6208,0,-546,-6208,800,3200,-1500],"
+        "\"amp_cd\":[0,0,0,0,0,0,0,0,0,1500,0,0],"
+        "\"mask\":512,\"hz_milli\":2000,\"cycles_x100\":400,\"sup\":7,\"spd\":85,\"dur_ms\":2000}"
+        "]}";
+    ainekio_control_message_t msg3;
+    assert(ainekio_control_decode_for_body(wave_wire,strlen(wave_wire),&msg3)==AINEKIO_DECODE_OK);
+    assert(execute(&msg3.command)==ESP_OK);
+    advance(160);
+    assert(body.motion.kind==MOTION_NEURAL_POSE && body.neural_pose.active_support_mask==7U);
+    ainekio_p4_body_connection_lost(17);
+    advance(40);
+    assert(body.motion.kind==MOTION_NEURAL_POSE && body.neural_pose.link_loss_settling);
+    assert(body.neural_pose.active_support_mask==15U);
+    advance(440);
+    assert(body.motion.kind==MOTION_NONE);
+    assert(ainekio_p4_body_event(&ev) && !ev.completed && ev.sequence==9103);
+    for(unsigned ch=0;ch<12;ch++)assert(last_written[ch]!=0);
+
+    puts("NeuralPose dual-mode mutual exclusion, C1 live supersession, stand_hold_recover suppression, and 0.4 s 4-leg link-loss plant passed.");
+}
+
 int main(int argc,char **argv)
 {
+    neural_pose_dual_mode_supersession_and_link_loss();
     standing_catch_recovery_and_compliant_clamp();
     thermal_cutoff_isolates_jammed_servo_and_rearms();
     arrival_wait_deadlocks_broken();

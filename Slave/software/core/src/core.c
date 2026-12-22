@@ -9,6 +9,7 @@ static bool command_is_calibration_only(ainekio_command_kind_t kind)
 static bool command_is_movement(const ainekio_command_t *command)
 {
     return command->kind == AINEKIO_COMMAND_MOTION_PLAN ||
+           command->kind == AINEKIO_COMMAND_POSE_PROGRAM ||
            (command->kind == AINEKIO_COMMAND_INTENT &&
             ainekio_intent_is_movement(command->data.intent.kind));
 }
@@ -109,6 +110,7 @@ ainekio_lifecycle_t ainekio_command_lifecycle(const ainekio_command_t *command)
     }
     if (command->kind == AINEKIO_COMMAND_INTENT ||
         command->kind == AINEKIO_COMMAND_MOTION_PLAN ||
+        command->kind == AINEKIO_COMMAND_POSE_PROGRAM ||
         command->kind == AINEKIO_COMMAND_SNAPSHOT) {
         return AINEKIO_LIFECYCLE_ACK_THEN_DONE;
     }
@@ -189,6 +191,7 @@ ainekio_decision_t ainekio_core_accept(ainekio_core_t *core, const ainekio_comma
         }
     } else if (command->kind == AINEKIO_COMMAND_INTENT ||
                command->kind == AINEKIO_COMMAND_MOTION_PLAN ||
+               command->kind == AINEKIO_COMMAND_POSE_PROGRAM ||
                command->kind == AINEKIO_COMMAND_SNAPSHOT) {
         ainekio_core_set_state(core, AINEKIO_STATE_ACTIVE);
     }

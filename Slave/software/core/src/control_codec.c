@@ -8,7 +8,7 @@
 
 #include "ainekio/assets.h"
 
-#define JSON_MAX_TOKENS 512U
+#define JSON_MAX_TOKENS 640U
 #define JSON_MAX_DEPTH 8U
 #define JSON_STRING_BUFFER 192U
 
@@ -20,7 +20,7 @@ typedef enum {
 } json_token_type_t;
 
 typedef struct {
-    json_token_type_t type;
+    uint8_t type;
     uint16_t start;
     uint16_t end;
     int16_t parent;
@@ -60,7 +60,7 @@ static int allocate_token(
     }
     const int index = (int)parser->count++;
     parser->tokens[index] = (json_token_t){
-        .type = type,
+        .type = (uint8_t)type,
         .start = (uint16_t)start,
         .parent = (int16_t)parent,
     };
@@ -641,6 +641,24 @@ static ainekio_decode_result_t required_numbers(const json_parser_t *parser,int 
         return AINEKIO_DECODE_RANGE;
     for(unsigned i=0;i<count;i++)
         if(!token_number(parser,array_get(parser,array,i),&out[i]))return AINEKIO_DECODE_TYPE;
+    return AINEKIO_DECODE_OK;
+}
+
+static ainekio_decode_result_t required_int16_array(const json_parser_t *parser,
+    int object, const char *name, int16_t *out, unsigned count, int64_t lo, int64_t hi)
+{
+    int array = -1;
+    ainekio_decode_result_t result = required_token(parser, object, name, &array);
+    if (result != AINEKIO_DECODE_OK) return result;
+    if (parser->tokens[array].type != JSON_TOKEN_ARRAY) return AINEKIO_DECODE_TYPE;
+    if (parser->tokens[array].children != count) return AINEKIO_DECODE_RANGE;
+    for (unsigned i = 0; i < count; ++i) {
+        int64_t v = 0;
+        if (!token_integer(parser, array_get(parser, array, (uint16_t)i), &v))
+            return AINEKIO_DECODE_TYPE;
+        if (v < lo || v > hi) return AINEKIO_DECODE_RANGE;
+        out[i] = (int16_t)v;
+    }
     return AINEKIO_DECODE_OK;
 }
 
@@ -1696,7 +1714,7 @@ static ainekio_decode_result_t decode_control(
         "hello", "err", "welcome", "intent", "stop", "motion_plan", "tts", "cam", "snap",
         "mic", "wake", "profile", "state", "ping", "mode", "servo", "limits",
         "pose_save", "cal_save", "ack", "nak", "done", "cancelled", "status",
-        "event", "cam_meta", "pong", "calibration", "storage", "motion_speed", "robot_settings", "speaker", "balance", "walk_target",
+        "event", "cam_meta", "pong", "calibration", "storage", "motion_speed", "robot_settings", "speaker", "balance", "walk_target", "pose_program",
     };
     size_t kind = sizeof(types) / sizeof(types[0]);
     for (size_t index = 0U; index < sizeof(types) / sizeof(types[0]); ++index) {
@@ -1714,9 +1732,150 @@ static ainekio_decode_result_t decode_control(
     if ((message->kind == AINEKIO_MESSAGE_BODY_CALIBRATION || message->kind == AINEKIO_MESSAGE_STORAGE ||
          message->kind == AINEKIO_MESSAGE_MOTION_SPEED || message->kind == AINEKIO_MESSAGE_ROBOT_SETTINGS ||
          message->kind == AINEKIO_MESSAGE_SPEAKER || message->kind == AINEKIO_MESSAGE_BALANCE ||
-         message->kind == AINEKIO_MESSAGE_WALK_TARGET) &&
+         message->kind == AINEKIO_MESSAGE_WALK_TARGET || message->kind == AINEKIO_MESSAGE_POSE_PROGRAM) &&
         !body_extensions) return AINEKIO_DECODE_VALUE;
     switch (message->kind) {
+    case AINEKIO_MESSAGE_POSE_PROGRAM: {
+        result = decode_simple_command(&parser, root, message, AINEKIO_COMMAND_POSE_PROGRAM);
+        if (result != AINEKIO_DECODE_OK) return result;
+        int segs_tok = -1;
+        result = required_token(&parser, root, "segments", &segs_tok);
+        if (result != AINEKIO_DECODE_OK) return result;
+        if (parser.tokens[segs_tok].type != JSON_TOKEN_ARRAY) return AINEKIO_DECODE_TYPE;
+        const uint16_t seg_count = parser.tokens[segs_tok].children;
+        if (seg_count < 1U || seg_count > AINEKIO_POSE_PROGRAM_MAX_SEGMENTS)
+            return AINEKIO_DECODE_RANGE;
+        ainekio_pose_program_t *prog = &message->command.data.pose_program;
+        prog->segment_count = (uint8_t)seg_count;
+        prog->knot_count = 0U;
+
+        for (uint16_t s = 0U; s < seg_count; ++s) {
+            const int seg_obj = array_get(&parser, segs_tok, s);
+            if (seg_obj < 0 || parser.tokens[seg_obj].type != JSON_TOKEN_OBJECT)
+                return AINEKIO_DECODE_TYPE;
+            char kind_str[12];
+            result = required_string(&parser, seg_obj, "k", kind_str, sizeof(kind_str), 3U, 8U);
+            if (result != AINEKIO_DECODE_OK) return result;
+            ainekio_pose_segment_t *seg = &prog->segments[s];
+
+            if (strcmp(kind_str, "pose") == 0) {
+                seg->kind = AINEKIO_POSE_SEGMENT_POSE;
+                int64_t sup = 0, spd = 0, dur = 0;
+                bool is_stand = false, from_nonstand = false;
+                result = required_int16_array(&parser, seg_obj, "q_cd", seg->target_cd,
+                    AINEKIO_BODY_JOINT_COUNT, -32000, 32000);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "sup", 1, 15, &sup);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "spd", 10, 100, &spd);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "dur_ms", 20, 30000, &dur);
+                if (result == AINEKIO_DECODE_OK) result = optional_boolean(&parser, seg_obj, "stand", false, &is_stand);
+                if (result == AINEKIO_DECODE_OK) result = optional_boolean(&parser, seg_obj, "from_nonstand", false, &from_nonstand);
+                if (result != AINEKIO_DECODE_OK) return result;
+                seg->support_mask = (uint8_t)sup;
+                seg->speed_pct = (uint8_t)spd;
+                seg->duration_ms = (uint32_t)dur;
+                seg->flags = (uint8_t)((is_stand ? AINEKIO_POSE_FLAG_STAND : 0U) |
+                                       (from_nonstand ? AINEKIO_POSE_FLAG_FROM_NONSTANDING : 0U));
+            } else if (strcmp(kind_str, "spline") == 0) {
+                seg->kind = AINEKIO_POSE_SEGMENT_SPLINE;
+                int64_t spd = 0, dur = 0;
+                bool settle = true, is_stand = false;
+                result = required_integer(&parser, seg_obj, "spd", 10, 100, &spd);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "dur_ms", 20, 30000, &dur);
+                if (result == AINEKIO_DECODE_OK) result = optional_boolean(&parser, seg_obj, "settle", true, &settle);
+                if (result == AINEKIO_DECODE_OK) result = optional_boolean(&parser, seg_obj, "stand", false, &is_stand);
+                if (result != AINEKIO_DECODE_OK) return result;
+
+                int t_arr = -1, sup_arr = -1, q_arr = -1, m_arr = -1;
+                if (required_token(&parser, seg_obj, "t_ms", &t_arr) != AINEKIO_DECODE_OK ||
+                    required_token(&parser, seg_obj, "sup", &sup_arr) != AINEKIO_DECODE_OK ||
+                    required_token(&parser, seg_obj, "q_cd", &q_arr) != AINEKIO_DECODE_OK ||
+                    required_token(&parser, seg_obj, "m_dps_x10", &m_arr) != AINEKIO_DECODE_OK)
+                    return AINEKIO_DECODE_MISSING;
+                if (parser.tokens[t_arr].type != JSON_TOKEN_ARRAY ||
+                    parser.tokens[sup_arr].type != JSON_TOKEN_ARRAY ||
+                    parser.tokens[q_arr].type != JSON_TOKEN_ARRAY ||
+                    parser.tokens[m_arr].type != JSON_TOKEN_ARRAY)
+                    return AINEKIO_DECODE_TYPE;
+
+                const uint16_t k_cnt = parser.tokens[t_arr].children;
+                if (k_cnt < 2U || (unsigned)prog->knot_count + (unsigned)k_cnt > AINEKIO_POSE_PROGRAM_MAX_KNOTS)
+                    return AINEKIO_DECODE_RANGE;
+                if (parser.tokens[sup_arr].children != k_cnt ||
+                    parser.tokens[q_arr].children != k_cnt * AINEKIO_BODY_JOINT_COUNT ||
+                    parser.tokens[m_arr].children != k_cnt * AINEKIO_BODY_JOINT_COUNT)
+                    return AINEKIO_DECODE_RANGE;
+
+                seg->knot_offset = prog->knot_count;
+                seg->knot_count = (uint8_t)k_cnt;
+                int64_t prev_t = -1;
+                for (uint16_t k = 0U; k < k_cnt; ++k) {
+                    int64_t tk = 0, sk = 0;
+                    if (!token_integer(&parser, array_get(&parser, t_arr, k), &tk) ||
+                        !token_integer(&parser, array_get(&parser, sup_arr, k), &sk))
+                        return AINEKIO_DECODE_TYPE;
+                    if (tk < 0 || tk > 30000 || sk < 1 || sk > 15) return AINEKIO_DECODE_RANGE;
+                    if ((k == 0U && tk != 0) || (k > 0U && tk <= prev_t)) return AINEKIO_DECODE_VALUE;
+                    prev_t = tk;
+                    ainekio_pose_knot_t *dst_k = &prog->knots[prog->knot_count + k];
+                    dst_k->t_ms = (uint16_t)tk;
+                    dst_k->support_mask = (uint8_t)sk;
+                    for (uint16_t j = 0U; j < AINEKIO_BODY_JOINT_COUNT; ++j) {
+                        int64_t qv = 0, mv = 0;
+                        const uint16_t flat_idx = (uint16_t)(k * AINEKIO_BODY_JOINT_COUNT + j);
+                        if (!token_integer(&parser, array_get(&parser, q_arr, flat_idx), &qv) ||
+                            !token_integer(&parser, array_get(&parser, m_arr, flat_idx), &mv))
+                            return AINEKIO_DECODE_TYPE;
+                        if (qv < -32000 || qv > 32000 || mv < -32000 || mv > 32000)
+                            return AINEKIO_DECODE_RANGE;
+                        dst_k->q_cd[j] = (int16_t)qv;
+                        dst_k->m_dps_x10[j] = (int16_t)mv;
+                    }
+                }
+                if (prev_t != dur) return AINEKIO_DECODE_VALUE;
+                prog->knot_count = (uint8_t)(prog->knot_count + k_cnt);
+                seg->support_mask = prog->knots[prog->knot_count - 1U].support_mask;
+                seg->speed_pct = (uint8_t)spd;
+                seg->duration_ms = (uint32_t)dur;
+                seg->flags = (uint8_t)((settle ? AINEKIO_POSE_FLAG_SETTLE : 0U) |
+                                       (is_stand ? AINEKIO_POSE_FLAG_STAND : 0U));
+            } else if (strcmp(kind_str, "osc") == 0) {
+                seg->kind = AINEKIO_POSE_SEGMENT_OSC;
+                int64_t mask = 0, hz = 0, cyc = 0, sup = 0, spd = 0, dur = 0;
+                result = required_int16_array(&parser, seg_obj, "base_cd", seg->base_cd,
+                    AINEKIO_BODY_JOINT_COUNT, -32000, 32000);
+                if (result == AINEKIO_DECODE_OK)
+                    result = required_int16_array(&parser, seg_obj, "end_cd", seg->target_cd,
+                        AINEKIO_BODY_JOINT_COUNT, -32000, 32000);
+                if (result == AINEKIO_DECODE_OK)
+                    result = required_int16_array(&parser, seg_obj, "amp_cd", seg->amp_cd,
+                        AINEKIO_BODY_JOINT_COUNT, -32000, 32000);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "mask", 1, 4095, &mask);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "hz_milli", 100, 6000, &hz);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "cycles_x100", 10, 5000, &cyc);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "sup", 1, 15, &sup);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "spd", 10, 100, &spd);
+                if (result == AINEKIO_DECODE_OK) result = required_integer(&parser, seg_obj, "dur_ms", 20, 30000, &dur);
+                if (result != AINEKIO_DECODE_OK) return result;
+                seg->osc_mask = (uint16_t)mask;
+                seg->hz_milli = (uint16_t)hz;
+                seg->cycles_x100 = (uint16_t)cyc;
+                seg->support_mask = (uint8_t)sup;
+                seg->speed_pct = (uint8_t)spd;
+                seg->duration_ms = (uint32_t)dur;
+            } else if (strcmp(kind_str, "hold") == 0) {
+                seg->kind = AINEKIO_POSE_SEGMENT_HOLD;
+                int64_t dur = 0;
+                result = required_integer(&parser, seg_obj, "dur_ms", 20, 30000, &dur);
+                if (result != AINEKIO_DECODE_OK) return result;
+                seg->duration_ms = (uint32_t)dur;
+                seg->speed_pct = 50U;
+                seg->support_mask = 0xFU;
+            } else {
+                return AINEKIO_DECODE_VALUE;
+            }
+        }
+        return AINEKIO_DECODE_OK;
+    }
     case AINEKIO_MESSAGE_WALK_TARGET: {
         result=decode_simple_command(&parser,root,message,AINEKIO_COMMAND_WALK_TARGET);
         ainekio_walk_target_t *target=&message->command.data.walk_target;

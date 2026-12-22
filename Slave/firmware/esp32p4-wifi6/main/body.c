@@ -8,10 +8,14 @@
 #include "trajectory_program.h"
 #include "ainekio/v2_walk.h"
 #include "ainekio/v2_microduck.h"
+#include "ainekio/v2_neural_pose.h"
 #include "ainekio/v2_limits.h"
 #include "ainekio/v2_posture.h"
 #include "ainekio/v2_balance.h"
 #include "ainekio/p4_imu.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 #include <stdatomic.h>
 #include "ainekio/p4_media.h"
@@ -28,13 +32,14 @@
 typedef struct {
     uint64_t generation, deadline;
     uint32_t serial;
-    bool home, prepare, hold, execute, freestyle, walk_target;
+    bool home, prepare, hold, execute, freestyle, walk_target, pose_program;
     uint64_t connection;
     uint32_t sequence;
     union {
         ainekio_intent_t intent;
         ainekio_motion_plan_t plan;
         ainekio_walk_target_t nominal;
+        ainekio_pose_program_t pose_prog;
     };
     uint8_t channel;
     uint16_t pulses[AINEKIO_PCA_BODY_CHANNELS];
@@ -231,7 +236,7 @@ esp_err_t ainekio_p4_body_move(uint64_t generation, uint8_t channel, uint16_t pu
     return submit(&request);
 }
 
-typedef enum { MOTION_NONE, MOTION_POSE, MOTION_WALK, MOTION_CLIP, MOTION_FREESTYLE } motion_kind_t;
+typedef enum { MOTION_NONE, MOTION_POSE, MOTION_WALK, MOTION_CLIP, MOTION_FREESTYLE, MOTION_NEURAL_POSE } motion_kind_t;
 #define GROUNDED_ALIGN_US UINT64_C(500000)
 #define ARRIVAL_WAIT_TIMEOUT_US UINT64_C(800000)
 #define STAND_MAX_REPLANS 2U
@@ -279,7 +284,7 @@ typedef struct {
     ainekio_v2_clip_player_t clip_player;
     ainekio_p4_curve_program_t *curve;
     uint64_t clip_updated_us, clip_commanded_us;
-    bool clip_pending_write, clip_timed_out;
+    bool clip_pending_write, clip_timed_out, link_loss_triggered;
     float entry_rate;
     const char *face_command;
     uint64_t face_elapsed_us;
@@ -334,7 +339,14 @@ typedef struct {
     ainekio_v2_frame_t balance_target;
     ainekio_v2_balance_tracking_t balance_tracking;
     bool balance_target_valid, balance_tracking_available, balance_tracking_active;
-    ainekio_v2_microduck_state_t microduck;
+    /* Strictly mutually exclusive 50 Hz neural controllers in output_task:
+     * MOTION_WALK uses microduck; MOTION_NEURAL_POSE uses neural_pose. */
+    union {
+        ainekio_v2_microduck_state_t microduck;
+        ainekio_v2_neural_pose_state_t neural_pose;
+    };
+    ainekio_p4_joint_config_t neural_pose_mapping[AINEKIO_BODY_JOINT_COUNT];
+    bool neural_pose_manifold_ready;
     ainekio_v2_frame_t microduck_reference;
     ainekio_v2_frame_t microduck_prev_pose;
     float microduck_feet[4][3];
@@ -347,6 +359,7 @@ typedef struct {
 } body_state_t;
 static body_state_t body;
 static ainekio_v2_microduck_model_t *microduck_ram_model;
+static ainekio_v2_neural_pose_model_t *neural_pose_ram_model;
 /* Only output_task prepares/replaces motions. Keep its candidate separate from
  * the active motion so rejected requests preserve it, without putting the
  * complete planners and motion-plan union on the 16 KiB output stack. */
@@ -421,7 +434,8 @@ static void publish_execution(uint64_t now,bool sampling,bool manual)
 {
     ainekio_p4_execution_t *execution=&body.execution;
     if(sampling && body.motion.kind!=MOTION_NONE) {
-        const char *command=body.motion.kind==MOTION_FREESTYLE?"motion_plan":body.motion.face_command;
+        const char *command=body.motion.kind==MOTION_FREESTYLE?"motion_plan":
+            (body.motion.kind==MOTION_NEURAL_POSE?"pose_program":body.motion.face_command);
         const uint64_t written=esp_timer_get_time();
         if(!execution->command || execution->connection!=body.motion.connection ||
            execution->sequence!=body.motion.sequence ||
@@ -429,7 +443,8 @@ static void publish_execution(uint64_t now,bool sampling,bool manual)
         execution->command=command;execution->sequence=body.motion.sequence;
         execution->connection=body.motion.connection;
         execution->activity=body.motion.kind==MOTION_WALK?"locomotion":
-            body.motion.kind==MOTION_CLIP?"clip":body.motion.kind==MOTION_FREESTYLE?"freestyle":"pose";
+            body.motion.kind==MOTION_CLIP?"clip":body.motion.kind==MOTION_FREESTYLE?"freestyle":
+            body.motion.kind==MOTION_NEURAL_POSE?"neural_pose":"pose";
         execution->phase=body.motion.posture_replanning?"replanning":
             body.motion.entering?"entry":"motion";
         execution->sampled_us=written;
@@ -580,6 +595,8 @@ bool ainekio_p4_body_supports(const ainekio_command_t *command)
 {
     if (!command) return false;
     if(command->kind==AINEKIO_COMMAND_WALK_TARGET || command->kind==AINEKIO_COMMAND_STOP)return true;
+    if (command->kind == AINEKIO_COMMAND_POSE_PROGRAM)
+        return ainekio_v2_neural_pose_program_valid(&command->data.pose_program);
     if (command->kind == AINEKIO_COMMAND_MOTION_PLAN)
         return command->data.motion_plan.joint_map_version == AINEKIO_V2_JOINT_MAP_VERSION &&
             (command->data.motion_plan.target_control || command->data.motion_plan.trajectory_token[0]);
@@ -610,6 +627,10 @@ esp_err_t ainekio_p4_body_execute(uint64_t generation, uint64_t connection,
     } else if(command->kind==AINEKIO_COMMAND_WALK_TARGET) {
         request.walk_target=true;request.execute=false;
         request.nominal=command->data.walk_target;
+    } else if (command->kind == AINEKIO_COMMAND_POSE_PROGRAM) {
+        request.pose_program = true;
+        request.execute = false;
+        request.pose_prog = command->data.pose_program;
     }
     return submit(&request);
 }
@@ -1241,6 +1262,7 @@ static esp_err_t start_motion_with_curve(const body_request_t *request, uint64_t
     body.listen.active = false; /* Enter the new motion from the actual cue pose. */
     body.motion = *next;
     if(next->kind==MOTION_WALK && !next->walk.host_nominal) {
+        body.neural_pose_manifold_ready = false;
         ainekio_v2_microduck_reset(&body.microduck);
         if(intent.data.walk.steps)
             body.motion.walk.end_phase=(double)intent.data.walk.steps;
@@ -1293,6 +1315,178 @@ static esp_err_t start_curve(const body_request_t *request,uint64_t now)
     const esp_err_t result=start_motion_with_curve(request,now,curve);
     if(result!=ESP_OK)ainekio_p4_curve_free(curve);
     return result;
+}
+
+static bool ensure_neural_pose_manifold(const ainekio_p4_calibration_t *calibration,
+    const ainekio_p4_feedback_snapshot_t *fb_snap)
+{
+    if (body.neural_pose_manifold_ready &&
+        !memcmp(body.neural_pose_mapping, calibration->joints, sizeof(body.neural_pose_mapping)) &&
+        body.neural_pose.manifold.valid) {
+        return true;
+    }
+    ainekio_v2_neural_pose_joint_cal_t cal[AINEKIO_BODY_JOINT_COUNT];
+    for (unsigned j = 0; j < AINEKIO_BODY_JOINT_COUNT; ++j) {
+        cal[j] = (ainekio_v2_neural_pose_joint_cal_t){
+            .home_cd = calibration->joints[j].home_cd,
+            .home_us = calibration->joints[j].home_us,
+            .us_per_degree = calibration->joints[j].us_per_degree,
+            .invert = calibration->joints[j].invert,
+        };
+        if (fb_snap && ainekio_feedback_calibrated(&fb_snap->config.joint[j]) &&
+            fb_snap->config.joint[j].point[0].pulse_us > 0U &&
+            fb_snap->config.joint[j].point[2].pulse_us > fb_snap->config.joint[j].point[0].pulse_us) {
+            cal[j].target_min_us = fb_snap->config.joint[j].point[0].pulse_us;
+            cal[j].target_max_us = fb_snap->config.joint[j].point[2].pulse_us;
+        }
+    }
+    if (!ainekio_v2_neural_pose_manifold_init(&body.neural_pose.manifold, cal, 4.88)) {
+        body.neural_pose_manifold_ready = false;
+        return false;
+    }
+    memcpy(body.neural_pose_mapping, calibration->joints, sizeof(body.neural_pose_mapping));
+    body.neural_pose_manifold_ready = true;
+    return true;
+}
+
+static esp_err_t start_pose_program(const body_request_t *request, uint64_t now)
+{
+    const ainekio_pose_program_t *prog = &request->pose_prog;
+    if (!ainekio_v2_neural_pose_program_valid(prog)) return ESP_ERR_INVALID_ARG;
+    if (uxQueueSpacesAvailable(events) < 2) return ESP_ERR_NO_MEM;
+    const ainekio_p4_calibration_t calibration = ainekio_p4_calibration();
+    if (!calibration.valid || !calibration.profile_confirmed) return ESP_ERR_INVALID_STATE;
+    ainekio_pca9685_t *output = ainekio_p4_output();
+    const ainekio_pca_status_t status = ainekio_pca_status(output);
+    const uint16_t active_cutoff = cooled_thermal_cutoff_mask(now);
+
+    const bool was_neural_pose = (body.motion.kind == MOTION_NEURAL_POSE &&
+        status.armed && body.pose_valid &&
+        !memcmp(body.pose_mapping, calibration.joints, sizeof(body.pose_mapping)));
+
+    ainekio_v2_walk_pose_t stand_pose = {0};
+    if (!ainekio_v2_walk_pose(0, (ainekio_v2_walk_controls_t){0, 1}, &stand_pose) ||
+        !fit_motion_frame(&stand_pose.frame))
+        return ESP_ERR_INVALID_ARG;
+    ainekio_v2_frame_t from = stand_pose.frame;
+    if (body.pose_valid && !memcmp(body.pose_mapping, calibration.joints, sizeof(body.pose_mapping))) {
+        from = body.pose;
+        if (status.armed && any_pulses(body.pulses))
+            seed_zero_channels(&calibration, body.pulses, &stand_pose.frame, &from, NULL);
+    } else {
+        (void)ainekio_p4_feedback_frame(calibration.joints, &from);
+        if (!fit_motion_frame(&from)) from = stand_pose.frame;
+    }
+    uint16_t pulses[AINEKIO_PCA_BODY_CHANNELS];
+    if (!motion_pulses(&from, pulses) || !any_pulses(pulses)) return ESP_ERR_INVALID_ARG;
+    apply_thermal_cutoff_mask(active_cutoff, calibration.joints, pulses);
+
+    ainekio_p4_feedback_snapshot_t fb_snap;
+    ainekio_p4_feedback_snapshot(&fb_snap);
+    ainekio_p4_feedback_observation_t fb_obs;
+    ainekio_p4_feedback_observe(&fb_snap, calibration.joints,
+        (status.armed && any_pulses(body.pulses)) ? body.pulses : pulses, &fb_obs);
+
+    if (!was_neural_pose) {
+        memset(&body.neural_pose, 0, sizeof(body.neural_pose));
+        body.neural_pose_manifold_ready = false;
+    }
+    if (!ensure_neural_pose_manifold(&calibration, &fb_snap)) return ESP_ERR_INVALID_ARG;
+
+    ainekio_pca_result_t result = status.armed ? AINEKIO_PCA_OK :
+        ainekio_pca_recover(output, request->generation);
+    if (result == AINEKIO_PCA_OK && !was_neural_pose) {
+        result = status.armed ? ainekio_pca_write_frame(output, request->generation, pulses) :
+            ainekio_pca_arm(output, request->generation, pulses);
+    }
+    if (result != AINEKIO_PCA_OK) return ESP_ERR_INVALID_STATE;
+
+    if (!ainekio_v2_neural_pose_program_start(&body.neural_pose, prog, &from,
+            fb_obs.usable_mask, &fb_obs.measured, (double)now * 1e-6, was_neural_pose))
+        return ESP_ERR_INVALID_ARG;
+
+    commit_thermal_cutoff_mask(active_cutoff);
+    finish_motion(false, ESP_OK);
+    body.motion = (motion_t){
+        .kind = MOTION_NEURAL_POSE,
+        .connection = request->connection,
+        .sequence = request->sequence,
+        .started = now,
+        .playback_rate = 1.F,
+        .requested_rate = 1.F,
+        .face_command = "pose_program",
+        .face_revision = body.motion.face_revision + 1,
+    };
+    /* Suppress C-side stand_hold_recover / balance_hold while NeuralPose owns
+     * posture; jam_enabled I^2t thermal cutoff stays armed in output_step. */
+    body.stand_goal_active = false;
+    body.stand_hold_replans = 0;
+    body.balance_hold = false;
+    body.balance_settled = false;
+    body.balance_target_valid = false;
+    body.balance_tracking_active = false;
+    body.balance = (ainekio_v2_balance_t){0};
+    body.listen.active = false;
+    body.active = true;
+    body.ramping = false;
+    body.generation = request->generation;
+    if (!was_neural_pose) {
+        body.last_frame = esp_timer_get_time();
+        body.next_frame = body.last_frame + UINT64_C(20000);
+        memcpy(body.pulses, pulses, sizeof(pulses));
+        retain_pose(&from, &calibration);
+        publish(body.pulses);
+    }
+    publish_execution(body.last_frame, true, false);
+    publish_motion();
+    return ESP_OK;
+}
+
+static esp_err_t neural_pose_frame(uint64_t now, bool *complete, ainekio_v2_frame_t *sampled)
+{
+    motion_t *motion = &body.motion;
+    const ainekio_p4_calibration_t mapping = ainekio_p4_calibration();
+    ainekio_p4_feedback_snapshot_t fb_snap;
+    ainekio_p4_feedback_snapshot(&fb_snap);
+    if (!ensure_neural_pose_manifold(&mapping, &fb_snap)) return ESP_ERR_INVALID_STATE;
+
+    ainekio_p4_feedback_observation_t fb_obs;
+    ainekio_p4_feedback_observe(&fb_snap, mapping.joints, body.pulses, &fb_obs);
+
+    const ainekio_p4_imu_status_t imu = ainekio_p4_imu_status();
+    const bool imu_ok = usable_attitude(&imu);
+    float accel[3] = {0.F, 0.F, 9.81F};
+    if (imu_ok &&
+        isfinite(imu.attitude.acceleration_m_s2[0]) &&
+        isfinite(imu.attitude.acceleration_m_s2[1]) &&
+        isfinite(imu.attitude.acceleration_m_s2[2]) &&
+        (imu.attitude.acceleration_m_s2[0] != 0.F ||
+         imu.attitude.acceleration_m_s2[1] != 0.F ||
+         imu.attitude.acceleration_m_s2[2] != 0.F)) {
+        memcpy(accel, imu.attitude.acceleration_m_s2, sizeof(accel));
+    }
+
+    const ainekio_v2_neural_pose_model_t *active_model =
+        neural_pose_ram_model ? neural_pose_ram_model : &ainekio_v2_neural_pose_default_model;
+    ainekio_v2_frame_t frame = body.pose;
+    if (!ainekio_v2_neural_pose_program_tick(&body.neural_pose, active_model,
+            (double)now * 1e-6, &fb_obs.measured, fb_obs.usable_mask, imu_ok,
+            imu.attitude.orientation_wxyz, imu.attitude.angular_rate_rad_s, accel,
+            &frame, complete))
+        return ESP_ERR_INVALID_ARG;
+
+    body.balance = (ainekio_v2_balance_t){0};
+    body.balance_target_valid = body.balance_tracking_active = false;
+    frame.geometry_id = ainekio_v2_walk_geometry_id;
+    frame.phase = *complete ? AINEKIO_V2_COMPLETE : AINEKIO_V2_CLIP;
+    if (!fit_motion_frame(&frame) || !motion_pulses(&frame, body.pulses))
+        return ESP_ERR_INVALID_ARG;
+    const double dt = now > body.last_frame ? (double)(now - body.last_frame) * 1e-6 : 0.02;
+    for (unsigned j = 0; j < AINEKIO_BODY_JOINT_COUNT; ++j)
+        frame.velocity[j] = dt > 1e-4 ? (float)((frame.position[j] - body.pose.position[j]) / dt) : 0.F;
+    motion->face_elapsed_us = now >= motion->started ? now - motion->started : 0U;
+    *sampled = frame;
+    return ESP_OK;
 }
 
 static esp_err_t start_freestyle(const body_request_t *request, uint64_t now)
@@ -1706,6 +1900,8 @@ static esp_err_t motion_frame(uint64_t now, bool *complete, ainekio_v2_frame_t *
         motion->startup_entry=false;
         return entry_finished(motion,now,sampled,complete);
     }
+    if(motion->kind==MOTION_NEURAL_POSE)
+        return neural_pose_frame(now,complete,sampled);
     if(motion->kind==MOTION_FREESTYLE && !motion->curve)
         return freestyle_frame(now,complete,sampled);
     if(motion->startup_entry && !motion->contact_entry) {
@@ -2222,6 +2418,12 @@ static bool output_step(uint64_t now)
        !body.motion.walk.stopping && !body.motion.walk.complete)
         (void)ainekio_v2_walk_update(&body.motion.walk,
             (ainekio_v2_walk_controls_t){0.,body.motion.walk.target.motion_rate});
+    if(body.motion.kind==MOTION_NEURAL_POSE && body.motion.connection &&
+       body.motion.connection<=lost && !body.motion.link_loss_triggered) {
+        body.motion.link_loss_triggered=true;
+        if(!ainekio_v2_neural_pose_program_link_loss(&body.neural_pose,(double)now*1e-6))
+            finish_motion(false,ESP_OK);
+    }
     const uint64_t frame_started=esp_timer_get_time();
     if(body.motion.kind==MOTION_NONE)stand_hold_recover(now);
     const ainekio_p4_calibration_t feedback_mapping=ainekio_p4_calibration();
@@ -2377,7 +2579,7 @@ static bool output_step(uint64_t now)
             }
         }
     }
-    if (complete) finish_motion(true, ESP_OK);
+    if (complete) finish_motion(!body.motion.link_loss_triggered, ESP_OK);
     if (body.pending_home && !body.ramping) {
         const body_result_t finished = {.serial=body.pending_home, .result=ESP_OK};
         xQueueOverwrite(results, &finished);
@@ -2444,7 +2646,7 @@ static esp_err_t process_request(const body_request_t *request, uint64_t now)
         return ESP_ERR_INVALID_STATE;
     if(request->walk_target)return accept_walk_target(request);
     ainekio_p4_body_activity();
-    if(!request->hold)rest_eligible=request->execute || request->freestyle;
+    if(!request->hold)rest_eligible=request->execute || request->freestyle || request->pose_program;
     if (request->hold) {
         const bool was_host_nominal = body.motion.kind == MOTION_WALK && body.motion.walk.host_nominal;
         body.listen.active = false;
@@ -2461,6 +2663,7 @@ static esp_err_t process_request(const body_request_t *request, uint64_t now)
     const ainekio_p4_system_status_t system = ainekio_p4_system_status();
     if (!request->prepare && (system.restart_pending || system.state == AINEKIO_STATE_DOZING ||
                              system.state == AINEKIO_STATE_DEEP_SLEEP)) return ESP_ERR_INVALID_STATE;
+    if (request->pose_program) return start_pose_program(request, now);
     if (request->freestyle) return start_freestyle(request, now);
     if (request->execute) return start_motion(request, now);
     if (request->prepare && status.armed) return ESP_ERR_INVALID_STATE;
@@ -2586,9 +2789,24 @@ esp_err_t ainekio_p4_body_start(void)
     } else esp_timer_stop(rest_timer);
     memset(execution_history,0,sizeof execution_history);execution_history_next=0;
     if (!microduck_ram_model) {
+#ifdef ESP_PLATFORM
+        microduck_ram_model = heap_caps_aligned_alloc(
+            16, sizeof(*microduck_ram_model), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
         microduck_ram_model = malloc(sizeof(*microduck_ram_model));
+#endif
         if (microduck_ram_model)
             memcpy(microduck_ram_model, &ainekio_v2_microduck_default_model, sizeof(*microduck_ram_model));
+    }
+    if (!neural_pose_ram_model) {
+#ifdef ESP_PLATFORM
+        neural_pose_ram_model = heap_caps_aligned_alloc(
+            16, sizeof(*neural_pose_ram_model), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+        neural_pose_ram_model = malloc(sizeof(*neural_pose_ram_model));
+#endif
+        if (neural_pose_ram_model)
+            memcpy(neural_pose_ram_model, &ainekio_v2_neural_pose_default_model, sizeof(*neural_pose_ram_model));
     }
     requests = xQueueCreate(1, sizeof(body_request_t));
     results = xQueueCreate(1, sizeof(body_result_t));

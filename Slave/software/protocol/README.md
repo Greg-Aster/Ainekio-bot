@@ -6,7 +6,7 @@
 
 | File | Responsibility |
 | --- | --- |
-| `schemas/control-v1.schema.json` | Language-neutral JSON control schema (`hello`, `welcome`, `intent`, `motion_plan`, `calibration`, `balance`, `motion_speed`, `storage`, `speaker`, `mic`, `wake`, `cam`, `snap`, `ping`/`pong`, `ack`/`nak`, `done`, `event`, `status`). Semantic invariants beyond JSON Schema are named in `x-ainekio-rules`. |
+| `schemas/control-v1.schema.json` | Language-neutral JSON control schema (`hello`, `welcome`, `intent`, `pose_program`, `motion_plan`, `calibration`, `balance`, `motion_speed`, `storage`, `speaker`, `mic`, `wake`, `cam`, `snap`, `ping`/`pong`, `ack`/`nak`, `done`, `event`, `status`). Semantic invariants beyond JSON Schema are named in `x-ainekio-rules`. |
 | `control_v1.py` | Host Python validator enforcing both JSON Schema and `x-ainekio-rules`. Validation failures raise `ProtocolValidationError` without partial command execution. |
 | `schemas/binary-v1.json` & `binary_helpers/frame_v1.py` | Five-byte binary media header (`type`, 32-bit counter), frame types (`0x01` PCM audio, `0x02` complete JPEG, `0x03` chunked JPEG), direction rules, and payload bounds. |
 | `joints_v2.py` | Canonical 12-joint V2 ordering: rear-left (`0–2`), rear-right (`3–5`), front-left (`6–8`), front-right (`9–11`), each `[shoulder, carrier, crank]`. |
@@ -42,6 +42,21 @@ Firmware advertising `motion_plan_v2` accepts 12-joint `motion_plan` packets usi
   {"t":"balance","op":"calibrate_gyro","seq":78}
   ```
   Persists self-leveling `enabled` (default `true`) plus nonnegative `strength`/`damping` multipliers (default `1.0`) and `roll_deg`/`pitch_deg` target attitude offsets without starting or stopping motion. `calibrate_gyro` averages 256 stationary raw IMU samples into `p4_imu/cal_v1` gyro bias and reports progress via `status.balance.gyro_calibration`. `balance_feedback_v1` exposes modeled leg `extension_mm` and `joint_delta_deg` relative to the nominal pose.
+
+## On-Chip 50 Hz NeuralPose (`neural_pose_v1` / `pose_program`)
+
+Firmware advertising `neural_pose_v1` runs the full `[1290 -> 512 -> 256 -> 128 -> 12]` `NeuralPose v10` `int8` PIE SIMD policy locally at 50 Hz on ESP32-P4 Core 1 (mutually exclusive with `Microduck` walk and sharing one internal-SRAM scratch union), eliminating 50 Hz host-to-body `walk_target` Wi-Fi streaming for posture, gaze, and Freestyle choreography:
+
+- **Packet structure (`pose_program`)**: Single sequenced JSON frame carrying `1–8` segments (`POSE_PROGRAM_MAX_SEGMENTS = 8`) and up to `20` total spline knots (`POSE_PROGRAM_MAX_KNOTS = 20`):
+  - `{"k": "pose", "q_cd": [12 int], "sup": 1..15, "spd": 10..100, "dur_ms": 20..30000, "stand"?: bool, "from_nonstand"?: bool}` — Closed-loop posture goal with local early-settle and active mid-step landing guard.
+  - `{"k": "spline", "spd": 10..100, "dur_ms": 20..30000, "settle"?: bool, "stand"?: bool, "t_ms": [K int], "sup": [K int], "q_cd": [12*K int], "m_dps_x10": [12*K int]}` — Monotone Fritsch-Carlson C1 cubic Hermite trajectory (`t_ms[0] == 0`, `t_ms[-1] == dur_ms`, strictly increasing `t_ms`, slopes in `0.1 deg/s`).
+  - `{"k": "osc", "base_cd": [12 int], "end_cd": [12 int], "amp_cd": [12 int], "mask": 1..4095, "hz_milli": 100..6000, "cycles_x100": 10..5000, "sup": 1..15, "spd": 10..100, "dur_ms": 20..30000}` — Closed-chain sinusoidal oscillation with 4-bar manifold projection.
+  - `{"k": "hold", "dur_ms": 20..30000}` — Active closed-loop posture hold.
+- **C1 live supersession, Stop, & link-loss safety**: A new `pose_program` arriving while `MOTION_NEURAL_POSE` is active preserves the 15-frame observation ring buffer and `cmd_q_rad` for seamless C1 continuity while emitting `{"t": "cancelled", "code": "replaced"}` for the prior sequence. Ordinary `{"t": "stop"}` (`detach: false`) cancels the active sequence and holds the current powered posture (`detach: true` releases `OE`). If full control-link loss (`> 4 s` silence or transport drop) occurs while any paw is lifted (`sup != 0xF`), the P4 runs a local `0.4 s` 4-leg plant preserving the current `stand`/`sit`/`crouch`/`prone` stance class before settling. Firmware suppresses C-side `stand_hold_recover` during `MOTION_NEURAL_POSE` while keeping the `I²t` `jam_enabled` thermal cutoff active on every 20 ms tick.
+
+```json
+{"t":"pose_program","seq":61,"segments":[{"k":"pose","q_cd":[0,-2180,-1064,0,-2180,-1064,0,1374,-6579,0,1374,-6579],"sup":15,"spd":75,"dur_ms":950},{"k":"hold","dur_ms":350}]}
+```
 
 ## Host nominal targets in the existing V2 Walk
 

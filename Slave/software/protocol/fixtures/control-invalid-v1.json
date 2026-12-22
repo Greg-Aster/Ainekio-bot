@@ -1767,6 +1767,32 @@
         "token": "tok1"
       },
       "reason": "missing:expr"
+    },
+    {
+      "name": "pose_program_spline_non_monotonic_timestamps",
+      "receiver": "body",
+      "message": {
+        "t": "pose_program",
+        "seq": 82,
+        "segments": [
+          {
+            "k": "spline",
+            "spd": 80,
+            "dur_ms": 300,
+            "t_ms": [0, 400],
+            "sup": [15, 15],
+            "q_cd": [
+              0, -546, -6208, 0, -546, -6208, 0, -546, -6208, 0, -546, -6208,
+              0, -546, -6208, 0, -546, -6208, 0, -546, -6208, 0, -546, -6208
+            ],
+            "m_dps_x10": [
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+          }
+        ]
+      },
+      "reason": "value:segments.t_ms"
     }
   ]
 }

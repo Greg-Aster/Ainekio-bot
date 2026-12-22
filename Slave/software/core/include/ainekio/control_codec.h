@@ -45,6 +45,7 @@ typedef enum {
     AINEKIO_MESSAGE_SPEAKER,
     AINEKIO_MESSAGE_BALANCE,
     AINEKIO_MESSAGE_WALK_TARGET,
+    AINEKIO_MESSAGE_POSE_PROGRAM,
 } ainekio_message_kind_t;
 
 typedef enum {

@@ -4563,6 +4563,7 @@ self.addEventListener(
 							: [];
 						const v2OnlyFeatures = new Set([
 							"walk_nominal_v1",
+							"neural_pose_v1",
 							"motion_targets_v1",
 							"motion_curves_v1",
 							"body_calibration_v2",
@@ -4804,6 +4805,7 @@ self.addEventListener(
 							const origSeq = parsed.seq;
 							const isNewBodyMotion =
 								parsed.t === "motion_plan" ||
+								parsed.t === "pose_program" ||
 								(parsed.t === "intent" &&
 									parsed.name !== "face" &&
 									parsed.name !== "say" &&
@@ -4837,6 +4839,7 @@ self.addEventListener(
 								if (
 									parsed.t === "stop" ||
 									parsed.t === "motion_plan" ||
+									parsed.t === "pose_program" ||
 									parsed.t === "servo" ||
 									parsed.t === "mode" ||
 									parsed.t === "state" ||

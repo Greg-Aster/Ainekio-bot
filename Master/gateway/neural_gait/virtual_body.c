@@ -753,6 +753,7 @@ void virtual_body_open(uint64_t connection,uint64_t now)
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_STOP)|
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_MOTION_PLAN)|
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_WALK_TARGET)|
+        AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_POSE_PROGRAM)|
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_BODY_CALIBRATION)|
         AINEKIO_COMMAND_MASK(AINEKIO_COMMAND_MOTION_SPEED);
     if(full_parity) {
@@ -798,6 +799,7 @@ size_t virtual_body_hello(const char *id,const char *token,uint64_t now,char *te
             "command_deadline_v1","body_capabilities_v1","body_commands_v1",
             "body_calibration_v2","walk_controls_v2",
             AINEKIO_WALK_STEERING_FEATURE,AINEKIO_WALK_LATERAL_FEATURE,AINEKIO_WALK_NOMINAL_FEATURE,
+            AINEKIO_NEURAL_POSE_FEATURE,
             "run_gait_v1","crab_gait_v1","motion_speed_v1","joint_speed_limit_v1",
             "balance_control_v1","balance_tuning_v1","balance_feedback_v1",
             "walking_feedback_v1","servo_feedback_v1",
@@ -816,6 +818,7 @@ size_t virtual_body_hello(const char *id,const char *token,uint64_t now,char *te
     const char *features[]={AINEKIO_MOTION_TARGETS_FEATURE,"command_deadline_v1",
         "body_capabilities_v1","body_commands_v1","walk_controls_v2",
         AINEKIO_WALK_STEERING_FEATURE,AINEKIO_WALK_LATERAL_FEATURE,AINEKIO_WALK_NOMINAL_FEATURE,
+        AINEKIO_NEURAL_POSE_FEATURE,
         "run_gait_v1","crab_gait_v1","servo_feedback_v1",
         "body_calibration_v2","motion_speed_v1","joint_speed_limit_v1"};
     const ainekio_hello_t hello={.firmware="virtual-p4-body",.robot_id=id,.auth_token=token,
@@ -1061,6 +1064,7 @@ size_t virtual_body_receive(const char *wire,uint64_t connection,uint64_t now,ch
             return ainekio_encode_ack(message.sequence,0,text,capacity);
         }
     case AINEKIO_COMMAND_MOTION_PLAN:
+    case AINEKIO_COMMAND_POSE_PROGRAM:
     case AINEKIO_COMMAND_WALK_TARGET: {
         const esp_err_t result=ainekio_p4_body_execute(generation,connection,cmd);
         if(result!=ESP_OK) {

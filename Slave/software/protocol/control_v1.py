@@ -51,6 +51,9 @@ LOCOMOTION_FEATURE = "walk_controls_v2"
 WALK_STEERING_FEATURE = "walk_steering_v1"
 WALK_LATERAL_FEATURE = "walk_lateral_v1"
 WALK_NOMINAL_FEATURE = "walk_nominal_v1"
+NEURAL_POSE_FEATURE = "neural_pose_v1"
+POSE_PROGRAM_MAX_SEGMENTS = 8
+POSE_PROGRAM_MAX_KNOTS = 20
 RUN_GAIT_FEATURE = "run_gait_v1"
 CRAB_GAIT_FEATURE = "crab_gait_v1"
 ROOM_CHAT_FEATURE = "room_chat_v1"
@@ -474,6 +477,83 @@ def _validate_motion_plan(message: Mapping[str, object]) -> None:
             if not (-(1 << 31) if signed_targets else 0) <= target <= ((1 << 31) - 1 if signed_targets else MOTION_PLAN_MAX_CENTIDEGREES):
                 _fail("range:frames.target")
     _string(message, "end", allowed=frozenset({"hold", "stand", "neutral"}))
+
+
+def _int_list(
+    message: Mapping[str, object],
+    name: str,
+    *,
+    exact_len: int | None = None,
+    min_len: int = 1,
+    max_len: int = 240,
+    minimum: int = -32000,
+    maximum: int = 32000,
+) -> list[int]:
+    arr = _required(message, name)
+    if not isinstance(arr, list):
+        _fail(f"type:{name}")
+    if exact_len is not None and len(arr) != exact_len:
+        _fail(f"range:{name}")
+    if not (min_len <= len(arr) <= max_len):
+        _fail(f"range:{name}")
+    for item in arr:
+        if type(item) is not int:
+            _fail(f"type:{name}")
+        if not (minimum <= item <= maximum):
+            _fail(f"range:{name}")
+    return arr
+
+
+def _validate_pose_program(message: Mapping[str, object]) -> None:
+    _seq(message)
+    segments = _required(message, "segments")
+    if not isinstance(segments, list):
+        _fail("type:segments")
+    if not (1 <= len(segments) <= POSE_PROGRAM_MAX_SEGMENTS):
+        _fail("range:segments")
+    total_knots = 0
+    for seg in segments:
+        if not isinstance(seg, Mapping):
+            _fail("type:segments.segment")
+        kind = _string(seg, "k", allowed=frozenset({"pose", "spline", "osc", "hold"}))
+        if kind == "pose":
+            _int_list(seg, "q_cd", exact_len=MOTION_PLAN_V2_JOINTS)
+            _integer(seg, "sup", minimum=1, maximum=15)
+            _integer(seg, "spd", minimum=10, maximum=100)
+            _integer(seg, "dur_ms", minimum=20, maximum=30000)
+            if "stand" in seg:
+                _boolean(seg, "stand")
+            if "from_nonstand" in seg:
+                _boolean(seg, "from_nonstand")
+        elif kind == "spline":
+            _integer(seg, "spd", minimum=10, maximum=100)
+            dur_ms = _integer(seg, "dur_ms", minimum=20, maximum=30000)
+            if "settle" in seg:
+                _boolean(seg, "settle")
+            if "stand" in seg:
+                _boolean(seg, "stand")
+            t_ms = _int_list(seg, "t_ms", min_len=2, max_len=POSE_PROGRAM_MAX_KNOTS, minimum=0, maximum=30000)
+            k_cnt = len(t_ms)
+            total_knots += k_cnt
+            if total_knots > POSE_PROGRAM_MAX_KNOTS:
+                _fail("range:segments.knots")
+            _int_list(seg, "sup", exact_len=k_cnt, minimum=1, maximum=15)
+            _int_list(seg, "q_cd", exact_len=k_cnt * MOTION_PLAN_V2_JOINTS)
+            _int_list(seg, "m_dps_x10", exact_len=k_cnt * MOTION_PLAN_V2_JOINTS)
+            if t_ms[0] != 0 or t_ms[-1] != dur_ms or any(t_ms[i] <= t_ms[i - 1] for i in range(1, k_cnt)):
+                _fail("value:segments.t_ms")
+        elif kind == "osc":
+            _int_list(seg, "base_cd", exact_len=MOTION_PLAN_V2_JOINTS)
+            _int_list(seg, "end_cd", exact_len=MOTION_PLAN_V2_JOINTS)
+            _int_list(seg, "amp_cd", exact_len=MOTION_PLAN_V2_JOINTS)
+            _integer(seg, "mask", minimum=1, maximum=4095)
+            _integer(seg, "hz_milli", minimum=100, maximum=6000)
+            _integer(seg, "cycles_x100", minimum=10, maximum=5000)
+            _integer(seg, "sup", minimum=1, maximum=15)
+            _integer(seg, "spd", minimum=10, maximum=100)
+            _integer(seg, "dur_ms", minimum=20, maximum=30000)
+        elif kind == "hold":
+            _integer(seg, "dur_ms", minimum=20, maximum=30000)
 
 
 def _validate_tts(message: Mapping[str, object]) -> None:
@@ -1019,6 +1099,7 @@ VALIDATORS: dict[str, Callable[[Mapping[str, object]], None]] = {
     "welcome": _validate_welcome,
     "intent": _validate_intent,
     "walk_target": _validate_walk_target,
+    "pose_program": _validate_pose_program,
     "stop": _validate_stop,
     "motion_plan": _validate_motion_plan,
     "tts": _validate_tts,
