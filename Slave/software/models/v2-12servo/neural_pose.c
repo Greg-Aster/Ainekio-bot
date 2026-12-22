@@ -359,7 +359,7 @@ static bool np_bounded_leg(const ainekio_v2_neural_pose_manifold_t *m,
 }
 
 static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
-    unsigned leg, const double act[3], double q_out[3])
+    unsigned leg, const double act[3], const double prev_q_hint[3], double q_out[3])
 {
     const double *lo = m->low_rad[leg];
     const double *hi = m->high_rad[leg];
@@ -367,19 +367,43 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
     const double dy = act[1] * m->scale_mm[1];
     const double dz = act[2] * m->scale_mm[2];
 
-    /* 8-probe connected-ray fast path: when s = 0.125 .. 1.000 all remain
-     * smoothly connected on the single (crank_branch, V2_BRANCH) sheet
-     * (max step <= 22 deg per 1/8-span, covering up to 176 deg smooth crouch/
-     * sit/stomp excursions while any 4-bar branch flip jumps > 70 deg) and
-     * s = 1.000 is in bounds + pulse-valid, idx_lo == 48 is guaranteed in
-     * 8 IK evaluations instead of 49. */
+    /* 1-probe local-continuity fast path: during 50 Hz closed-loop tracking,
+     * prev_q_hint is already on the connected (crank_branch, V2_BRANCH) sheet.
+     * When s = 1.0 solves cleanly within 22 deg of prev_q_hint (any 4-bar
+     * toggle branch flip jumps > 70 deg) and lies in bounds + pulse-valid,
+     * q_inv(1.0) == q_grid[48] in a single IK evaluation per leg. */
     {
-        const double fast_smooth_max = 22.0 * NP_DEG2RAD;
+        const double *ref_q = prev_q_hint ? prev_q_hint : m->q0_rad[leg];
+        const double one_probe_max = 22.0 * NP_DEG2RAD;
+        const double target1[3] = {
+            m->origin_mm[leg][0] + dx,
+            m->origin_mm[leg][1] + dy,
+            m->origin_mm[leg][2] + dz,
+        };
+        double q1[3];
+        if (np_inverse_leg(m, leg, target1, q1) &&
+            fabs(q1[0] - ref_q[0]) <= one_probe_max &&
+            fabs(q1[1] - ref_q[1]) <= one_probe_max &&
+            fabs(q1[2] - ref_q[2]) <= one_probe_max &&
+            q1[0] >= lo[0] && q1[0] <= hi[0] &&
+            q1[1] >= lo[1] && q1[1] <= hi[1] &&
+            q1[2] >= lo[2] && q1[2] <= hi[2] &&
+            np_pulse_valid_leg(m, leg, q1)) {
+            q_out[0] = q1[0];
+            q_out[1] = q1[1];
+            q_out[2] = q1[2];
+            return;
+        }
+    }
+
+    /* 4-probe connected-ray fast path from STAND origin for large initial jumps. */
+    {
+        const double fast_smooth_max = 24.0 * NP_DEG2RAD;
         double q_prev[3] = {m->q0_rad[leg][0], m->q0_rad[leg][1], m->q0_rad[leg][2]};
         double q_probe[3] = {0.0, 0.0, 0.0};
         bool fast_ok = true;
-        for (unsigned p = 1U; p <= 8U; ++p) {
-            const double s = 0.125 * (double)p;
+        for (unsigned p = 1U; p <= 4U; ++p) {
+            const double s = 0.25 * (double)p;
             const double target[3] = {
                 m->origin_mm[leg][0] + dx * s,
                 m->origin_mm[leg][1] + dy * s,
@@ -678,7 +702,7 @@ bool ainekio_v2_neural_pose_project_deg(
             leg_ok = closed_ok && np_pulse_valid_leg(manifold, leg, q_c);
         }
         if (!leg_ok) {
-            np_continuous_decode_leg(manifold, leg, norm, q_c);
+            np_continuous_decode_leg(manifold, leg, norm, q_b, q_c);
         }
         double pts_c[3];
         if (!np_forward_leg(manifold, leg, q_c, pts_c)) {
@@ -706,7 +730,7 @@ bool ainekio_v2_neural_pose_continuous_decode(
             clampd((double)action_norm[3U * leg + 1U], -1.0, 1.0),
             clampd((double)action_norm[3U * leg + 2U], -1.0, 1.0),
         };
-        np_continuous_decode_leg(manifold, leg, act, &q_rad_out[3U * leg]);
+        np_continuous_decode_leg(manifold, leg, act, NULL, &q_rad_out[3U * leg]);
     }
     return true;
 }
@@ -754,7 +778,7 @@ bool ainekio_v2_neural_pose_step_command(
             clampd((double)raw_action[3U * leg + 2U], -1.0, 1.0),
         };
         double goal[3];
-        np_continuous_decode_leg(manifold, leg, act, goal);
+        np_continuous_decode_leg(manifold, leg, act, prev, goal);
 
         double leg_max = 1e-12;
         double delta[3];
@@ -799,7 +823,7 @@ bool ainekio_v2_neural_pose_step_command(
                         act_prev[2] + alpha * (act_goal[2] - act_prev[2]),
                     };
                     double q_probe[3], probe_pt[3];
-                    np_continuous_decode_leg(manifold, leg, probe_act, q_probe);
+                    np_continuous_decode_leg(manifold, leg, probe_act, prev, q_probe);
                     const bool p_ok = np_forward_leg(manifold, leg, q_probe, probe_pt) &&
                                       np_pulse_valid_leg(manifold, leg, q_probe);
                     if (!p_ok) continue;
