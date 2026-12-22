@@ -211,7 +211,8 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.gateway.freestyle_cancel = self.freestyle.cancel
         neural_pose_runtime = getattr(self.freestyle, "neural_pose", None)
         if neural_pose_runtime is not None:
-            threading.Thread(target=neural_pose_runtime.load, name="neural-pose-warmup", daemon=True).start()
+            warmup_fn = getattr(neural_pose_runtime, "manifold", neural_pose_runtime.load)
+            threading.Thread(target=warmup_fn, name="neural-pose-warmup", daemon=True).start()
 
     def motion_library(self):
         # HTTP worker threads own dataset I/O, never the gateway event loop.
