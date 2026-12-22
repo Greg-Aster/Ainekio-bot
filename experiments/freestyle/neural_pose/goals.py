@@ -2599,6 +2599,7 @@ def sample_goal_segment_at(
 _DSL_STANCES = frozenset({"stand", "sit", "crouch", "rest", "lay_down"})
 _DSL_LEGS = frozenset({"fl", "fr", "rl", "rr", "front"})
 _DSL_FRONT_LEGS = frozenset({"fl", "fr", "front"})
+_DSL_LEG_ALIASES = {"fl+fr": "front", "fr+fl": "front"}
 _DSL_PHASES = frozenset({"sync", "alt", "circle"})
 _DSL_GROOVES = frozenset({"wag", "wiggle", "bounce", "sway", "shiver", "breathe", "nod", "headshake"})
 _DSL_LIMB_VERBS = frozenset({"stomp", "tap", "wave", "scratch"})
@@ -2695,21 +2696,28 @@ def parse_freestyle_dsl(dsl_text: str) -> list[dict]:
             stmt["stance"] = tokens[1]
             pos_idx = 2
         elif cmd == "paw" or cmd in _DSL_LIMB_VERBS:
-            if len(tokens) < 2 or tokens[1] not in _DSL_LEGS:
+            leg_tok = _DSL_LEG_ALIASES.get(tokens[1].lower(), tokens[1].lower()) if len(tokens) >= 2 else ""
+            if leg_tok not in _DSL_LEGS:
                 raise ValueError(f"Invalid leg target in '{clause}'")
-            stmt["leg"] = tokens[1]
+            stmt["leg"] = leg_tok
             pos_idx = 2
         elif cmd == "stir":
-            if len(tokens) < 2 or tokens[1] not in _DSL_FRONT_LEGS:
+            leg_tok = _DSL_LEG_ALIASES.get(tokens[1].lower(), tokens[1].lower()) if len(tokens) >= 2 else ""
+            if leg_tok not in _DSL_FRONT_LEGS:
                 raise ValueError(f"Invalid front leg target in '{clause}'")
-            stmt["leg"] = tokens[1]
+            stmt["leg"] = leg_tok
             pos_idx = 2
         elif cmd == "groove":
             if len(tokens) < 2 or tokens[1] not in _DSL_GROOVES:
                 raise ValueError(f"Invalid groove kind in '{clause}'")
             stmt["groove"] = tokens[1]
             pos_idx = 2
-        elif cmd in ("crouch", "lean", "knead") or cmd in _DSL_MACROS:
+        elif cmd == "knead":
+            if len(tokens) >= 2 and _DSL_LEG_ALIASES.get(tokens[1].lower(), tokens[1].lower()) == "front":
+                pos_idx = 2
+            else:
+                pos_idx = 1
+        elif cmd in ("crouch", "lean") or cmd in _DSL_MACROS:
             pos_idx = 1
         else:
             raise ValueError(f"Unknown freestyle-dsl-v1 command '{cmd}' in '{clause}'")
@@ -2726,6 +2734,8 @@ def parse_freestyle_dsl(dsl_text: str) -> list[dict]:
             if "=" not in tok:
                 raise ValueError(f"Unexpected token '{tok}' in '{clause}'")
             k, v = tok.split("=", 1)
+            if cmd == "knead" and k == "z":
+                k = "amp"
             if k not in allowed_keys:
                 raise ValueError(f"Unsupported argument '{k}' for '{cmd}' in '{clause}'")
             if k in kv:

@@ -2900,7 +2900,12 @@ class NeuralPoseManifoldAndIntentTests(unittest.IsolatedAsyncioTestCase):
         frame_diffs = np.amax(np.abs(np.diff(prowl_traj["frames_deg"], axis=0)), axis=1)
         self.assertLess(float(np.amax(frame_diffs)), 12.0)
 
-        # 4. Syntax validation rejects unknown commands, unknown args, and invalid face names
+        # 4. Syntax validation rejects unknown commands, unknown args, and invalid face names,
+        #    while accepting `fl+fr` / `knead ... z=<mm>` shorthand from Stage-4 direct DSL passthrough
+        shorthand_res = compile_freestyle_dsl(
+            "face happy; knead fl+fr z=26 n=3 hz=1.8; hold 0.4", stand_obs, manifold
+        )
+        self.assertEqual(shorthand_res["dsl"], "face happy\nknead amp=26 n=3 hz=1.8\nhold 0.4")
         for bad_dsl in ("fly up=10", "lean turbo=99", "face not_a_real_face", "paw center z=20"):
             with self.assertRaises(ValueError):
                 compile_freestyle_dsl(bad_dsl, stand_obs, manifold)
