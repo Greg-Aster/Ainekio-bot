@@ -200,3 +200,104 @@ class WakeStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(observations), 1)
         self.assertIsNotNone(observations[0].get("visual"))
         self.assertTrue(adapter._camera_delivery_queue.empty())
+
+    async def test_boot_wake_before_bridge_attach_delivers_on_connect_refreshes_stale_photo_and_expires_cleanly(self):
+        from websockets.legacy.server import serve
+        from websockets.legacy.client import connect
+
+        now = [100.0]
+        gateway = SnapshotGateway()
+        adapter = EnvironmentAdapter(
+            gateway,
+            EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"),
+            clock=lambda: now[0],
+        )
+        self.addCleanup(adapter.receipts.close)
+
+        # 1. Boot before bridge connects retains _pending_boot_wake and delivers once bridge attaches.
+        await adapter._handle_gateway_event(self.event("boot"))
+        await asyncio.gather(*adapter._action_tasks)
+        self.assertIsNotNone(adapter._pending_boot_wake)
+        now[0] = 112.0  # >8s later -> refreshes attach photo so visual frame is fresh on delivery
+
+        async with serve(lambda ws, _: adapter.handler(ws), "127.0.0.1", 0, max_size=None) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            async with connect(url, max_size=None) as ws:
+                await ws.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "fixture"}))
+                ready = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                self.assertEqual(ready["type"], "bridge.ready")
+                delivered = json.loads(await asyncio.wait_for(ws.recv(), 2))
+                self.assertEqual(delivered["type"], "environment.observation")
+                obs = delivered["observation"]
+                self.assertEqual(obs["state"]["bodyEvent"]["event_id"], "startup-1")
+                self.assertEqual(obs["state"]["bodyEvent"]["data"]["reason"], "boot")
+                self.assertEqual(obs["state"]["bodyEvent"]["data"]["startup"]["stretch"]["state"], "dispatched")
+                self.assertEqual(obs["visual"]["metadata"]["bodyEventId"], "startup-1")
+                await ws.send(json.dumps({
+                    "type": "environment.observation.ack",
+                    "observationId": obs["id"],
+                    "admitted": True,
+                }))
+                async with asyncio.timeout(2):
+                    while adapter.receipts.pending():
+                        await asyncio.sleep(0.005)
+            self.assertIsNone(adapter._pending_boot_wake)
+
+            # 2. Expired pending boot wake (>120s) is dropped on late attach.
+            await adapter._handle_gateway_event({**self.event("boot"), "event_id": "startup-stale"})
+            await asyncio.gather(*adapter._action_tasks)
+            self.assertIsNotNone(adapter._pending_boot_wake)
+            now[0] = 300.0
+            async with connect(url, max_size=None) as ws2:
+                await ws2.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "fixture"}))
+                self.assertEqual(json.loads(await asyncio.wait_for(ws2.recv(), 2))["type"], "bridge.ready")
+                with self.assertRaises(asyncio.TimeoutError):
+                    await asyncio.wait_for(ws2.recv(), 0.15)
+
+        # 3. Robot disconnect clears pending boot wake immediately.
+        await adapter._handle_gateway_event({**self.event("boot"), "event_id": "startup-disc"})
+        await asyncio.gather(*adapter._action_tasks)
+        self.assertIsNotNone(adapter._pending_boot_wake)
+        await adapter._handle_gateway_event({"t": "connection", "status": "disconnected", "robot_id": "test-body", "epoch": 1})
+        self.assertIsNone(adapter._pending_boot_wake)
+
+    async def test_synthetic_qual_actions_clean_up_on_bridge_disconnect(self):
+        from websockets.legacy.server import serve
+        from websockets.legacy.client import connect
+
+        gateway = SnapshotGateway()
+        adapter = EnvironmentAdapter(gateway, EnvironmentAdapterConfig(token="fixture", receipt_path=":memory:"))
+        self.addCleanup(adapter.receipts.close)
+
+        async with serve(lambda ws, _: adapter.handler(ws), "127.0.0.1", 0, max_size=None) as server:
+            url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            async with connect(url, max_size=None) as qual_ws:
+                await qual_ws.send(json.dumps({"type": "bridge.connect", "version": 1, "token": "fixture"}))
+                self.assertEqual(json.loads(await asyncio.wait_for(qual_ws.recv(), 2))["type"], "bridge.ready")
+                await qual_ws.send(json.dumps({
+                    "type": "environment.action",
+                    "action": {
+                        "id": "qual-p4-smoke-1",
+                        "type": "sendText",
+                        "text": "qualification ping",
+                        "sessionId": "ainekio-01",
+                        "bodyLease": {"bodyId": "test-body", "executionId": "qual-p4-exec-1", "generation": 99999},
+                    },
+                }))
+                accepted_msg = json.loads(await asyncio.wait_for(qual_ws.recv(), 2))
+                self.assertEqual(accepted_msg["feedback"]["type"], "accepted")
+                await qual_ws.send(json.dumps({
+                    "type": "environment.feedback.ack",
+                    "feedbackId": accepted_msg["feedback"]["id"],
+                    "admitted": True,
+                }))
+                while True:
+                    msg = json.loads(await asyncio.wait_for(qual_ws.recv(), 2))
+                    if msg.get("type") == "environment.feedback" and msg["feedback"]["type"] == "completed":
+                        break
+            async with asyncio.timeout(2):
+                while adapter.receipts.pending():
+                    await asyncio.sleep(0.01)
+            row = adapter.receipts.action("qual-p4-smoke-1")
+            self.assertIsNotNone(row)
+            self.assertEqual(row["observation_recorded"], 1)

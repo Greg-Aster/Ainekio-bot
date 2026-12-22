@@ -1262,7 +1262,13 @@ class GatewayConnection:
                 cutoff = imu["timestamp_us"] - window*1e6
                 while len(history) > 1 and history[1]["timestamp_us"] < cutoff:
                     history.popleft()  # Keep the preceding interpolation sample.
-            body_events = self.service.body_events.observe(self.robot_id,self.epoch,imu)
+            body_events = self.service.body_events.observe(
+                self.robot_id,
+                self.epoch,
+                imu,
+                body_command=getattr(self, "body_command", None),
+                body_command_sequence=getattr(self, "body_command_sequence", None),
+            )
             self._neural_sensor()
             await self._publish_event(
                 {"t": "imu", "robot_id": self.robot_id, "epoch": self.epoch, "imu": imu},

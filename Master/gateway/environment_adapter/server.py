@@ -5,6 +5,7 @@ import base64
 import hmac
 import json
 import math
+from copy import deepcopy
 from pathlib import Path
 import struct
 from collections import deque
@@ -59,6 +60,8 @@ WALK_UPDATE_ACK_TIMEOUT_SECONDS = 2.0
 CANCELLATION_TIMEOUT_SECONDS = 2.0
 CONTINUOUS_LOCOMOTION_ORPHAN_TIMEOUT_SECONDS = 8.0
 EXTERNAL_SPEECH_MAX_LEASE_SECONDS = 90.0
+PENDING_BOOT_WAKE_TTL_SECONDS = 120.0
+PENDING_BOOT_WAKE_PHOTO_MAX_AGE_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
@@ -181,6 +184,8 @@ class EnvironmentAdapter:
         self._walk_update_task: asyncio.Task[None] | None = None
         self._bridge_ready = False
         self._announced_camera_ready: tuple[str, int | None, bool] | None = None
+        self._pending_boot_wake_ttl_s = PENDING_BOOT_WAKE_TTL_SECONDS
+        self._pending_boot_wake: dict[str, Any] | None = None
         self._preferred_robot_id: str | None = None
         self._settings_requests: dict[str, asyncio.Future[dict[str, object]]] = {}
         self._audio_utterances = AudioUtterancePlugin(
@@ -196,6 +201,7 @@ class EnvironmentAdapter:
     async def aclose(self) -> None:
         self._bridge_ready = False
         self._announced_camera_ready = None
+        self._pending_boot_wake = None
         self._release_bridge_external_speech()
         self._disconnect_settings()
         self._cancel_orphan_walk_timer()
@@ -494,6 +500,10 @@ class EnvironmentAdapter:
                         return_exceptions=True,
                     )
                 self._microphone_level_task = None
+                try:
+                    await asyncio.to_thread(self.receipts.acknowledge_synthetic_actions, "qual-")
+                except Exception:
+                    pass
                 await self._schedule_orphan_continuous_locomotion_check()
 
     @staticmethod
@@ -577,6 +587,65 @@ class EnvironmentAdapter:
         await self._replay_pending_feedback(websocket)
         if self._websocket is websocket and not websocket.closed:
             await self._recover_action_receipts()
+        if self._websocket is websocket and not websocket.closed:
+            await self._deliver_pending_boot_wake(websocket)
+
+    async def _deliver_pending_boot_wake(self, websocket: Any) -> None:
+        pending = self._pending_boot_wake
+        if pending is None:
+            return
+        self._pending_boot_wake = None
+        if self._websocket is not websocket or websocket.closed:
+            return
+        age = self.clock() - float(pending["queued_at"])
+        if not math.isfinite(age) or age < 0 or age > float(self._pending_boot_wake_ttl_s):
+            return
+        robot_id, robot = self._selected_robot()
+        if (
+            robot is None
+            or robot_id != pending.get("robot_id")
+            or robot.get("epoch") != pending.get("epoch")
+            or robot.get("connection_state") == "stale"
+        ):
+            return
+        visual = deepcopy(pending.get("visual"))
+        body_event = deepcopy(pending["body_event"])
+        if age > PENDING_BOOT_WAKE_PHOTO_MAX_AGE_SECONDS and self._camera_ready():
+            event_id = body_event.get("event_id")
+            action_id = f"wake:{event_id}:attach-photo"
+            visual_future = asyncio.get_running_loop().create_future()
+            self._remember_action_visual(action_id, visual_future)
+            try:
+                capture = await self.handle_action({"id": action_id, "type": "captureImage"})
+                if capture.get("type") == "completed" and visual_future.done():
+                    refreshed = await self._complete_camera_visual(visual_future.result())
+                    if refreshed is not None:
+                        refreshed["metadata"].pop("actionId", None)
+                        refreshed["metadata"].pop("correlationId", None)
+                        refreshed["metadata"]["bodyEventId"] = event_id
+                        visual = refreshed
+                        startup = body_event.get("data", {}).get("startup")
+                        if isinstance(startup, dict):
+                            startup.update(capture=capture, imageAvailable=True)
+            finally:
+                self._pending_action_visuals.pop(action_id, None)
+                if not visual_future.done():
+                    visual_future.cancel()
+            if self._websocket is not websocket or websocket.closed:
+                return
+            robot_id, robot = self._selected_robot()
+            if (
+                robot is None
+                or robot_id != pending.get("robot_id")
+                or robot.get("epoch") != pending.get("epoch")
+                or robot.get("connection_state") == "stale"
+            ):
+                return
+        await self._send_observation(
+            visual=visual if isinstance(visual, dict) else None,
+            body_event=body_event,
+            metadata={"perceptionEvent": "body_event"},
+        )
 
     async def _receive_messages(self, websocket: Any) -> None:
         async for raw in websocket:
@@ -1574,6 +1643,13 @@ class EnvironmentAdapter:
         ):
             self._pending_snapshot_key = None
             self._pending_snapshot_context = None
+        pending_wake = self._pending_boot_wake
+        if (
+            pending_wake is not None
+            and pending_wake.get("robot_id") == robot_id
+            and (epoch is None or pending_wake.get("epoch") != epoch)
+        ):
+            self._pending_boot_wake = None
 
     def _availability(self) -> dict[str, object]:
         robot_id, robot = self._selected_robot()
@@ -1891,7 +1967,7 @@ class EnvironmentAdapter:
         if recipient is not None and recipient is self._websocket and not recipient.closed:
             await self._send_observation(visual=visual, text=[text_event])
 
-    async def _process_wake(self, event: dict[str, object], recipient: Any | None) -> None:
+    async def _process_wake(self, event: dict[str, object], recipient: Any | None = None) -> None:
         # Submit the Freestyle request without waiting for the camera. Only
         # the fresh image is needed before greeting generation; neither
         # motion generation nor completion is a camera/greeting dependency.
@@ -1919,10 +1995,39 @@ class EnvironmentAdapter:
                 visual["metadata"].pop("correlationId", None)
                 visual["metadata"]["bodyEventId"] = event["event_id"]
             startup.update(capture=capture, imageAvailable=visual is not None)
+            wake_body_event = {**event, "data": {**event["data"], "startup": startup}}
+            current_robot_id, current_robot = self._selected_robot()
+            session_active = (
+                current_robot is not None
+                and current_robot_id == event.get("robot_id")
+                and current_robot.get("epoch") == event.get("epoch")
+                and current_robot.get("connection_state") != "stale"
+            )
+            is_boot_wake = isinstance(event.get("data"), Mapping) and event["data"].get("reason") == "boot"
             if recipient is not None and recipient is self._websocket and not recipient.closed:
-                await self._send_observation(visual=visual,
-                    body_event={**event, "data": {**event["data"], "startup": startup}},
-                    metadata={"perceptionEvent": "body_event"})
+                if self._pending_boot_wake and self._pending_boot_wake.get("robot_id") == event.get("robot_id"):
+                    self._pending_boot_wake = None
+                await self._send_observation(
+                    visual=visual,
+                    body_event=wake_body_event,
+                    metadata={"perceptionEvent": "body_event"},
+                )
+            elif is_boot_wake and session_active:
+                if self._bridge_ready and self._websocket is not None and not self._websocket.closed:
+                    self._pending_boot_wake = None
+                    await self._send_observation(
+                        visual=visual,
+                        body_event=wake_body_event,
+                        metadata={"perceptionEvent": "body_event"},
+                    )
+                else:
+                    self._pending_boot_wake = {
+                        "robot_id": current_robot_id,
+                        "epoch": event.get("epoch"),
+                        "queued_at": self.clock(),
+                        "visual": deepcopy(visual),
+                        "body_event": deepcopy(wake_body_event),
+                    }
         finally:
             self._pending_action_visuals.pop(action_id, None)
             if not visual_future.done():

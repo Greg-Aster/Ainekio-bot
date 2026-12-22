@@ -641,3 +641,71 @@ class MotionEventRoutingTests(unittest.IsolatedAsyncioTestCase):
         armed_fault = connection.service._publish_event.call_args.args[0]
         self.assertEqual(armed_fault["data"]["kind"], "servo_feedback_fault")
         self.assertEqual(armed_fault["data"]["joint_mask"], 517 | 2152)
+
+    def test_mid_gait_pickup_yaw_wrench_and_snatch_emit_rapid_movement_while_commanded_turns_do_not(self):
+        def yaw_sample(at, yaw_deg, accel=9.80665, gz_dps=0.0, motion=None):
+            half = math.radians(yaw_deg) / 2.0
+            s = sample(at, tilt=0, acceleration=accel, rate=0, motion=motion)
+            s["orientation_wxyz"] = [math.cos(half), 0.0, 0.0, math.sin(half)]
+            s["angular_rate_rad_s"] = [0.0, 0.0, math.radians(gz_dps)]
+            return s
+
+        now = [0.0]
+        body = BodyEvents(clock=lambda: now[0])
+        straight_cmd = {"t": "intent", "name": "walk", "dir": "fwd", "seq": 71}
+        straight_motion = {**executing("walk", "locomotion", "motion", started=1_000_000), "sequence": 71}
+
+        # 1. Normal straight-walk gait vibration (<=3.0g footstrike, <=28 deg yaw wander) stays suppressed.
+        self.assertEqual(
+            body.observe("p4", 5, yaw_sample(1_050_000, -28.2, accel=9.80665 * 2.5, gz_dps=45.0, motion=straight_motion),
+                         body_command=straight_cmd, body_command_sequence=71),
+            [],
+        )
+        self.assertEqual(
+            body.observe("p4", 5, yaw_sample(1_250_000, -2.0, accel=9.80665 * 3.1, gz_dps=140.0, motion=straight_motion),
+                         body_command=straight_cmd, body_command_sequence=71),
+            [],
+        )
+
+        # 2. Physical pickup twist (+85.2 deg total uncommanded yaw rotation from -28.2 to +57.0 during straight walk) emits rapid_movement.
+        pickup_mid_gait = body.observe(
+            "p4", 5, yaw_sample(1_600_000, 57.0, accel=9.80665 * 1.3, gz_dps=85.0, motion=straight_motion),
+            body_command=straight_cmd, body_command_sequence=71,
+        )
+        self.assertEqual([e["data"]["kind"] for e in pickup_mid_gait], ["rapid_movement"])
+        self.assertGreaterEqual(pickup_mid_gait[0]["data"]["uncommanded_yaw_degrees"], 80.0)
+
+        # 3. Gentle human carry/rotation in standing hold (-144.6 deg yaw rotation at 125 dps < 180 dps) also emits rapid_movement.
+        now[0] = 15.0
+        hold_motion = {**executing("walk", "locomotion", "hold", started=2_000_000), "sequence": 35, "sampled_us": 2_000_000}
+        self.assertEqual(body.observe("p4", 5, yaw_sample(2_000_000, 127.8, gz_dps=0.4, motion=hold_motion)), [])
+        self.assertEqual(body.observe("p4", 5, yaw_sample(2_000_000 + HOLD_SETTLE_US + 10_000, 127.8, gz_dps=0.4, motion=hold_motion)), [])
+        self.assertEqual(body.observe("p4", 5, yaw_sample(2_900_000, 95.0, gz_dps=-115.0, motion=hold_motion)), [])
+        carry_events = body.observe("p4", 5, yaw_sample(3_300_000, -16.8, gz_dps=-125.0, motion=hold_motion))
+        self.assertEqual([e["data"]["kind"] for e in carry_events], ["rapid_movement"])
+        self.assertLessEqual(carry_events[0]["data"]["uncommanded_yaw_degrees"], -140.0)
+
+        # 4. Commanded turns (dir='left' or composed steering turn != 0) rotating 120 deg do NOT emit rapid_movement.
+        now[0] = 30.0
+        turn_cmd = {"t": "intent", "name": "walk", "dir": "fwd", "turn": 45, "seq": 80}
+        turn_motion = {**executing("walk", "locomotion", "motion", started=4_000_000), "sequence": 80}
+        for step_idx, heading in enumerate((0.0, 45.0, 90.0, 135.0)):
+            self.assertEqual(
+                body.observe(
+                    "p4", 5,
+                    yaw_sample(4_100_000 + step_idx * 200_000, heading, gz_dps=140.0, motion=turn_motion),
+                    body_command=turn_cmd, body_command_sequence=80,
+                ),
+                [],
+            )
+
+        # 5. Extreme >4g snatch impact mid-gait emits rapid_movement immediately.
+        now[0] = 45.0
+        snatch_motion = {**executing("walk", "locomotion", "motion", started=6_000_000), "sequence": 90}
+        snatch_events = body.observe(
+            "p4", 5,
+            yaw_sample(6_100_000, 10.0, accel=9.80665 * 6.14, gz_dps=31.0, motion=snatch_motion),
+            body_command={"t": "intent", "name": "walk", "dir": "fwd", "seq": 90},
+            body_command_sequence=90,
+        )
+        self.assertEqual([e["data"]["kind"] for e in snatch_events], ["rapid_movement"])

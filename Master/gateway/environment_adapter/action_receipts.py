@@ -337,6 +337,25 @@ class ActionReceipts:
         with self._lock:
             return list(self.db.execute("SELECT * FROM actions WHERE state != 'terminal' OR observation_recorded=0 ORDER BY updated"))
 
+    def acknowledge_synthetic_actions(self, prefix: str = "qual-") -> int:
+        if not isinstance(prefix, str) or not prefix:
+            raise ValueError("synthetic action prefix must be non-empty")
+        like_pattern = f"{prefix}%"
+        with self.transaction():
+            marked = self.db.execute(
+                "UPDATE actions SET observation_recorded=1 WHERE id LIKE ? AND state='terminal' AND observation_recorded=0",
+                (like_pattern,),
+            ).rowcount
+            cleared = self.db.execute(
+                "DELETE FROM delivery WHERE action_id LIKE ?",
+                (like_pattern,),
+            ).rowcount
+            self.db.execute(
+                "DELETE FROM body_owner WHERE execution_id LIKE ?",
+                (like_pattern,),
+            )
+            return marked + cleared
+
     def prune(self, before: float) -> None:
         with self.transaction():
             self.db.execute("DELETE FROM actions WHERE state='terminal' AND observation_recorded=1 AND updated<? AND NOT EXISTS (SELECT 1 FROM delivery WHERE action_id=actions.id)", (before,))
