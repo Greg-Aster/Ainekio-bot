@@ -367,18 +367,19 @@ static void np_continuous_decode_leg(const ainekio_v2_neural_pose_manifold_t *m,
     const double dy = act[1] * m->scale_mm[1];
     const double dz = act[2] * m->scale_mm[2];
 
-    /* 4-probe connected-ray fast path: when s = 0.25, 0.50, 0.75, 1.00 all
-     * remain smoothly connected on the single (crank_branch, V2_BRANCH) sheet
-     * (max step <= 16 deg per quarter-span, so no 1/48 substep can exceed 18 deg)
-     * and s = 1.00 is in bounds + pulse-valid, idx_lo == 48 is guaranteed in
-     * 4 IK evaluations instead of 49. */
+    /* 8-probe connected-ray fast path: when s = 0.125 .. 1.000 all remain
+     * smoothly connected on the single (crank_branch, V2_BRANCH) sheet
+     * (max step <= 22 deg per 1/8-span, covering up to 176 deg smooth crouch/
+     * sit/stomp excursions while any 4-bar branch flip jumps > 70 deg) and
+     * s = 1.000 is in bounds + pulse-valid, idx_lo == 48 is guaranteed in
+     * 8 IK evaluations instead of 49. */
     {
-        const double fast_smooth_max = 16.0 * NP_DEG2RAD;
+        const double fast_smooth_max = 22.0 * NP_DEG2RAD;
         double q_prev[3] = {m->q0_rad[leg][0], m->q0_rad[leg][1], m->q0_rad[leg][2]};
         double q_probe[3] = {0.0, 0.0, 0.0};
         bool fast_ok = true;
-        for (unsigned p = 1U; p <= 4U; ++p) {
-            const double s = 0.25 * (double)p;
+        for (unsigned p = 1U; p <= 8U; ++p) {
+            const double s = 0.125 * (double)p;
             const double target[3] = {
                 m->origin_mm[leg][0] + dx * s,
                 m->origin_mm[leg][1] + dy * s,

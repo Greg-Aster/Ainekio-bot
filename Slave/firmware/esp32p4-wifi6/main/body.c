@@ -1481,7 +1481,7 @@ static esp_err_t neural_pose_frame(uint64_t now, bool *complete, ainekio_v2_fram
     body.balance_target_valid = body.balance_tracking_active = false;
     frame.geometry_id = ainekio_v2_walk_geometry_id;
     frame.phase = *complete ? AINEKIO_V2_COMPLETE : AINEKIO_V2_CLIP;
-    if (!fit_motion_frame(&frame) || !motion_pulses(&frame, body.pulses))
+    if (!motion_pulses(&frame, body.pulses))
         return ESP_ERR_INVALID_ARG;
     const double dt = now > body.last_frame ? (double)(now - body.last_frame) * 1e-6 : 0.02;
     for (unsigned j = 0; j < AINEKIO_BODY_JOINT_COUNT; ++j)
