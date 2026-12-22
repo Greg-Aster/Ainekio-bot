@@ -134,7 +134,7 @@ static void display_task(void *unused)
             const ainekio_p4_body_status_t body=ainekio_p4_body_status();
             ainekio_p4_face_sample_t sample=ainekio_p4_face_sample(&face_clock,&body,now);
             const ainekio_p4_media_status_t media=ainekio_p4_media_status();
-            const bool talking=media.speaker_busy;
+            const bool talking=media.speaker_busy || media.external_speech;
             portENTER_CRITICAL(&selection_lock);
             sample=ainekio_p4_face_selected(&selection,sample,body.face_revision,body.moving,talking,now);
             portEXIT_CRITICAL(&selection_lock);
