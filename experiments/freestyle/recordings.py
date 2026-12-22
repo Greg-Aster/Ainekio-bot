@@ -19,7 +19,7 @@ from uuid import uuid4
 import zlib
 
 LOG = logging.getLogger(__name__)
-COMMANDS = {'intent', 'motion_plan', 'servo', 'stop', 'mode', 'state', 'motion_speed', 'calibration'}
+COMMANDS = {'intent', 'motion_plan', 'pose_program', 'servo', 'stop', 'mode', 'state', 'motion_speed', 'calibration'}
 EVENTS = {'imu', 'servo_feedback', 'status', 'connection', 'command_result', 'event'}
 TERMINAL_RESULTS = {'done', 'nak', 'cancelled', 'calibration_status', 'error', 'replaced'}
 
@@ -30,7 +30,7 @@ def _clears_active_motion(command):
 
 def _starts_active_motion(command):
     kind = command.get('t')
-    if kind == 'motion_plan':
+    if kind in {'motion_plan', 'pose_program'}:
         return True
     if kind == 'intent':
         return command.get('name') not in {'face', 'say'} and 'update' not in command
