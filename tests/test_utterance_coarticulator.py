@@ -676,6 +676,404 @@ class UtteranceCoarticulatorTests(unittest.IsolatedAsyncioTestCase):
         releases = [cmd for _, cmd in self.gateway.face_commands if cmd.get("release") is True]
         self.assertEqual(len(releases), 1, "Sustained face must release immediately on barge-in")
 
+    async def _wait_for_tts_started(self, expected_count: int = 1) -> None:
+        for _ in range(100):
+            if len(self.gateway.tts_done_events) >= expected_count:
+                return
+            await asyncio.sleep(0.005)
+        self.fail(f"Expected {expected_count} active tts_speak stream(s), got {len(self.gateway.tts_done_events)}")
+
+    async def test_synthesis_expect_holds_post_speech_and_cospeech_motions_across_1_6s_kokoro_render(self) -> None:
+        utt_speech = "exec-lincoln:step:2:beat:0"
+        utt_arm2 = "exec-lincoln:step:2:beat:1"
+
+        # Pre-register synthesis expectation (Kokoro render > 1.5 s, exceeding 1.2 s placeholder & 900 ms arm timeout)
+        self.adapter._coarticulator.notify_speech_pending(
+            "robot",
+            1,
+            utterance_id=utt_speech,
+            execution_id="exec-lincoln",
+            beat_index=0,
+            synth_lease_s=5.0,
+        )
+
+        cospeech_face = {
+            "id": "lincoln-face",
+            "type": "faceExpression",
+            "expression": "talk",
+            "coarticulation": {
+                "utteranceId": utt_speech,
+                "executionId": "exec-lincoln",
+                "beatIndex": 0,
+                "syncOn": "speech_onset",
+                "armTimeoutMs": 900,
+                "sustainFaceUntilSpeechEnd": True,
+            },
+        }
+        arm2_motion = {
+            "id": "lincoln-arm2",
+            "type": "requestMotion",
+            "description": "Raise second arm",
+            "coarticulation": {
+                "utteranceId": utt_arm2,
+                "executionId": "exec-lincoln",
+                "beatIndex": 1,
+                "afterUtteranceId": utt_speech,
+                "syncOn": "immediate",
+                "armTimeoutMs": 0,
+                "sustainFaceUntilSpeechEnd": False,
+            },
+        }
+        self._register_receipt(cospeech_face)
+        self._register_receipt(arm2_motion)
+
+        t_face = asyncio.create_task(self.adapter.handle_action(cospeech_face))
+        t_arm2 = asyncio.create_task(self.adapter.handle_action(arm2_motion))
+
+        # Wait 1.60 s (> 1.5 s): neither co-speech face nor post-speech Arm 2 may fire prematurely!
+        await asyncio.sleep(1.60)
+        self.assertEqual(self.gateway.face_commands, [], "Co-speech face must wait for speech_onset during >1.5s synthesis")
+        self.assertEqual(self.gateway.motion_dispatches, [], "Post-speech Arm 2 must not fire during >1.5s Kokoro synthesis")
+        self.assertFalse(t_arm2.done())
+
+        # Speech audio arrives at +1.60 s -> co-speech face fires immediately; Arm 2 still waits for speech_finished!
+        chunk0 = SpeechAudioMessage(
+            session_id="fixture",
+            action_id="lincoln-c0",
+            speech_id="lincoln-s0",
+            duration_ms=200,
+            pcm=bytes(640),
+            utterance_id=utt_speech,
+            execution_id="exec-lincoln",
+            beat_index=0,
+            chunk_index=0,
+            chunk_count=1,
+        )
+        self._register_receipt({"id": "lincoln-c0", "type": "speechAudio"})
+        spk_task = asyncio.create_task(self.adapter._process_speech_audio(chunk0))
+        await self._wait_for_tts_started(1)
+
+        res_face = await asyncio.wait_for(t_face, timeout=0.5)
+        self.assertEqual(res_face["type"], "completed")
+        self.assertEqual(res_face["data"]["coarticulation"]["trigger"], "speech_onset")
+        self.assertEqual(self.gateway.motion_dispatches, [], "Arm 2 must remain held while Lincoln speech plays")
+
+        for ev in self.gateway.tts_done_events.values():
+            ev.set()
+        await asyncio.wait_for(spk_task, timeout=0.5)
+
+        res_arm2 = await asyncio.wait_for(t_arm2, timeout=0.5)
+        self.assertEqual(res_arm2["type"], "completed")
+        self.assertEqual(res_arm2["data"]["coarticulation"]["trigger"], "immediate")
+        self.assertEqual(len(self.gateway.motion_dispatches), 1)
+
+    async def test_20s_multichunk_speech_extends_serialization_watchdog_and_fails_open_on_stall(self) -> None:
+        # 1) Verify exact 20s (2 x 10,000 ms) deadline math with default 3.0s grace (> 12s ceiling)
+        now_box = [100.0]
+        from gateway.environment_adapter.coarticulator import UtteranceCoarticulator
+
+        async def _noop_release(*_a):
+            return None
+
+        async def _noop_renew(*_a):
+            return None
+
+        math_coart = UtteranceCoarticulator(
+            clock=lambda: now_box[0],
+            release_face=_noop_release,
+            renew_face=_noop_renew,
+        )
+        try:
+            env20 = math_coart.notify_speech_onset(
+                "robot",
+                1,
+                utterance_id="exec-math:step:2:beat:0",
+                execution_id="exec-math",
+                chunk_index=0,
+                chunk_count=2,
+                duration_ms=10_000,
+            )
+            assert env20 is not None
+            self.assertAlmostEqual(env20.watchdog_deadline or 0.0, 113.0, places=3)
+            now_box[0] = 110.0
+            math_coart.notify_speech_chunk_end(
+                "robot",
+                1,
+                utterance_id="exec-math:step:2:beat:0",
+                execution_id="exec-math",
+                chunk_index=0,
+                chunk_count=2,
+            )
+            self.assertFalse(env20.serialization_done, "20s speech must remain active after chunk 0 (10s)")
+            math_coart.notify_speech_onset(
+                "robot",
+                1,
+                utterance_id="exec-math:step:2:beat:0",
+                execution_id="exec-math",
+                chunk_index=1,
+                chunk_count=2,
+                duration_ms=10_000,
+            )
+            self.assertAlmostEqual(env20.watchdog_deadline or 0.0, 123.0, places=3)
+            now_box[0] = 120.0
+            math_coart.notify_speech_chunk_end(
+                "robot",
+                1,
+                utterance_id="exec-math:step:2:beat:0",
+                execution_id="exec-math",
+                chunk_index=1,
+                chunk_count=2,
+            )
+            self.assertTrue(env20.serialization_done, "20s speech retires cleanly when final chunk ends at 20s")
+        finally:
+            await math_coart.aclose()
+
+        # 2) Live asyncio execution across 2 chunks exceeding max_beat_serialization_s (0.12s):
+        utt_speech = "exec-20s:step:2:beat:0"
+        utt_arm2 = "exec-20s:step:2:beat:1"
+        self.adapter._coarticulator.max_beat_serialization_s = 0.12
+        self.adapter._coarticulator.playback_watchdog_grace_s = 0.12
+
+        self.adapter._coarticulator.notify_speech_pending(
+            "robot",
+            1,
+            utterance_id=utt_speech,
+            execution_id="exec-20s",
+            beat_index=0,
+            synth_lease_s=1.0,
+        )
+        arm2 = {
+            "id": "arm2-after-long-speech",
+            "type": "requestMotion",
+            "description": "Raise second arm after speech",
+            "coarticulation": {
+                "utteranceId": utt_arm2,
+                "executionId": "exec-20s",
+                "beatIndex": 1,
+                "afterUtteranceId": utt_speech,
+                "syncOn": "immediate",
+                "armTimeoutMs": 0,
+                "sustainFaceUntilSpeechEnd": False,
+            },
+        }
+        self._register_receipt(arm2)
+        t_arm2 = asyncio.create_task(self.adapter.handle_action(arm2))
+
+        c0 = SpeechAudioMessage(
+            session_id="fixture",
+            action_id="long-c0",
+            speech_id="long-s0",
+            duration_ms=180,
+            pcm=bytes(640),
+            utterance_id=utt_speech,
+            execution_id="exec-20s",
+            beat_index=0,
+            chunk_index=0,
+            chunk_count=2,
+        )
+        self._register_receipt({"id": "long-c0", "type": "speechAudio"})
+        t_c0 = asyncio.create_task(self.adapter._process_speech_audio(c0))
+        await self._wait_for_tts_started(1)
+        await asyncio.sleep(0.18)
+        self.assertEqual(self.gateway.motion_dispatches, [], "Chunk 0 durationMs must extend past 0.12s ceiling")
+        for ev in self.gateway.tts_done_events.values():
+            ev.set()
+        await asyncio.wait_for(t_c0, timeout=0.5)
+
+        c1 = SpeechAudioMessage(
+            session_id="fixture",
+            action_id="long-c1",
+            speech_id="long-s1",
+            duration_ms=180,
+            pcm=bytes(640),
+            utterance_id=utt_speech,
+            execution_id="exec-20s",
+            beat_index=0,
+            chunk_index=1,
+            chunk_count=2,
+        )
+        self._register_receipt({"id": "long-c1", "type": "speechAudio"})
+        self.gateway.tts_done_events.clear()
+        t_c1 = asyncio.create_task(self.adapter._process_speech_audio(c1))
+        await self._wait_for_tts_started(1)
+        await asyncio.sleep(0.18)
+        self.assertEqual(self.gateway.motion_dispatches, [], "Chunk 1 durationMs must hold Arm 2 at 0.36s (>3x ceiling)")
+        for ev in self.gateway.tts_done_events.values():
+            ev.set()
+        await asyncio.wait_for(t_c1, timeout=2.0)
+
+        res_arm2 = await asyncio.wait_for(t_arm2, timeout=2.0)
+        self.assertEqual(res_arm2["type"], "completed")
+
+        # 3) Verify stalled playback fails open at chunk_duration_s + grace without deadlocking successor motion!
+        utt_stall = "exec-stall:step:1:beat:0"
+        utt_after_stall = "exec-stall:step:1:beat:1"
+        self.adapter._handle_external_speech(
+            {
+                "type": "environment.external_speech",
+                "version": 1,
+                "sessionId": "fixture",
+                "active": True,
+                "utteranceId": utt_stall,
+                "executionId": "exec-stall",
+                "durationMs": 60,
+            },
+            self.ws,
+        )
+        after_stall = {
+            "id": "motion-after-stall",
+            "type": "requestMotion",
+            "description": "Raise arm after stalled speech",
+            "coarticulation": {
+                "utteranceId": utt_after_stall,
+                "executionId": "exec-stall",
+                "beatIndex": 1,
+                "afterUtteranceId": utt_stall,
+                "syncOn": "immediate",
+                "armTimeoutMs": 0,
+                "sustainFaceUntilSpeechEnd": False,
+            },
+        }
+        self._register_receipt(after_stall, generation=2)
+        res_after_stall = await asyncio.wait_for(self.adapter.handle_action(after_stall), timeout=2.0)
+        self.assertEqual(res_after_stall["type"], "completed")
+
+    async def test_muted_or_failed_tts_cancel_fail_open_unblocks_cospeech_and_post_speech_motions(self) -> None:
+        utt0 = "exec-muted:step:1:beat:0"
+        utt1 = "exec-muted:step:1:beat:1"
+
+        # Pre-register synthesis expectation via WebSocket schema, then fail-open cancel (muted / TTS error)
+        self.adapter._coarticulator.notify_speech_pending(
+            "robot",
+            1,
+            utterance_id=utt0,
+            execution_id="exec-muted",
+            beat_index=0,
+            synth_lease_s=10.0,
+        )
+        cospeech_motion = {
+            "id": "muted-cospeech",
+            "type": "requestMotion",
+            "description": "Wave right arm",
+            "coarticulation": {
+                "utteranceId": utt0,
+                "executionId": "exec-muted",
+                "beatIndex": 0,
+                "syncOn": "speech_onset",
+                "armTimeoutMs": 900,
+                "sustainFaceUntilSpeechEnd": True,
+            },
+        }
+        trailing_motion = {
+            "id": "muted-trailing",
+            "type": "requestMotion",
+            "description": "Wave left arm",
+            "coarticulation": {
+                "utteranceId": utt1,
+                "executionId": "exec-muted",
+                "beatIndex": 1,
+                "afterUtteranceId": utt0,
+                "syncOn": "immediate",
+                "armTimeoutMs": 0,
+                "sustainFaceUntilSpeechEnd": False,
+            },
+        }
+        self._register_receipt(cospeech_motion)
+        self._register_receipt(trailing_motion)
+
+        t0 = asyncio.create_task(self.adapter.handle_action(cospeech_motion))
+        t1 = asyncio.create_task(self.adapter.handle_action(trailing_motion))
+        await asyncio.sleep(0.030)
+        self.assertEqual(self.gateway.motion_dispatches, [])
+
+        # Release speech expectation (failOpen: True) -> both motions execute sequentially without waiting 10s!
+        self.adapter._coarticulator.release_speech_expectation(
+            "robot",
+            execution_id="exec-muted",
+            utterance_id=utt0,
+        )
+        r0, r1 = await asyncio.wait_for(asyncio.gather(t0, t1), timeout=0.6)
+        self.assertEqual(r0["type"], "completed")
+        self.assertEqual(r0["data"]["coarticulation"]["trigger"], "lease_timeout")
+        self.assertEqual(r1["type"], "completed")
+        self.assertEqual(r1["data"]["coarticulation"]["trigger"], "immediate")
+        self.assertEqual(len(self.gateway.motion_dispatches), 2)
+
+        # Also exercise the exact /environment WebSocket JSON wire handlers (expect + cancel failOpen=True)
+        # and verify locomotion `move` intents honor `afterUtteranceId` barriers.
+        class OneShotBridgeSocket(FakeSocket):
+            def __init__(self, payloads: list[dict[str, object]]) -> None:
+                super().__init__()
+                self._q: asyncio.Queue[str | None] = asyncio.Queue()
+                for p in payloads:
+                    self._q.put_nowait(json.dumps(p))
+
+            def push(self, p: dict[str, object]) -> None:
+                self._q.put_nowait(json.dumps(p))
+
+            def close_stream(self) -> None:
+                self._q.put_nowait(None)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self) -> str:
+                nxt = await self._q.get()
+                if nxt is None:
+                    raise StopAsyncIteration
+                return nxt
+
+        self.gateway.features.extend(["locomotion_v1", "command_deadline_v1"])
+        ws_stream = OneShotBridgeSocket([
+            {
+                "type": "environment.coarticulation.expect",
+                "version": 1,
+                "sessionId": "fixture",
+                "utteranceId": "exec-wire:step:1:beat:0",
+                "executionId": "exec-wire",
+                "beatIndex": 0,
+                "synthLeaseMs": 8000,
+            }
+        ])
+        self.adapter._websocket = ws_stream
+        recv_task = asyncio.create_task(self.adapter._receive_messages(ws_stream))
+        try:
+            await asyncio.sleep(0.020)
+            move_after_speech = {
+                "id": "move-after-wire-speech",
+                "type": "move",
+                "direction": "forward",
+                "continuous": True,
+                "locomotionGoal": {"kind": "visual", "target": "chair", "completionCriteria": "Near the chair"},
+                "coarticulation": {
+                    "utteranceId": "exec-wire:step:1:beat:1",
+                    "executionId": "exec-wire",
+                    "beatIndex": 1,
+                    "afterUtteranceId": "exec-wire:step:1:beat:0",
+                    "syncOn": "immediate",
+                    "armTimeoutMs": 0,
+                    "sustainFaceUntilSpeechEnd": False,
+                },
+            }
+            self._register_receipt(move_after_speech, generation=2)
+            t_move = asyncio.create_task(self.adapter.handle_action(move_after_speech))
+            await asyncio.sleep(0.040)
+            self.assertFalse(t_move.done(), "Locomotion move must wait behind expected speech")
+            ws_stream.push({
+                "type": "environment.coarticulation.cancel",
+                "version": 1,
+                "sessionId": "fixture",
+                "utteranceId": "exec-wire:step:1:beat:0",
+                "executionId": "exec-wire",
+                "failOpen": True,
+            })
+            res_move = await asyncio.wait_for(t_move, timeout=0.6)
+            self.assertEqual(res_move["type"], "completed")
+            self.assertEqual(res_move["data"]["coarticulation"]["trigger"], "immediate")
+        finally:
+            ws_stream.close_stream()
+            await asyncio.wait_for(recv_task, timeout=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

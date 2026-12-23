@@ -841,6 +841,46 @@ class EnvironmentAdapter:
                 if message.get("admitted") is True and isinstance(message.get("observationId"), str):
                     await asyncio.to_thread(self.receipts.acknowledge, message["observationId"])
                 continue
+            if message.get("type") == "environment.coarticulation.expect":
+                if message.get("sessionId") == self.config.session_id:
+                    raw_utt = message.get("utteranceId")
+                    raw_exec = message.get("executionId")
+                    raw_after = message.get("afterUtteranceId")
+                    raw_beat = message.get("beatIndex")
+                    raw_lease_ms = message.get("synthLeaseMs")
+                    raw_robot = message.get("robotId")
+                    sel_id, sel_robot = self._selected_robot()
+                    target_robot = (
+                        raw_robot.strip()
+                        if isinstance(raw_robot, str) and raw_robot.strip()
+                        else (sel_id or self.config.robot_id)
+                    )
+                    robot_epoch = (
+                        sel_robot.get("epoch")
+                        if isinstance(sel_robot, Mapping)
+                        and sel_id == target_robot
+                        and type(sel_robot.get("epoch")) is int
+                        else None
+                    )
+                    synth_lease_s = (
+                        float(raw_lease_ms) / 1000.0
+                        if isinstance(raw_lease_ms, (int, float))
+                        and not isinstance(raw_lease_ms, bool)
+                        and math.isfinite(float(raw_lease_ms))
+                        and float(raw_lease_ms) > 0
+                        else None
+                    )
+                    if isinstance(target_robot, str) and target_robot and isinstance(raw_utt, str) and raw_utt.strip():
+                        self._coarticulator.notify_speech_pending(
+                            target_robot,
+                            robot_epoch,
+                            utterance_id=raw_utt.strip(),
+                            execution_id=raw_exec.strip() if isinstance(raw_exec, str) and raw_exec.strip() else None,
+                            beat_index=raw_beat if type(raw_beat) is int and 0 <= raw_beat <= 1024 else 0,
+                            after_utterance_id=raw_after.strip() if isinstance(raw_after, str) and raw_after.strip() else None,
+                            synth_lease_s=synth_lease_s,
+                        )
+                continue
             if message.get("type") == "environment.coarticulation.cancel":
                 if message.get("sessionId") == self.config.session_id:
                     raw_exec = message.get("executionId")
@@ -849,13 +889,23 @@ class EnvironmentAdapter:
                     target_robot = (
                         raw_robot.strip()
                         if isinstance(raw_robot, str) and raw_robot.strip()
-                        else self._selected_robot()[0]
+                        else (self._selected_robot()[0] or self.config.robot_id)
                     )
-                    self._coarticulator.cancel_scope(
-                        target_robot if isinstance(target_robot, str) else None,
-                        execution_id=raw_exec.strip() if isinstance(raw_exec, str) and raw_exec.strip() else None,
-                        utterance_id=raw_utt.strip() if isinstance(raw_utt, str) and raw_utt.strip() else None,
-                    )
+                    clean_robot = target_robot if isinstance(target_robot, str) and target_robot else None
+                    clean_exec = raw_exec.strip() if isinstance(raw_exec, str) and raw_exec.strip() else None
+                    clean_utt = raw_utt.strip() if isinstance(raw_utt, str) and raw_utt.strip() else None
+                    if message.get("failOpen") is True:
+                        self._coarticulator.release_speech_expectation(
+                            clean_robot,
+                            execution_id=clean_exec,
+                            utterance_id=clean_utt,
+                        )
+                    else:
+                        self._coarticulator.cancel_scope(
+                            clean_robot,
+                            execution_id=clean_exec,
+                            utterance_id=clean_utt,
+                        )
                 continue
             if message.get("type") == "environment.cancel":
                 task = asyncio.create_task(self._cancel_action(message))
@@ -1015,6 +1065,7 @@ class EnvironmentAdapter:
             epoch=robot_epoch,
             utterance_id=utterance_id,
             execution_id=execution_id,
+            duration_ms=duration_ms,
         )
         lease_s = max(0.0, float(self._external_speech_max_lease_s))
         expiry_task: asyncio.Task[None] | None = None
@@ -1265,6 +1316,7 @@ class EnvironmentAdapter:
                             beat_index=speech.beat_index,
                             chunk_index=speech.chunk_index,
                             chunk_count=speech.chunk_count,
+                            duration_ms=speech.duration_ms,
                         )
                     yield pcm_frame
 
@@ -1352,8 +1404,13 @@ class EnvironmentAdapter:
                     pass
                 try:
                     if robot_id:
+                        pcm_duration_ms = (
+                            speech.duration_ms
+                            if speech.duration_ms > 0
+                            else (len(speech.pcm) + 31) // 32
+                        )
                         self.gateway.set_external_speech(
-                            robot_id, owner, True, duration_ms=(len(speech.pcm) + 31) // 32
+                            robot_id, owner, True, duration_ms=pcm_duration_ms
                         )
                         onset_notified = True
                         self._coarticulator.notify_speech_onset(
@@ -1364,6 +1421,7 @@ class EnvironmentAdapter:
                             beat_index=speech.beat_index,
                             chunk_index=speech.chunk_index,
                             chunk_count=speech.chunk_count,
+                            duration_ms=pcm_duration_ms,
                         )
                     if self._computer_device:
                         await play_computer_speech(speech.pcm, device=self._computer_device)
@@ -1567,7 +1625,7 @@ class EnvironmentAdapter:
             and isinstance(robot_id, str)
             and (
                 translated.kind == "request_motion"
-                or (translated.kind == "intent" and translated.name == "face")
+                or (translated.kind == "intent" and translated.name != "say")
             )
         ):
             coart_handle = self._coarticulator.register_action(
@@ -1684,9 +1742,9 @@ class EnvironmentAdapter:
                     **({"detach": True} if translated.params.get("detach") is True else {}),
                 },
             )
-        face_succeeded = False
+        intent_succeeded = False
         try:
-            if coart_handle is not None and translated.kind == "intent" and translated.name == "face":
+            if coart_handle is not None and translated.kind == "intent" and translated.name != "say":
                 try:
                     _, released_at, face_token = await self._coarticulator.await_actuation_gate(coart_handle)
                 except asyncio.CancelledError:
@@ -1694,22 +1752,23 @@ class EnvironmentAdapter:
                         self._feedback(
                             action_id,
                             "cancelled",
-                            "coarticulated expression cancelled before speech onset",
-                            command="face",
+                            "coarticulated action cancelled before actuation gate",
+                            command=translated.name or "intent",
                             robot_id=robot_id,
                             epoch=robot_epoch,
                         )
                     )
                 cur_id, cur_robot = self._selected_robot()
                 if cur_robot is None or cur_id != robot_id or cur_robot.get("epoch") != robot_epoch:
-                    raise GatewayError("coarticulated expression belongs to an ended robot session")
+                    raise GatewayError("coarticulated action belongs to an ended robot session")
                 if isinstance(action_id, str):
                     latest_row = await asyncio.to_thread(self.receipts.action, action_id)
                     if latest_row is not None and latest_row["state"] == "terminal":
                         return _attach_coarticulation_data(json.loads(latest_row["result"]))
                 accepted_at = released_at
                 if (
-                    coart_handle.spec.sustain_face
+                    translated.name == "face"
+                    and coart_handle.spec.sustain_face
                     and translated.params.get("release") is not True
                     and "face_feedback_v1" in (cur_robot.get("features") or ())
                 ):
@@ -1755,6 +1814,12 @@ class EnvironmentAdapter:
                 )
             else:
                 terminal = await wait_coro
+            assert sequence is not None
+            final_fb = _attach_coarticulation_data(
+                self._terminal_feedback(action_id, terminal, command=translated.name or translated.kind,
+                    sequence=sequence, robot_id=robot_id, epoch=robot_epoch)
+            )
+            intent_succeeded = final_fb.get("type") == "completed"
         except (GatewayError, TimeoutError, ConnectionClosed, OSError) as exc:
             receipt = await asyncio.to_thread(self.receipts.action, action_id) if isinstance(action_id, str) else None
             status = "outcome_unknown" if receipt is not None and receipt["wire"] is not None else "rejected"
@@ -1763,8 +1828,8 @@ class EnvironmentAdapter:
                     robot_id=robot_id, epoch=robot_epoch, sequence=sequence)
             )
         finally:
-            if coart_handle is not None and translated.kind == "intent" and translated.name == "face":
-                self._coarticulator.complete_action(coart_handle, succeeded=face_succeeded)
+            if coart_handle is not None and translated.kind == "intent" and translated.name != "say":
+                self._coarticulator.complete_action(coart_handle, succeeded=intent_succeeded)
             if snapshot_lock_acquired:
                 if self._pending_snapshot_context is snapshot_context:
                     self._pending_snapshot_context = None
@@ -1774,13 +1839,7 @@ class EnvironmentAdapter:
             if action_context_key is not None:
                 self._robot_action_contexts.pop(action_context_key, None)
 
-        assert sequence is not None
-        final_fb = _attach_coarticulation_data(
-            self._terminal_feedback(action_id, terminal, command=translated.name or translated.kind,
-                sequence=sequence, robot_id=robot_id, epoch=robot_epoch)
-        )
-        face_succeeded = final_fb.get("type") == "completed"
-        if coart_handle is not None and not face_succeeded and coart_handle.envelope.face_submitted:
+        if coart_handle is not None and not intent_succeeded and coart_handle.envelope.face_submitted:
             self._coarticulator.cancel_scope(
                 robot_id=coart_handle.robot_id,
                 utterance_id=coart_handle.spec.utterance_id,

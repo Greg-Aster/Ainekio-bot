@@ -18,7 +18,16 @@ DEFAULT_FACE_TAIL_HOLD_SECONDS = 0.180
 DEFAULT_FACE_HARDWARE_CEILING_MS = 15_000
 DEFAULT_MAX_BEAT_SERIALIZATION_SECONDS = 12.0
 DEFAULT_PLACEHOLDER_ARRIVAL_TIMEOUT_SECONDS = 1.200
+DEFAULT_SYNTHESIS_LEASE_SECONDS = 10.0
+DEFAULT_PLAYBACK_WATCHDOG_GRACE_SECONDS = 3.0
 COMPLETED_ENVELOPE_HISTORY_LIMIT = 64
+
+
+def _current_task_or_none() -> asyncio.Task[object] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,8 @@ class UtteranceEnvelope:
     head_of_line: bool = False
     arm_started_at: float | None = None
     arm_timed_out: bool = False
+    synthesizing: bool = False
+    watchdog_deadline: float | None = None
     speech_seen: bool = False
     speech_active: bool = False
     speech_finished: bool = False
@@ -151,8 +162,11 @@ class UtteranceEnvelope:
     cancelled: bool = False
     head_of_line_event: asyncio.Event = field(default_factory=asyncio.Event)
     speech_onset_event: asyncio.Event = field(default_factory=asyncio.Event)
+    synth_ended_event: asyncio.Event = field(default_factory=asyncio.Event)
+    fail_open_event: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled_event: asyncio.Event = field(default_factory=asyncio.Event)
     placeholder_task: asyncio.Task[None] | None = None
+    synth_lease_task: asyncio.Task[None] | None = None
     serialization_watchdog_task: asyncio.Task[None] | None = None
     tail_release_task: asyncio.Task[None] | None = None
 
@@ -170,6 +184,8 @@ class UtteranceCoarticulator:
         face_hardware_ceiling_ms: int = DEFAULT_FACE_HARDWARE_CEILING_MS,
         max_beat_serialization_s: float = DEFAULT_MAX_BEAT_SERIALIZATION_SECONDS,
         placeholder_arrival_timeout_s: float = DEFAULT_PLACEHOLDER_ARRIVAL_TIMEOUT_SECONDS,
+        synth_lease_s: float = DEFAULT_SYNTHESIS_LEASE_SECONDS,
+        playback_watchdog_grace_s: float = DEFAULT_PLAYBACK_WATCHDOG_GRACE_SECONDS,
     ) -> None:
         self.clock = clock
         self._release_face = release_face
@@ -178,6 +194,8 @@ class UtteranceCoarticulator:
         self.face_hardware_ceiling_ms = max(1000, int(face_hardware_ceiling_ms))
         self.max_beat_serialization_s = max(0.1, float(max_beat_serialization_s))
         self.placeholder_arrival_timeout_s = max(0.05, float(placeholder_arrival_timeout_s))
+        self.synth_lease_s = max(0.05, float(synth_lease_s))
+        self.playback_watchdog_grace_s = max(0.05, float(playback_watchdog_grace_s))
 
         self._envelopes: dict[tuple[str, str], UtteranceEnvelope] = {}
         self._scope_queues: dict[tuple[str, str], deque[UtteranceEnvelope]] = {}
@@ -317,10 +335,31 @@ class UtteranceCoarticulator:
             head.head_of_line = True
             head.arm_started_at = self.clock()
             head.head_of_line_event.set()
-            if head.serialization_watchdog_task is None:
-                head.serialization_watchdog_task = self._spawn(
-                    self._serialization_watchdog(head)
-                )
+            default_budget = (
+                max(self.max_beat_serialization_s, self.synth_lease_s + self.playback_watchdog_grace_s)
+                if head.synthesizing
+                else self.max_beat_serialization_s
+            )
+            default_deadline = self.clock() + default_budget
+            if head.watchdog_deadline is not None and not head.active_actions:
+                target_deadline = max(head.watchdog_deadline, self.clock() + 0.05)
+            else:
+                target_deadline = max(head.watchdog_deadline or 0.0, default_deadline)
+            self._reset_serialization_watchdog(head, target_deadline)
+
+    def _reset_serialization_watchdog(self, env: UtteranceEnvelope, deadline: float) -> None:
+        if env.serialization_done or env.cancelled:
+            return
+        env.watchdog_deadline = deadline
+        if (
+            env.serialization_watchdog_task is not None
+            and not env.serialization_watchdog_task.done()
+            and env.serialization_watchdog_task is not _current_task_or_none()
+        ):
+            env.serialization_watchdog_task.cancel()
+        env.serialization_watchdog_task = self._spawn(
+            self._serialization_watchdog(env, deadline)
+        )
 
     async def _expire_placeholder(self, env: UtteranceEnvelope) -> None:
         try:
@@ -331,18 +370,55 @@ class UtteranceCoarticulator:
             return
         env.is_placeholder = False
         env.arm_timed_out = True
+        env.fail_open_event.set()
         self._mark_serialization_done(env)
         self._maybe_finalize_envelope(env)
 
-    async def _serialization_watchdog(self, env: UtteranceEnvelope) -> None:
+    async def _expire_synthesis_lease(self, env: UtteranceEnvelope, lease_s: float) -> None:
         try:
-            await asyncio.sleep(self.max_beat_serialization_s)
+            await asyncio.sleep(lease_s)
         except asyncio.CancelledError:
             return
-        if env.serialization_done or env.cancelled:
+        if not env.synthesizing or env.speech_seen or env.cancelled or env.serialization_done:
             return
+        self._fail_open_speech_expectation(env)
+
+    def _fail_open_speech_expectation(self, env: UtteranceEnvelope) -> None:
+        if env.cancelled or env.serialization_done:
+            return
+        if env.placeholder_task is not None and not env.placeholder_task.done():
+            env.placeholder_task.cancel()
+        env.placeholder_task = None
+        if env.is_placeholder:
+            env.is_placeholder = False
+        if (
+            env.synth_lease_task is not None
+            and not env.synth_lease_task.done()
+            and env.synth_lease_task is not _current_task_or_none()
+        ):
+            env.synth_lease_task.cancel()
+        env.synth_lease_task = None
+        env.synthesizing = False
+        env.synth_ended_event.set()
+        if not env.speech_seen:
+            env.expects_speech = False
+            env.arm_timed_out = True
+            env.fail_open_event.set()
+        self._promote_scope(env.robot_id, env.scope_key)
+        self._check_envelope_progress(env)
+
+    async def _serialization_watchdog(self, env: UtteranceEnvelope, deadline: float) -> None:
+        try:
+            await asyncio.sleep(max(0.0, deadline - self.clock()))
+        except asyncio.CancelledError:
+            return
+        if env.serialization_done or env.cancelled or env.watchdog_deadline != deadline:
+            return
+        env.synthesizing = False
+        env.synth_ended_event.set()
         env.speech_active = False
         env.arm_timed_out = True
+        env.fail_open_event.set()
         self._mark_serialization_done(env)
         self._maybe_finalize_envelope(env)
 
@@ -350,9 +426,21 @@ class UtteranceCoarticulator:
         if env.serialization_done:
             return
         env.serialization_done = True
+        env.synthesizing = False
+        env.synth_ended_event.set()
         if env.placeholder_task is not None and not env.placeholder_task.done():
             env.placeholder_task.cancel()
-        if env.serialization_watchdog_task is not None and not env.serialization_watchdog_task.done():
+        if (
+            env.synth_lease_task is not None
+            and not env.synth_lease_task.done()
+            and env.synth_lease_task is not _current_task_or_none()
+        ):
+            env.synth_lease_task.cancel()
+        if (
+            env.serialization_watchdog_task is not None
+            and not env.serialization_watchdog_task.done()
+            and env.serialization_watchdog_task is not _current_task_or_none()
+        ):
             env.serialization_watchdog_task.cancel()
         self._promote_scope(env.robot_id, env.scope_key)
 
@@ -406,7 +494,111 @@ class UtteranceCoarticulator:
         )
         env.active_actions[action_id] = handle
         self._actions[action_id] = handle
+        if env.head_of_line:
+            min_action_deadline = self.clock() + self.max_beat_serialization_s
+            if (env.watchdog_deadline or 0.0) < min_action_deadline:
+                self._reset_serialization_watchdog(env, min_action_deadline)
         return handle
+
+    def notify_speech_pending(
+        self,
+        robot_id: str,
+        epoch: int | None = None,
+        *,
+        utterance_id: str,
+        execution_id: str | None = None,
+        beat_index: int = 0,
+        after_utterance_id: str | None = None,
+        synth_lease_s: float | None = None,
+    ) -> UtteranceEnvelope | None:
+        clean_utt = (
+            utterance_id.strip()
+            if isinstance(utterance_id, str)
+            and utterance_id.strip()
+            and UTTERANCE_ID_PATTERN.fullmatch(utterance_id.strip()) is not None
+            else None
+        )
+        if clean_utt is None or (robot_id, clean_utt) in self._completed_utterances:
+            return None
+        clean_exec = (
+            execution_id.strip()
+            if isinstance(execution_id, str)
+            and execution_id.strip()
+            and EXECUTION_ID_PATTERN.fullmatch(execution_id.strip()) is not None
+            else None
+        )
+        clean_after = (
+            after_utterance_id.strip()
+            if isinstance(after_utterance_id, str)
+            and after_utterance_id.strip()
+            and after_utterance_id.strip() != clean_utt
+            and UTTERANCE_ID_PATTERN.fullmatch(after_utterance_id.strip()) is not None
+            else None
+        )
+        if clean_after and (robot_id, clean_after) not in self._completed_utterances:
+            self._get_or_create_envelope(
+                robot_id=robot_id,
+                epoch=epoch,
+                utterance_id=clean_after,
+                execution_id=clean_exec,
+                beat_index=max(0, beat_index - 1),
+                is_placeholder=(robot_id, clean_after) not in self._envelopes,
+                expects_speech=True,
+                sustain_face=False,
+                insert_before_utterance_id=clean_utt,
+            )
+
+        env = self._get_or_create_envelope(
+            robot_id=robot_id,
+            epoch=epoch,
+            utterance_id=clean_utt,
+            execution_id=clean_exec,
+            beat_index=beat_index,
+            is_placeholder=False,
+            expects_speech=True,
+        )
+        if env.cancelled or env.serialization_done:
+            return None
+        if not env.speech_seen and not env.speech_finished:
+            lease = max(0.05, float(synth_lease_s)) if synth_lease_s is not None else self.synth_lease_s
+            env.synthesizing = True
+            env.arm_timed_out = False
+            env.synth_ended_event.clear()
+            env.fail_open_event.clear()
+            if env.synth_lease_task is not None and not env.synth_lease_task.done():
+                env.synth_lease_task.cancel()
+            env.synth_lease_task = self._spawn(self._expire_synthesis_lease(env, lease))
+            min_deadline = self.clock() + max(
+                self.max_beat_serialization_s,
+                lease + self.playback_watchdog_grace_s,
+            )
+            if env.head_of_line:
+                self._reset_serialization_watchdog(env, max(env.watchdog_deadline or 0.0, min_deadline))
+            else:
+                env.watchdog_deadline = max(env.watchdog_deadline or 0.0, min_deadline)
+        return env
+
+    def release_speech_expectation(
+        self,
+        robot_id: str | None = None,
+        *,
+        execution_id: str | None = None,
+        utterance_id: str | None = None,
+    ) -> int:
+        matched: list[UtteranceEnvelope] = []
+        for env in list(self._envelopes.values()):
+            if robot_id is not None and env.robot_id != robot_id:
+                continue
+            if utterance_id is not None and env.utterance_id != utterance_id:
+                continue
+            if execution_id is not None:
+                env_exec = env.execution_id
+                if env_exec != execution_id and env.scope_key != f"exec:{execution_id}":
+                    continue
+            matched.append(env)
+        for env in matched:
+            self._fail_open_speech_expectation(env)
+        return len(matched)
 
     async def await_actuation_gate(
         self,
@@ -441,41 +633,76 @@ class UtteranceCoarticulator:
             handle.released_at = self.clock()
             return handle.trigger, handle.released_at, env.face_token
 
-        if env.speech_onset_event.is_set():
-            handle.trigger = "speech_onset"
-            handle.released_at = self.clock()
-            return handle.trigger, handle.released_at, env.face_token
+        while not env.speech_onset_event.is_set():
+            if env.cancelled or handle.cancelled_event.is_set():
+                raise asyncio.CancelledError("coarticulated action was cancelled")
+            if env.synthesizing:
+                onset_task = asyncio.create_task(env.speech_onset_event.wait())
+                synth_end_task = asyncio.create_task(env.synth_ended_event.wait())
+                fail_open_task = asyncio.create_task(env.fail_open_event.wait())
+                env_cancel_task = asyncio.create_task(env.cancelled_event.wait())
+                act_cancel_task = asyncio.create_task(handle.cancelled_event.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {onset_task, synth_end_task, fail_open_task, env_cancel_task, act_cancel_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if env_cancel_task in done or act_cancel_task in done or env.cancelled:
+                        raise asyncio.CancelledError("coarticulated action cancelled while synthesizing")
+                finally:
+                    for waiter in (onset_task, synth_end_task, fail_open_task, env_cancel_task, act_cancel_task):
+                        if not waiter.done():
+                            waiter.cancel()
+                if env.speech_onset_event.is_set():
+                    break
+                if env.arm_timed_out:
+                    handle.trigger = "lease_timeout"
+                    handle.released_at = self.clock()
+                    return handle.trigger, handle.released_at, env.face_token
+                continue
 
-        arm_origin = env.arm_started_at if env.arm_started_at is not None else self.clock()
-        deadline = arm_origin + (handle.spec.arm_timeout_ms / 1000.0)
-        remaining = max(0.0, deadline - self.clock())
-        if remaining <= 0.0:
-            env.arm_timed_out = True
-            handle.trigger = "lease_timeout"
-            handle.released_at = self.clock()
-            return handle.trigger, handle.released_at, env.face_token
-
-        onset_task = asyncio.create_task(env.speech_onset_event.wait())
-        env_cancel_task = asyncio.create_task(env.cancelled_event.wait())
-        act_cancel_task = asyncio.create_task(handle.cancelled_event.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {onset_task, env_cancel_task, act_cancel_task},
-                timeout=remaining,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if env_cancel_task in done or act_cancel_task in done or env.cancelled:
-                raise asyncio.CancelledError("coarticulated action cancelled while armed")
-            if onset_task in done or env.speech_onset_event.is_set():
-                handle.trigger = "speech_onset"
-            else:
-                env.arm_timed_out = True
+            if env.arm_timed_out:
                 handle.trigger = "lease_timeout"
-        finally:
-            for waiter in (onset_task, env_cancel_task, act_cancel_task):
-                if not waiter.done():
-                    waiter.cancel()
+                handle.released_at = self.clock()
+                return handle.trigger, handle.released_at, env.face_token
 
+            arm_origin = env.arm_started_at if env.arm_started_at is not None else self.clock()
+            deadline = arm_origin + (handle.spec.arm_timeout_ms / 1000.0)
+            remaining = max(0.0, deadline - self.clock())
+            if remaining <= 0.0:
+                env.arm_timed_out = True
+                env.fail_open_event.set()
+                handle.trigger = "lease_timeout"
+                handle.released_at = self.clock()
+                return handle.trigger, handle.released_at, env.face_token
+
+            onset_task = asyncio.create_task(env.speech_onset_event.wait())
+            fail_open_task = asyncio.create_task(env.fail_open_event.wait())
+            env_cancel_task = asyncio.create_task(env.cancelled_event.wait())
+            act_cancel_task = asyncio.create_task(handle.cancelled_event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {onset_task, fail_open_task, env_cancel_task, act_cancel_task},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if env_cancel_task in done or act_cancel_task in done or env.cancelled:
+                    raise asyncio.CancelledError("coarticulated action cancelled while armed")
+                if onset_task in done or env.speech_onset_event.is_set():
+                    break
+                if env.synthesizing:
+                    continue
+                env.arm_timed_out = True
+                env.fail_open_event.set()
+                handle.trigger = "lease_timeout"
+                handle.released_at = self.clock()
+                return handle.trigger, handle.released_at, env.face_token
+            finally:
+                for waiter in (onset_task, fail_open_task, env_cancel_task, act_cancel_task):
+                    if not waiter.done():
+                        waiter.cancel()
+
+        handle.trigger = "speech_onset"
         handle.released_at = self.clock()
         return handle.trigger, handle.released_at, env.face_token
 
@@ -540,6 +767,7 @@ class UtteranceCoarticulator:
         beat_index: int = 0,
         chunk_index: int = 0,
         chunk_count: int = 1,
+        duration_ms: int | None = None,
     ) -> UtteranceEnvelope | None:
         env: UtteranceEnvelope | None = None
         if utterance_id:
@@ -560,7 +788,12 @@ class UtteranceCoarticulator:
         if env.tail_release_task is not None and not env.tail_release_task.done():
             env.tail_release_task.cancel()
             env.tail_release_task = None
+        if env.synth_lease_task is not None and not env.synth_lease_task.done():
+            env.synth_lease_task.cancel()
+            env.synth_lease_task = None
 
+        env.synthesizing = False
+        env.synth_ended_event.set()
         env.expects_speech = True
         env.speech_seen = True
         env.speech_active = True
@@ -568,6 +801,18 @@ class UtteranceCoarticulator:
         env.expected_chunks = max(env.expected_chunks, max(1, int(chunk_count)))
         env.active_chunks.add(max(0, int(chunk_index)))
         env.speech_onset_event.set()
+
+        if duration_ms is not None and duration_ms > 0:
+            chunk_deadline = self.clock() + (float(duration_ms) / 1000.0) + self.playback_watchdog_grace_s
+            new_deadline = (
+                max(env.watchdog_deadline or 0.0, chunk_deadline)
+                if env.active_actions
+                else chunk_deadline
+            )
+            if env.head_of_line:
+                self._reset_serialization_watchdog(env, new_deadline)
+            else:
+                env.watchdog_deadline = new_deadline
 
         if (
             chunk_index > 0
@@ -632,6 +877,7 @@ class UtteranceCoarticulator:
         epoch: int | None = None,
         utterance_id: str | None = None,
         execution_id: str | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         clean_utt = (
             utterance_id.strip()
@@ -655,6 +901,7 @@ class UtteranceCoarticulator:
                 execution_id=clean_exec,
                 chunk_index=0,
                 chunk_count=1,
+                duration_ms=duration_ms,
             )
         else:
             self.notify_speech_chunk_end(
@@ -701,7 +948,9 @@ class UtteranceCoarticulator:
     def _check_envelope_progress(self, env: UtteranceEnvelope) -> None:
         if env.cancelled:
             return
-        actions_done = not env.active_actions and (env.seen_actions or env.speech_seen)
+        actions_done = not env.active_actions and (
+            env.seen_actions or env.speech_seen or env.arm_timed_out
+        )
         speech_ready_to_advance = (
             env.speech_finished
             or (not env.expects_speech and not env.speech_active)
@@ -820,6 +1069,8 @@ class UtteranceCoarticulator:
 
         for env in matched:
             env.cancelled = True
+            env.synthesizing = False
+            env.synth_ended_event.set()
             env.speech_active = False
             env.cancelled_event.set()
             for act_id, handle in list(env.active_actions.items()):
@@ -829,6 +1080,8 @@ class UtteranceCoarticulator:
             env.active_actions.clear()
             if env.placeholder_task is not None and not env.placeholder_task.done():
                 env.placeholder_task.cancel()
+            if env.synth_lease_task is not None and not env.synth_lease_task.done():
+                env.synth_lease_task.cancel()
             if env.serialization_watchdog_task is not None and not env.serialization_watchdog_task.done():
                 env.serialization_watchdog_task.cancel()
             if env.tail_release_task is not None and not env.tail_release_task.done():
