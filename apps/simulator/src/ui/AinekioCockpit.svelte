@@ -5,6 +5,7 @@ import type {
 } from "@ainekio/engine/modules/ui";
 import { onMount } from "svelte";
 import {
+	type CommsTargetId,
 	type LocomotionEngineMode,
 	ROBOT_MODEL_CATALOG,
 	type RobotModelId,
@@ -14,11 +15,13 @@ import {
 	SIM_FACE_WIDTH,
 	type SimFaceStyleId,
 	type SimulatorCameraMode,
+	type SimulatorCommsMessage,
 	type SimulatorLevelId,
 	type SimulatorUiSnapshot,
 	V2_FACE_EXPRESSIONS,
 	decodeBodyControlPairingCode,
 	getRobotModelDescriptor,
+	morphCommsInputPrefix,
 	normalizeBodyControlUrl,
 } from "../sim/contracts";
 import {
@@ -84,6 +87,7 @@ const ui = $state<{
 	showAchievementsModal: boolean;
 	showAudioMenu: boolean;
 	showMultiplayerMenu: boolean;
+	showTargetMenu: boolean;
 	mpSeenChatCount: number;
 	commsInput: string;
 	bcUrl: string;
@@ -115,6 +119,12 @@ const ui = $state<{
 			robotId: "ainekio-v2-sim",
 			connected: false,
 			epoch: null,
+			bridge: {
+				aiConnected: false,
+				aiSelected: false,
+				aiFenced: false,
+				freestyleReady: false,
+			},
 		},
 		micActive: false,
 		micSupported: false,
@@ -152,6 +162,14 @@ const ui = $state<{
 			shortCircuitActive: false,
 		},
 		commsMessages: [],
+		commsRouting: {
+			activeTarget: "body",
+			pinnedTarget: null,
+			availableTargets: ["body"],
+			roomMuted: false,
+			aiInRoom: false,
+			aiFenced: false,
+		},
 		lastCommandLog: "Booting simulator...",
 		availableClips: [
 			"stand",
@@ -175,6 +193,7 @@ const ui = $state<{
 	showAchievementsModal: false,
 	showAudioMenu: false,
 	showMultiplayerMenu: false,
+	showTargetMenu: false,
 	mpSeenChatCount: 0,
 	commsInput: "",
 	bcUrl: "ws://127.0.0.1:8790/robot",
@@ -519,6 +538,9 @@ onMount(() => {
 		) {
 			ui.showMultiplayerMenu = false;
 		}
+		if (ui.showTargetMenu && !target.closest(".comms-target-wrap")) {
+			ui.showTargetMenu = false;
+		}
 	};
 
 	const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -528,6 +550,7 @@ onMount(() => {
 			}
 			ui.showAudioMenu = false;
 			ui.showMultiplayerMenu = false;
+			ui.showTargetMenu = false;
 			ui.showConnectModal = false;
 			ui.showAchievementsModal = false;
 			return;
@@ -869,9 +892,152 @@ function handleCommsSubmit(event: Event): void {
 	if (!text) {
 		return;
 	}
+	ui.showTargetMenu = false;
 	controller?.sendCommsText(text);
 	ui.commsInput = "";
 }
+
+function handleCommsInput(event: Event): void {
+	const inputEl = event.currentTarget as HTMLInputElement;
+	const morphed = morphCommsInputPrefix(inputEl.value);
+	if (morphed) {
+		controller?.setCommsTarget(morphed.target);
+		ui.commsInput = morphed.remaining;
+		inputEl.value = morphed.remaining;
+	}
+}
+
+function handleCommsKeyDown(event: KeyboardEvent): void {
+	if (event.key === "Tab") {
+		event.preventDefault();
+		ui.showTargetMenu = false;
+		controller?.cycleCommsTarget(event.shiftKey);
+		return;
+	}
+	if (
+		event.key === "Backspace" &&
+		ui.commsInput.length === 0 &&
+		ui.snapshot.commsRouting.pinnedTarget !== null
+	) {
+		event.preventDefault();
+		controller?.setCommsTarget(null);
+	}
+}
+
+function selectCommsTarget(target: CommsTargetId | null): void {
+	controller?.setCommsTarget(target);
+	ui.showTargetMenu = false;
+}
+
+const COMMS_TARGET_META: Readonly<
+	Record<
+		CommsTargetId,
+		{ readonly short: string; readonly label: string; readonly hint: string }
+	>
+> = {
+	freestyle: {
+		short: "@fs",
+		label: "@freestyle",
+		hint: "NL (:8794) or <2 ms dsl: choreography",
+	},
+	body: {
+		short: "@body",
+		label: "@body",
+		hint: "Direct stance, walk, face & stop",
+	},
+	ainekio: {
+		short: "@ai",
+		label: "@ainekio",
+		hint: "Ainekio OS conversation & autonomy",
+	},
+	room: {
+		short: "@room",
+		label: "@room",
+		hint: "P2P multiplayer room peers only",
+	},
+};
+
+function commsChannelBadge(msg: SimulatorCommsMessage): string {
+	if (msg.channel === "voice") return "🎤";
+	const t = msg.target;
+	if (t === "freestyle" || msg.channel === "freestyle") return "@fs";
+	if (t === "body" || msg.channel === "body") return "@body";
+	if (t === "room" || msg.channel === "room") return "@room";
+	if (t === "ainekio") return "@ai";
+	return "";
+}
+
+const commsHeaderSubtitle = $derived.by(() => {
+	const ctrl = ui.snapshot.control;
+	const mp = ui.snapshot.multiplayer;
+	const routing = ui.snapshot.commsRouting;
+	const mpLabel =
+		mp.status === "connected"
+			? routing.roomMuted
+				? `${mp.roomName} (Muted)`
+				: mp.roomName || "Room"
+			: "";
+	if (ctrl.connected) {
+		const b = ctrl.bridge;
+		const base = b.aiFenced
+			? b.freestyleReady
+				? "Freestyle · AI Muted"
+				: "Body Control · AI Muted"
+			: b.aiConnected
+				? "Ainekio OS"
+				: b.freestyleReady
+					? "Body Control · Freestyle"
+					: "Body Control";
+		return mpLabel ? `${base} + ${mpLabel}` : base;
+	}
+	if (mpLabel) {
+		return mpLabel;
+	}
+	return "Standalone WASM";
+});
+
+const commsInputPlaceholder = $derived.by(() => {
+	const target = ui.snapshot.commsRouting.activeTarget;
+	const ctrl = ui.snapshot.control;
+	const routing = ui.snapshot.commsRouting;
+	if (target === "freestyle") {
+		return ctrl.connected
+			? "Motion prompt or dsl: face happy; knead n=2…"
+			: "Link Body Control for @freestyle (Tab -> @body)…";
+	}
+	if (target === "body") {
+		return "stand, sit, crouch, walk fwd 100, face happy, stop…";
+	}
+	if (target === "room") {
+		return routing.roomMuted
+			? "Room muted — unmute Room or press Tab…"
+			: `Chat with ${ui.snapshot.multiplayer.roomName || "room"} peers…`;
+	}
+	if (!ctrl.connected) {
+		return "Link Body Control for @ainekio (Tab -> @body)…";
+	}
+	if (routing.aiFenced) {
+		return "AI muted (Solo lock) — unmute or Tab -> @fs…";
+	}
+	return ctrl.bridge.aiConnected
+		? "Message Ainekio OS… (Tab switches target)"
+		: "Ainekio OS offline — Tab -> @fs or @body…";
+});
+
+const micButtonTitle = $derived.by(() => {
+	if (!ui.snapshot.control.connected) {
+		return "Connect to Body Control (/robot) to use voice input";
+	}
+	if (ui.snapshot.commsRouting.aiFenced) {
+		return "Ainekio OS muted (Solo lock active) — unmute AI in Comms header for voice input";
+	}
+	if (!ui.snapshot.micSupported) {
+		return "Browser microphone requires https:// or http://127.0.0.1 (typed @freestyle / @body / @ai works everywhere)";
+	}
+	return ui.snapshot.micActive
+		? "Listening (auto-sends on pause, or tap to send now)"
+		: "Tap to speak to Ainekio OS (auto-sends when you finish speaking)";
+});
 
 const mpUnreadChat = $derived(
 	Math.max(0, ui.snapshot.multiplayer.chatMessages.length - ui.mpSeenChatCount),
@@ -1519,20 +1685,18 @@ const bodyControlStatusText = $derived(
 					type="button"
 					class="icon-pill-btn"
 					class:listening={ui.snapshot.micActive}
+					class:fenced={ui.snapshot.commsRouting.aiFenced}
 					data-testid="top-talk-btn"
-					title={!ui.snapshot.control.connected
-						? "Connect to Body Control (/robot) to use voice input"
-						: ui.snapshot.micSupported
-							? ui.snapshot.micActive
-								? "Listening (auto-sends on pause, or tap to send now)"
-								: "Tap to speak to Ainekio OS (auto-sends when you finish speaking)"
-							: "Browser microphone requires https:// or http://127.0.0.1 (typed chat works everywhere)"}
+					title={micButtonTitle}
 					aria-label="Tap to Talk"
 					onclick={() => void controller?.toggleMicrophone()}
 				>
 					<HudIcon name={ui.snapshot.micActive ? "mic-active" : "mic"} size={15} />
+					{#if ui.snapshot.commsRouting.aiFenced && !ui.snapshot.micActive}
+						<span class="mic-lock-pip" aria-hidden="true">🔒</span>
+					{/if}
 					{#if showLabels || ui.snapshot.micActive}
-						<span>{ui.snapshot.micActive ? "Send" : "Talk"}</span>
+						<span>{ui.snapshot.micActive ? "Send" : ui.snapshot.commsRouting.aiFenced ? "Muted" : "Talk"}</span>
 					{/if}
 				</button>
 
@@ -2415,10 +2579,12 @@ const bodyControlStatusText = $derived(
 				{/if}
 
 				<div class="modal-note">
-					<strong>Local vs Remote:</strong> Same-machine browsers allow
+					<strong>Local, LAN &amp; Tailscale:</strong> Same-machine browsers allow
 					<code>ws://127.0.0.1:8790/robot</code> from <code>https://simulator.ainek.io</code>.
-					From a phone or remote computer, start <code>./Master/start-physical-relay.sh</code>
-					and connect to <code>wss://robot-gateway.ainek.io/robot</code>.
+					Across LAN or Tailscale without WAN relay, open <code>http://&lt;body-control-ip&gt;:8792/</code>
+					(or local <code>http://127.0.0.1:4330</code>) and link directly to
+					<code>ws://&lt;lan-or-100.x-tailscale-ip&gt;:8790/robot</code>. For HTTPS WAN access,
+					start <code>./Master/start-physical-relay.sh</code> (<code>wss://robot-gateway.ainek.io/robot</code>).
 				</div>
 
 				<div class="modal-actions">
@@ -3165,7 +3331,7 @@ const bodyControlStatusText = $derived(
 		<aside
 			class="comms-hud"
 			data-testid="comms-hud"
-			aria-label="Ainekio OS and Multiplayer Text Feed"
+			aria-label="Routed Freestyle, Body, Ainekio OS and Multiplayer Text Feed"
 		>
 			<div class="comms-head">
 				<div class="comms-title-group">
@@ -3176,19 +3342,56 @@ const bodyControlStatusText = $derived(
 					></span>
 					<HudIcon name="chat" size={13} />
 					<strong>COMMS</strong>
-					<span class="comms-sub">
-						{#if ui.snapshot.control.connected && ui.snapshot.multiplayer.status === "connected"}
-							Ainekio OS + {ui.snapshot.multiplayer.roomName}
-						{:else if ui.snapshot.control.connected}
-							Ainekio OS
-						{:else if ui.snapshot.multiplayer.status === "connected"}
-							{ui.snapshot.multiplayer.roomName}
-						{:else}
-							Standalone
-						{/if}
+					<span class="comms-sub" data-testid="comms-subtitle">
+						{commsHeaderSubtitle}
 					</span>
 				</div>
 				<div class="comms-head-actions">
+					{#if ui.snapshot.control.connected || ui.snapshot.commsRouting.aiFenced}
+						<button
+							type="button"
+							class="comms-chip-toggle"
+							class:locked={ui.snapshot.commsRouting.aiFenced}
+							data-testid="comms-toggle-ai-fence"
+							title={ui.snapshot.commsRouting.aiFenced
+								? "Standalone lock active — Ainekio OS commands, mic & body events muted. Click to unmute @ainekio."
+								: "Lock body to standalone @freestyle / @body (fences Ainekio OS commands & mic)"}
+							aria-pressed={ui.snapshot.commsRouting.aiFenced}
+							onclick={() => controller?.toggleAiFenced()}
+						>
+							{ui.snapshot.commsRouting.aiFenced ? "🔒 Solo" : "🔓 AI"}
+						</button>
+					{/if}
+					{#if ui.snapshot.multiplayer.status === "connected"}
+						<button
+							type="button"
+							class="comms-chip-toggle"
+							class:muted={ui.snapshot.commsRouting.roomMuted}
+							data-testid="comms-toggle-room-mute"
+							title={ui.snapshot.commsRouting.roomMuted
+								? "Multiplayer @room chat muted. Click to unmute."
+								: "Mute incoming/outgoing multiplayer @room chat"}
+							aria-pressed={ui.snapshot.commsRouting.roomMuted}
+							onclick={() => controller?.toggleRoomMuted()}
+						>
+							{ui.snapshot.commsRouting.roomMuted ? "🔇 Room" : "💬 Room"}
+						</button>
+						{#if ui.snapshot.control.connected && ui.snapshot.control.bridge.aiConnected && !ui.snapshot.commsRouting.aiFenced}
+							<button
+								type="button"
+								class="comms-chip-toggle"
+								class:bridged={ui.snapshot.commsRouting.aiInRoom}
+								data-testid="comms-toggle-ai-in-room"
+								title={ui.snapshot.commsRouting.aiInRoom
+									? "AI in Room ON — P2P room chat is forwarded to Ainekio OS. Click to isolate @room."
+									: "AI in Room OFF — P2P @room chat stays isolated from Ainekio OS. Click to opt in."}
+								aria-pressed={ui.snapshot.commsRouting.aiInRoom}
+								onclick={() => controller?.toggleAiInRoom()}
+							>
+								{ui.snapshot.commsRouting.aiInRoom ? "🤖 Room:ON" : "🤖 Room:OFF"}
+							</button>
+						{/if}
+					{/if}
 					{#if ui.snapshot.commsMessages.length > 0}
 						<button
 							type="button"
@@ -3215,17 +3418,23 @@ const bodyControlStatusText = $derived(
 			<div class="comms-messages" data-testid="comms-messages">
 				{#if ui.snapshot.commsMessages.length === 0}
 					<p class="comms-empty">
-						{#if ui.snapshot.control.connected}
-							Type a message or tap the mic — Ainekio OS replies appear here.
-						{:else if ui.snapshot.multiplayer.status === "connected"}
-							Connected to room <strong>{ui.snapshot.multiplayer.roomName}</strong>. Say hello!
+						{#if ui.snapshot.control.connected && ui.snapshot.control.bridge.aiConnected && !ui.snapshot.commsRouting.aiFenced}
+							Send to <strong>@ainekio</strong>, or type <code>@fs</code> / <code>@body</code> (Tab switches target).
+						{:else if ui.snapshot.control.connected}
+							Standalone Body Control ready — prompt <strong>@freestyle</strong> (NL or <code>dsl:</code>) or <strong>@body</strong>.
+						{:else if ui.snapshot.multiplayer.status === "connected" && ui.snapshot.multiplayer.remotePlayers.length > 0}
+							Room <strong>{ui.snapshot.multiplayer.roomName}</strong> ({ui.snapshot.multiplayer.remotePlayers.length + 1} peers) — chat via <strong>@room</strong> or Tab to <strong>@body</strong>.
 						{:else}
-							Link Body Control or join a Multiplayer Room to chat with Ainekio OS &amp; visitors.
+							Type a <strong>@body</strong> command (<code>stand</code>, <code>sit</code>, <code>wave</code>, <code>face happy</code>) or link Body Control for <strong>@freestyle</strong>.
 						{/if}
 					</p>
 				{:else}
 					{#each ui.snapshot.commsMessages as msg (msg.id)}
+						{@const badge = commsChannelBadge(msg)}
 						<div class="comms-line" data-role={msg.role}>
+							{#if badge}
+								<span class="comms-route-tag" data-target={msg.target ?? msg.channel}>{badge}</span>
+							{/if}
 							<span class="comms-sender" data-role={msg.role}>
 								{msg.sender}:
 							</span>
@@ -3240,31 +3449,84 @@ const bodyControlStatusText = $derived(
 					type="button"
 					class="comms-mic-btn"
 					class:listening={ui.snapshot.micActive}
-					title={ui.snapshot.micActive
-						? "Listening (auto-sends on pause, or tap to send now)"
-						: ui.snapshot.control.connected
-							? "Tap to speak (auto-sends when you finish)"
-							: "Connect to Body Control (/robot) for voice input"}
+					class:fenced={ui.snapshot.commsRouting.aiFenced}
+					title={micButtonTitle}
 					aria-label="Tap to Talk"
 					onclick={() => void controller?.toggleMicrophone()}
 				>
 					<HudIcon name={ui.snapshot.micActive ? "mic-active" : "mic"} size={14} />
+					{#if ui.snapshot.commsRouting.aiFenced && !ui.snapshot.micActive}
+						<span class="mic-lock-badge" aria-hidden="true">🔒</span>
+					{/if}
 				</button>
+
+				<div class="comms-target-wrap">
+					<button
+						type="button"
+						class="comms-target-pill"
+						data-target={ui.snapshot.commsRouting.activeTarget}
+						data-testid="comms-target-pill"
+						title={`Target: ${COMMS_TARGET_META[ui.snapshot.commsRouting.activeTarget].label} (${ui.snapshot.commsRouting.pinnedTarget ? "Pinned" : "Auto"}). Click to choose or press Tab to cycle.`}
+						aria-haspopup="menu"
+						aria-expanded={ui.showTargetMenu}
+						onclick={() => (ui.showTargetMenu = !ui.showTargetMenu)}
+					>
+						<span>{COMMS_TARGET_META[ui.snapshot.commsRouting.activeTarget].short}</span>
+						{#if ui.snapshot.commsRouting.pinnedTarget !== null}
+							<span class="target-pin-dot" aria-hidden="true">•</span>
+						{/if}
+					</button>
+					{#if ui.showTargetMenu}
+						<div class="comms-target-menu" role="menu" data-testid="comms-target-menu">
+							{#each ["freestyle", "body", "ainekio", "room"] as const as tId}
+								{@const meta = COMMS_TARGET_META[tId]}
+								{@const enabled = ui.snapshot.commsRouting.availableTargets.includes(tId)}
+								<button
+									type="button"
+									role="menuitemradio"
+									class="comms-target-option"
+									class:active={ui.snapshot.commsRouting.activeTarget === tId}
+									class:unavailable={!enabled}
+									data-target={tId}
+									data-testid={`comms-target-opt-${tId}`}
+									aria-checked={ui.snapshot.commsRouting.activeTarget === tId}
+									onclick={() => selectCommsTarget(tId)}
+								>
+									<strong>{meta.label}</strong>
+									<span>{meta.hint}</span>
+								</button>
+							{/each}
+							{#if ui.snapshot.commsRouting.pinnedTarget !== null}
+								<button
+									type="button"
+									role="menuitem"
+									class="comms-target-option auto-reset"
+									data-testid="comms-target-opt-auto"
+									onclick={() => selectCommsTarget(null)}
+								>
+									<strong>Auto target</strong>
+									<span>Reset manual pin (Backspace on empty input)</span>
+								</button>
+							{/if}
+						</div>
+					{/if}
+				</div>
+
 				<input
 					type="text"
 					class="comms-input"
 					data-testid="comms-input"
 					bind:value={ui.commsInput}
+					oninput={handleCommsInput}
+					onkeydown={handleCommsKeyDown}
 					maxlength="400"
-					placeholder={ui.snapshot.control.connected
-						? "Message Ainekio OS..."
-						: "Type a message..."}
+					placeholder={commsInputPlaceholder}
 				/>
 				<button
 					type="submit"
 					class="comms-send-btn"
 					data-testid="comms-send"
-					title="Send Message"
+					title={`Send to ${COMMS_TARGET_META[ui.snapshot.commsRouting.activeTarget].label}`}
 					aria-label="Send Message"
 					disabled={ui.commsInput.trim().length === 0}
 				>
@@ -3384,18 +3646,16 @@ const bodyControlStatusText = $derived(
 												ui.snapshot.multiplayer.status === "connected"}
 										></span>
 										<span>
-											{#if ui.snapshot.control.connected}
-												Ainekio OS · Tap mic or type below
-											{:else if ui.snapshot.multiplayer.status === "connected"}
-												Room {ui.snapshot.multiplayer.roomName} · Say hello!
-											{:else}
-												Comms ready · Tap mic or message
-											{/if}
+											{commsHeaderSubtitle} · {COMMS_TARGET_META[ui.snapshot.commsRouting.activeTarget].label}
 										</span>
 									</div>
 								{:else}
 									{#each ui.snapshot.commsMessages as msg (msg.id)}
+										{@const badge = commsChannelBadge(msg)}
 										<div class="comms-line" data-role={msg.role}>
+											{#if badge}
+												<span class="comms-route-tag" data-target={msg.target ?? msg.channel}>{badge}</span>
+											{/if}
 											<span class="comms-sender" data-role={msg.role}>
 												{msg.sender}:
 											</span>
@@ -3405,6 +3665,30 @@ const bodyControlStatusText = $derived(
 								{/if}
 							</div>
 							<div class="mobile-comms-feed-tools">
+								{#if ui.snapshot.control.connected || ui.snapshot.commsRouting.aiFenced}
+									<button
+										type="button"
+										class="comms-chip-toggle mobile"
+										class:locked={ui.snapshot.commsRouting.aiFenced}
+										data-testid="comms-toggle-ai-fence"
+										title="Toggle Standalone AI Lock"
+										onclick={() => controller?.toggleAiFenced()}
+									>
+										{ui.snapshot.commsRouting.aiFenced ? "🔒" : "🔓"}
+									</button>
+								{/if}
+								{#if ui.snapshot.multiplayer.status === "connected"}
+									<button
+										type="button"
+										class="comms-chip-toggle mobile"
+										class:muted={ui.snapshot.commsRouting.roomMuted}
+										data-testid="comms-toggle-room-mute"
+										title="Mute/unmute multiplayer room chat"
+										onclick={() => controller?.toggleRoomMuted()}
+									>
+										{ui.snapshot.commsRouting.roomMuted ? "🔇" : "💬"}
+									</button>
+								{/if}
 								{#if ui.snapshot.commsMessages.length > 1 || ui.mobileCommsExpanded}
 									<button
 										type="button"
@@ -3452,12 +3736,9 @@ const bodyControlStatusText = $derived(
 								type="button"
 								class="comms-mic-btn mobile"
 								class:listening={ui.snapshot.micActive}
+								class:fenced={ui.snapshot.commsRouting.aiFenced}
 								data-testid="mobile-talk-btn"
-								title={ui.snapshot.micActive
-									? "Listening (auto-sends on pause, or tap to send now)"
-									: ui.snapshot.control.connected
-										? "Tap to speak (auto-sends when you finish)"
-										: "Connect to Body Control (/robot) for voice input"}
+								title={micButtonTitle}
 								aria-label="Tap to Talk"
 								onclick={() => void controller?.toggleMicrophone()}
 							>
@@ -3465,18 +3746,29 @@ const bodyControlStatusText = $derived(
 									name={ui.snapshot.micActive ? "mic-active" : "mic"}
 									size={14}
 								/>
+								{#if ui.snapshot.commsRouting.aiFenced && !ui.snapshot.micActive}
+									<span class="mic-lock-badge" aria-hidden="true">🔒</span>
+								{/if}
+							</button>
+							<button
+								type="button"
+								class="comms-target-pill mobile"
+								data-target={ui.snapshot.commsRouting.activeTarget}
+								data-testid="comms-target-pill"
+								title="Tap to cycle target (@fs, @body, @ai, @room)"
+								onclick={() => controller?.cycleCommsTarget(false)}
+							>
+								{COMMS_TARGET_META[ui.snapshot.commsRouting.activeTarget].short}
 							</button>
 							<input
 								type="text"
 								class="comms-input mobile"
 								data-testid="comms-input"
 								bind:value={ui.commsInput}
+								oninput={handleCommsInput}
+								onkeydown={handleCommsKeyDown}
 								maxlength="400"
-								placeholder={ui.snapshot.control.connected
-									? "Message Ainekio OS…"
-									: ui.snapshot.multiplayer.status === "connected"
-										? `Chat in ${ui.snapshot.multiplayer.roomName}…`
-										: "Message Ainekio…"}
+								placeholder={commsInputPlaceholder}
 							/>
 							<button
 								type="submit"
@@ -5846,9 +6138,9 @@ const bodyControlStatusText = $derived(
 		left: 50%;
 		bottom: 38px;
 		transform: translateX(-50%);
-		width: min(440px, calc(100vw - 600px));
-		min-width: 310px;
-		max-height: 230px;
+		width: min(464px, calc(100vw - 600px));
+		min-width: 320px;
+		max-height: 236px;
 		z-index: 28;
 		display: flex;
 		flex-direction: column;
@@ -5857,7 +6149,7 @@ const bodyControlStatusText = $derived(
 		border: 1px solid rgba(148, 163, 184, 0.22);
 		backdrop-filter: blur(12px);
 		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-		overflow: hidden;
+		overflow: visible;
 		user-select: text;
 	}
 	.comms-head {
@@ -5868,6 +6160,7 @@ const bodyControlStatusText = $derived(
 		padding: 6px 10px;
 		border-bottom: 1px solid rgba(148, 163, 184, 0.14);
 		background: rgba(15, 23, 42, 0.65);
+		border-radius: 14px 14px 0 0;
 		font-size: 11px;
 	}
 	.comms-title-group {
@@ -5966,12 +6259,173 @@ const bodyControlStatusText = $derived(
 	.comms-form {
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		padding: 6px 8px;
 		border-top: 1px solid rgba(148, 163, 184, 0.16);
 		background: rgba(15, 23, 42, 0.72);
+		border-radius: 0 0 14px 14px;
+	}
+	.comms-chip-toggle {
+		height: 22px;
+		padding: 0 7px;
+		border-radius: 6px;
+		border: 1px solid rgba(148, 163, 184, 0.24);
+		background: rgba(15, 23, 42, 0.68);
+		color: #cbd5e1;
+		font-size: 10.5px;
+		font-weight: 600;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		white-space: nowrap;
+	}
+	.comms-chip-toggle.mobile {
+		width: 22px;
+		padding: 0;
+		justify-content: center;
+	}
+	.comms-chip-toggle:hover {
+		border-color: rgba(56, 189, 248, 0.55);
+		color: #f8fafc;
+	}
+	.comms-chip-toggle.locked {
+		border-color: rgba(251, 191, 36, 0.65);
+		background: rgba(180, 83, 9, 0.36);
+		color: #fde68a;
+	}
+	.comms-chip-toggle.muted {
+		border-color: rgba(248, 113, 113, 0.6);
+		background: rgba(153, 27, 27, 0.35);
+		color: #fecaca;
+	}
+	.comms-chip-toggle.bridged {
+		border-color: rgba(52, 211, 153, 0.65);
+		background: rgba(6, 95, 70, 0.38);
+		color: #a7f3d0;
+	}
+	.comms-route-tag {
+		display: inline-block;
+		padding: 0 4px;
+		margin-right: 4px;
+		border-radius: 4px;
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: 0.02em;
+		background: rgba(56, 189, 248, 0.16);
+		color: #7dd3fc;
+		vertical-align: baseline;
+	}
+	.comms-route-tag[data-target="freestyle"] {
+		background: rgba(20, 184, 166, 0.22);
+		color: #5eead4;
+	}
+	.comms-route-tag[data-target="body"] {
+		background: rgba(56, 189, 248, 0.2);
+		color: #7dd3fc;
+	}
+	.comms-route-tag[data-target="ainekio"] {
+		background: rgba(52, 211, 153, 0.2);
+		color: #6ee7b7;
+	}
+	.comms-route-tag[data-target="room"] {
+		background: rgba(192, 132, 252, 0.22);
+		color: #d8b4fe;
+	}
+	.comms-target-wrap {
+		position: relative;
+		flex-shrink: 0;
+	}
+	.comms-target-pill {
+		height: 28px;
+		padding: 0 8px;
+		border-radius: 7px;
+		border: 1px solid rgba(56, 189, 248, 0.45);
+		background: rgba(14, 116, 144, 0.3);
+		color: #7dd3fc;
+		font-size: 11.5px;
+		font-weight: 700;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		white-space: nowrap;
+	}
+	.comms-target-pill.mobile {
+		padding: 0 6px;
+		font-size: 11px;
+	}
+	.comms-target-pill[data-target="freestyle"] {
+		border-color: rgba(45, 212, 191, 0.55);
+		background: rgba(15, 118, 110, 0.36);
+		color: #5eead4;
+	}
+	.comms-target-pill[data-target="ainekio"] {
+		border-color: rgba(52, 211, 153, 0.55);
+		background: rgba(6, 95, 70, 0.36);
+		color: #6ee7b7;
+	}
+	.comms-target-pill[data-target="room"] {
+		border-color: rgba(192, 132, 252, 0.55);
+		background: rgba(107, 33, 168, 0.36);
+		color: #e9d5ff;
+	}
+	.target-pin-dot {
+		font-size: 12px;
+		line-height: 1;
+		opacity: 0.9;
+	}
+	.comms-target-menu {
+		position: absolute;
+		left: 0;
+		bottom: calc(100% + 6px);
+		width: 244px;
+		padding: 5px;
+		border-radius: 10px;
+		background: rgba(9, 14, 26, 0.97);
+		border: 1px solid rgba(56, 189, 248, 0.36);
+		box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		z-index: 45;
+	}
+	.comms-target-option {
+		padding: 6px 8px;
+		border-radius: 7px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: #e2e8f0;
+		text-align: left;
+		cursor: pointer;
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+	}
+	.comms-target-option strong {
+		font-size: 11.5px;
+	}
+	.comms-target-option span {
+		font-size: 10.5px;
+		color: #94a3b8;
+	}
+	.comms-target-option:hover {
+		background: rgba(30, 41, 59, 0.72);
+	}
+	.comms-target-option.active {
+		border-color: rgba(56, 189, 248, 0.5);
+		background: rgba(14, 116, 144, 0.25);
+	}
+	.comms-target-option.unavailable {
+		opacity: 0.58;
+	}
+	.comms-target-option.auto-reset {
+		border-top: 1px solid rgba(148, 163, 184, 0.16);
+		margin-top: 2px;
+		padding-top: 7px;
 	}
 	.comms-mic-btn {
+		position: relative;
 		width: 30px;
 		height: 28px;
 		border-radius: 7px;
@@ -5983,6 +6437,22 @@ const bodyControlStatusText = $derived(
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+	}
+	.comms-mic-btn.fenced,
+	.icon-pill-btn.fenced {
+		border-color: rgba(251, 191, 36, 0.55);
+		color: #fde68a;
+	}
+	.mic-lock-badge {
+		position: absolute;
+		right: -3px;
+		bottom: -3px;
+		font-size: 9px;
+		line-height: 1;
+	}
+	.mic-lock-pip {
+		font-size: 10px;
+		line-height: 1;
 	}
 	.comms-mic-btn.listening {
 		border-color: rgba(248, 113, 113, 0.85);

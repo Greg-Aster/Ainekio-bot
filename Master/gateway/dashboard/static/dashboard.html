@@ -941,6 +941,11 @@
               <button type="submit" disabled>Save robot control setting</button>
             </form>
             <p id="behavior-control-status" class="field-help" role="status">Checking MetaHuman connection…</p>
+            <label class="switch-row" id="standalone-fence-row">
+              <span>Standalone lock (Mute Ainekio OS for selected robot)</span>
+              <input id="standalone-fence-enabled" type="checkbox">
+            </label>
+            <p id="standalone-fence-status" class="field-help" role="status">Works even when Ainekio OS is offline.</p>
             <p class="muted">Off blocks MetaHuman robot commands and requests cancellation of its current robot tasks. On permits new instructions; it does not restart cancelled movement or change Reactive mode. Manual controls and SIGNAL STOP remain available.</p>
             <p class="muted">A cancellation request is not confirmation of physical rest.</p>
           </div>

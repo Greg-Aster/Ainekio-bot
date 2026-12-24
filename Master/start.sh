@@ -330,6 +330,7 @@ fi
 
 env \
   AINEKIO_GATEWAY_ADVERTISED_HOST="$advertised_host" \
+  AINEKIO_DASHBOARD_CONNECTION="$DASHBOARD_CONNECTION" \
   "$GATEWAY_PYTHON" -m gateway.server \
     --host "$GATEWAY_HOST" \
     --port "$GATEWAY_PORT" \

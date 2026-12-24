@@ -173,6 +173,25 @@ class DashboardHttpServer(ThreadingHTTPServer):
             save_settings_cb=self._save_simulation_settings,
             on_event=lambda ev, data: self.audit_log.record(ev, **data),
         )
+        eager_sim_env = os.environ.get("AINEKIO_SIMULATOR_SERVE", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        lan_conn_env = os.environ.get("AINEKIO_DASHBOARD_CONNECTION", "").strip().lower() == "lan"
+        non_loopback_bind = server_address[0].strip().lower() not in (
+            "",
+            "127.0.0.1",
+            "localhost",
+            "::1",
+            "[::1]",
+        )
+        if (eager_sim_env or lan_conn_env or non_loopback_bind) and self.simulation.dist_available():
+            try:
+                self.simulation.ensure_local_server()
+            except (GatewayError, OSError):
+                pass
 
     def _save_simulation_settings(self, sim_settings: dict[str, Any]) -> None:
         saved = {**self.control_settings, "simulation": sim_settings}
@@ -209,6 +228,8 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.gateway.freestyle_motion = self.freestyle.submit
         self.gateway.freestyle_result = self.freestyle.result
         self.gateway.freestyle_cancel = self.freestyle.cancel
+        if hasattr(self.gateway, "broadcast_bridge_status"):
+            asyncio.run_coroutine_threadsafe(self.gateway.broadcast_bridge_status(), self.event_loop)
         neural_pose_runtime = getattr(self.freestyle, "neural_pose", None)
         if neural_pose_runtime is not None:
             warmup_fn = getattr(neural_pose_runtime, "manifold", neural_pose_runtime.load)
@@ -240,6 +261,8 @@ class DashboardHttpServer(ThreadingHTTPServer):
         self.gateway.freestyle_motion = None
         self.gateway.freestyle_result = None
         self.gateway.freestyle_cancel = None
+        if hasattr(self.gateway, "broadcast_bridge_status"):
+            await self.gateway.broadcast_bridge_status()
         if self.freestyle is not None:
             await self.freestyle.close()
         if self.freestyle_recorder is not None:
@@ -653,8 +676,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     **status,
-                    "metahuman": self.server.environment_adapter.connection_status()
-                        if self.server.environment_adapter is not None else {"connected": False},
+                    "metahuman": (
+                        self.server.environment_adapter.connection_status()
+                        if self.server.environment_adapter is not None
+                        else {
+                            "connected": False,
+                            "robotId": None,
+                            "aiFenced": False,
+                            "fencedRobots": sorted(getattr(self.server.gateway, "fenced_robots", ())),
+                        }
+                    ),
                     "audit": self.server.audit_log.entries(),
                     "token_robot_ids": sorted(self.server.token_store.snapshot()),
                     "robot_names": dict(self.server.control_settings.get("robot_names", {})),
@@ -837,6 +868,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").strip()
         if host and clean in (f"http://{host}", f"https://{host}"):
             return True
+        sim_srv = getattr(self.server.simulation, "_http_server", None)
+        if host and sim_srv is not None:
+            host_only = host.rsplit(":", 1)[0] if (":" in host and not host.endswith("]")) else host
+            sim_port = int(sim_srv.server_address[1])
+            if clean in (f"http://{host_only}:{sim_port}", f"https://{host_only}:{sim_port}"):
+                return True
         return False
 
     def do_POST(self) -> None:
@@ -1087,6 +1124,38 @@ class DashboardHandler(BaseHTTPRequestHandler):
             target_robot = _optional_string(payload, "robot_id")
             result = self.server.call_gateway(adapter.select_robot(target_robot))
             return {"ok": True, **result}
+        if path == "/api/environment/fence":
+            target_robot = _optional_string(payload, "robot_id")
+            if target_robot is None and self.server.environment_adapter is not None:
+                target_robot = self.server.environment_adapter.connection_status().get("robotId")  # type: ignore[assignment]
+            if target_robot is None:
+                robots = self.server.gateway.status().get("robots", {})
+                if isinstance(robots, dict) and len(robots) == 1:
+                    target_robot = next(iter(robots.keys()))
+            if "fenced" in payload:
+                if not isinstance(target_robot, str) or not target_robot:
+                    raise ValueError("robot_id is required to toggle standalone AI fence")
+                fenced_val = _required_bool(payload, "fenced")
+                set_fence_fn = getattr(self.server.gateway, "set_robot_fenced", None)
+                if not callable(set_fence_fn):
+                    raise GatewayError("Standalone AI fence is not supported by this gateway")
+                result = self.server.call_gateway(set_fence_fn(target_robot, fenced_val))
+                self.server.audit_log.record(
+                    "robot_ai_fence_changed",
+                    robot_id=target_robot,
+                    ai_fenced=fenced_val,
+                )
+                fenced_list = result.get("fenced_robots", sorted(getattr(self.server.gateway, "fenced_robots", ())))
+                return {"ok": True, **result, "fencedRobots": fenced_list}
+            is_fenced_fn = getattr(self.server.gateway, "is_robot_fenced", None)
+            fenced_list = sorted(getattr(self.server.gateway, "fenced_robots", ()))
+            return {
+                "ok": True,
+                "robot_id": target_robot,
+                "ai_fenced": bool(is_fenced_fn(target_robot)) if callable(is_fenced_fn) else False,
+                "fenced_robots": fenced_list,
+                "fencedRobots": fenced_list,
+            }
         if path == "/api/behavior-control":
             adapter = self.server.environment_adapter
             if adapter is None:

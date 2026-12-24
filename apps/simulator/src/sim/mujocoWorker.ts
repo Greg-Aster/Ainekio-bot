@@ -4575,6 +4575,9 @@ self.addEventListener(
 						if (!filteredFeatures.includes("room_chat_v1")) {
 							filteredFeatures.push("room_chat_v1");
 						}
+						if (!filteredFeatures.includes("sim_router_v1")) {
+							filteredFeatures.push("sim_router_v1");
+						}
 						hello.features = filteredFeatures;
 						if (activeRobotModel !== "v2") {
 							hello.model =

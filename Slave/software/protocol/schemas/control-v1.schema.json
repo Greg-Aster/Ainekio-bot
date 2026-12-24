@@ -2633,7 +2633,7 @@
     },
     "event": {
       "x-ainekio-message-type": "event",
-      "x-ainekio-direction": "body-to-brain",
+      "x-ainekio-direction": "bidirectional",
       "type": "object",
       "required": [
         "t",
@@ -2663,7 +2663,13 @@
             "servo_stall",
             "idle_rest",
             "servo_feedback",
-            "wake"
+            "wake",
+            "room_chat",
+            "assistant_text",
+            "user_transcript",
+            "bridge_status",
+            "sim_command",
+            "sim_command_result"
           ]
         },
         "origin_id": {
@@ -2691,6 +2697,269 @@
                     "$ref": "#/$defs/jointFeedback"
                   }
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "enum": [
+                  "room_chat",
+                  "assistant_text",
+                  "user_transcript"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "bridge_status"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ai_connected",
+              "ai_selected",
+              "ai_fenced",
+              "freestyle_ready"
+            ],
+            "properties": {
+              "ai_connected": {
+                "type": "boolean"
+              },
+              "ai_selected": {
+                "type": "boolean"
+              },
+              "ai_fenced": {
+                "type": "boolean"
+              },
+              "freestyle_ready": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "sim_command"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "req_id",
+              "target",
+              "op"
+            ],
+            "properties": {
+              "req_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "freestyle",
+                  "body",
+                  "fence"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 24
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "dsl": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "ai_fenced": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "target": {
+                      "const": "fence"
+                    },
+                    "op": {
+                      "const": "set"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "ai_fenced"
+                  ],
+                  "properties": {
+                    "ai_fenced": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "sim_command_result"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "req_id",
+              "target",
+              "status",
+              "message"
+            ],
+            "properties": {
+              "req_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "freestyle",
+                  "body",
+                  "fence"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "executing",
+                  "completed",
+                  "cancelled",
+                  "error"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "job_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "provider": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "dsl": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "elapsed_ms": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "ai_fenced": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "const": null
+                  }
+                ]
+              },
+              "seq": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/sequence"
+                  },
+                  {
+                    "const": null
+                  }
+                ]
               }
             }
           }

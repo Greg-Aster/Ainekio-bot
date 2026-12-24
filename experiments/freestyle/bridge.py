@@ -377,9 +377,15 @@ class Bridge:
             except asyncio.CancelledError:
                 if not task.cancelled():
                     raise
-        return copy.deepcopy({key: job[key] for key in
-            ('id', 'robot_id', 'epoch', 'request', 'state', 'receipts', 'observation', 'error', 'error_evidence', 'last_sequence',
-             'operation_index','completed_operation_index','pause_state','pause_cursor','start_index') if key in job})
+        return copy.deepcopy({
+            **{key: job[key] for key in
+               ('id', 'robot_id', 'epoch', 'request', 'state', 'receipts', 'observation', 'error', 'error_evidence', 'last_sequence',
+                'operation_index','completed_operation_index','pause_state','pause_cursor','start_index') if key in job},
+            **({'latest_generation': {
+                k: v for k, v in job['programs'][-1].items()
+                if k in ('dsl', 'elapsed_s', 'generator', 'source', 'stance', 'target_stance')
+            }} if job.get('programs') and isinstance(job['programs'][-1], dict) else {}),
+        })
 
     async def cancel(self, job_id):
         job = self.jobs[job_id]
@@ -530,7 +536,7 @@ class Bridge:
         if trajectory is not None:
             trajectory.update({k:motion[k] for k in ('sequence','sampled_us','phase') if k in motion})
         return {'epoch':snapshot['epoch'],'joints':joints,'imu':imu,
-                'features':[f for f in snapshot.get('features',[]) if f != 'room_chat_v1'],
+                'features':[f for f in snapshot.get('features',[]) if f not in ('room_chat_v1', 'sim_router_v1')],
                 'trajectory_progress':trajectory,
                 'expected_up':((imu or {}).get('motion') or {}).get('expected_up'),
                 'feedback':{k:feedback[k] for k in ('device_us','scan_us','enabled','stalled_joints','no_progress_ms',

@@ -21,7 +21,9 @@ import {
 import { SimulatorViewport } from "../viewport/simulatorViewport";
 import { WorldAudioEngine } from "../viewport/worldAudio";
 import {
+	type BodyControlBridgeStatus,
 	type BodyControlLaunchBundle,
+	type CommsTargetId,
 	type LocomotionEngineMode,
 	type NeuralMotionCatalogItem,
 	PROTOCOL_BIN_SPEAKER_PCM,
@@ -38,13 +40,17 @@ import {
 	type WorkerOutboundMessage,
 	type WorldSfxId,
 	cameraResolutionDimensions,
+	computeAvailableCommsTargets,
 	decodeProtocolBinaryFrame,
+	detectRawFreestyleDsl,
 	getRobotModelDescriptor,
 	isNonRetryableBodyControlCloseCode,
 	mujocoPositionToThree,
 	mujocoQuaternionToThreeXyzw,
 	normalizeBodyControlUrl,
+	parseCommsSubmitTarget,
 	parseSimulatorLaunchParams,
+	resolveAutoCommsTarget,
 } from "./contracts";
 import { LevelInteractionTracker } from "./levelInteractions";
 import { getSimulatorLevel, loadSimulatorLevel } from "./levels";
@@ -243,6 +249,16 @@ export class AinekioSimulatorController {
 	#bcEpoch: number | null = null;
 	#bcError: string | undefined;
 	#bcGeneration = 1;
+	#bcBridgeStatus: BodyControlBridgeStatus = {
+		aiConnected: false,
+		aiSelected: false,
+		aiFenced: false,
+		freestyleReady: false,
+	};
+	#pinnedCommsTarget: CommsTargetId | null = null;
+	#roomMuted = false;
+	#aiInRoom = false;
+	#simCmdSeq = 1;
 	#levelLoadInFlight = 0;
 
 	#state: RobotTelemetryState | undefined;
@@ -395,14 +411,24 @@ export class AinekioSimulatorController {
 				continue;
 			}
 			const peerSender = msg.senderName || msg.senderId.slice(0, 8);
+			if (this.#roomMuted) {
+				continue;
+			}
 			this.#appendCommsMessage({
 				id: `mp-${msg.id}`,
 				sender: peerSender,
 				role: "peer",
 				channel: "room",
+				target: "room",
 				text: msg.text,
 			});
-			if (this.#controlMode === "body-control" && this.#bcConnected) {
+			// Isolate PeerJS P2P `@room` chat from EnvironmentAdapter unless opt-in `aiInRoom` is enabled
+			if (
+				this.#aiInRoom &&
+				!this.#bcBridgeStatus.aiFenced &&
+				this.#controlMode === "body-control" &&
+				this.#bcConnected
+			) {
 				this.#sendBodyControlJson({
 					t: "event",
 					name: "room_chat",
@@ -732,6 +758,7 @@ export class AinekioSimulatorController {
 			sender: entry.sender,
 			role: entry.role,
 			channel: entry.channel,
+			...(entry.target ? { target: entry.target } : {}),
 			text: entry.text,
 			timestampMs: Date.now(),
 		});
@@ -751,47 +778,434 @@ export class AinekioSimulatorController {
 		this.#emitSnapshot();
 	}
 
-	sendCommsText(rawText: string): void {
-		const text = rawText.trim().slice(0, 400);
-		if (!text) {
+	#resolveActiveCommsTarget(): CommsTargetId {
+		const mpConnected = this.#multiplayerSnapshot.status === "connected";
+		const available = computeAvailableCommsTargets({
+			bcConnected: this.#bcConnected,
+			mpConnected,
+		});
+		if (
+			this.#pinnedCommsTarget !== null &&
+			available.includes(this.#pinnedCommsTarget) &&
+			!(this.#pinnedCommsTarget === "room" && this.#roomMuted)
+		) {
+			return this.#pinnedCommsTarget;
+		}
+		return resolveAutoCommsTarget({
+			bcConnected: this.#bcConnected,
+			robotModel: this.#robotModel,
+			aiConnected: this.#bcBridgeStatus.aiConnected,
+			aiFenced: this.#bcBridgeStatus.aiFenced,
+			mpConnected,
+			remotePeerCount: this.#multiplayerSnapshot.remotePlayers.length,
+			roomMuted: this.#roomMuted,
+		});
+	}
+
+	setCommsTarget(target: CommsTargetId | null): void {
+		this.#pinnedCommsTarget = target;
+		this.#worldAudio.playSfx("soft");
+		this.#emitSnapshot();
+	}
+
+	cycleCommsTarget(reverse = false): CommsTargetId {
+		const available = computeAvailableCommsTargets({
+			bcConnected: this.#bcConnected,
+			mpConnected: this.#multiplayerSnapshot.status === "connected",
+		});
+		const current = this.#resolveActiveCommsTarget();
+		const idx = available.indexOf(current);
+		const step = reverse ? available.length - 1 : 1;
+		const next =
+			available[(Math.max(0, idx) + step) % available.length] ?? "body";
+		this.#pinnedCommsTarget = next;
+		this.#worldAudio.playSfx("soft");
+		this.#emitSnapshot();
+		return next;
+	}
+
+	setAiFenced(fenced: boolean): void {
+		const next = Boolean(fenced);
+		this.#bcBridgeStatus = {
+			...this.#bcBridgeStatus,
+			aiFenced: next,
+			...(next ? { aiSelected: false } : {}),
+		};
+		if (next && this.#audio.micActive) {
+			this.#stopMicrophoneCapture("manual");
+		}
+		// If locking standalone control while pinned to `@ainekio`, shift to `@freestyle` / `@body`
+		if (next && this.#pinnedCommsTarget === "ainekio") {
+			this.#pinnedCommsTarget =
+				this.#bcConnected && this.#robotModel === "v2" ? "freestyle" : "body";
+		}
+		this.#worldAudio.playSfx("select");
+		if (this.#controlMode === "body-control" && this.#bcConnected) {
+			const reqId = `sim-fence-${this.#simCmdSeq++}`;
+			this.#sendBodyControlJson({
+				t: "event",
+				name: "sim_command",
+				req_id: reqId,
+				target: "fence",
+				op: "set",
+				ai_fenced: next,
+			});
+		}
+		this.#lastCommandLog = next
+			? "Standalone lock ON — Ainekio OS muted for this simulator"
+			: "Standalone lock OFF — Ainekio OS unmuted";
+		this.#emitSnapshot();
+	}
+
+	toggleAiFenced(): void {
+		this.setAiFenced(!this.#bcBridgeStatus.aiFenced);
+	}
+
+	setRoomMuted(muted: boolean): void {
+		this.#roomMuted = Boolean(muted);
+		if (this.#roomMuted && this.#pinnedCommsTarget === "room") {
+			this.#pinnedCommsTarget = null;
+		}
+		this.#worldAudio.playSfx("soft");
+		this.#lastCommandLog = this.#roomMuted
+			? "Multiplayer room chat muted"
+			: "Multiplayer room chat unmuted";
+		this.#emitSnapshot();
+	}
+
+	toggleRoomMuted(): void {
+		this.setRoomMuted(!this.#roomMuted);
+	}
+
+	setAiInRoom(enabled: boolean): void {
+		this.#aiInRoom = Boolean(enabled);
+		this.#worldAudio.playSfx("soft");
+		this.#lastCommandLog = this.#aiInRoom
+			? "AI in Room ON — P2P room chat bridged to Ainekio OS"
+			: "AI in Room OFF — P2P room chat isolated from Ainekio OS";
+		this.#emitSnapshot();
+	}
+
+	toggleAiInRoom(): void {
+		this.setAiInRoom(!this.#aiInRoom);
+	}
+
+	#executeLocalBodyCommand(rawCmd: string): string {
+		const trimmed = rawCmd.trim();
+		const tokens = trimmed.split(/\s+/);
+		const head = (tokens[0] ?? "").toLowerCase();
+		const rest = tokens.slice(1).map((t) => t.toLowerCase());
+
+		if (!head) {
+			throw new Error(
+				"Usage: @body stand | sit | crouch | lay_down | bow | wave | stretch | walk fwd 100 | crab left | face happy | stop",
+			);
+		}
+		if (head === "stop" || head === "halt" || head === "freeze" || head === "hold") {
+			this.sendStop(false);
+			return "Stopped motion (standing hold).";
+		}
+		if (head === "release" || head === "detach" || head === "limp" || head === "relax") {
+			this.sendStop(true);
+			return "Released servo outputs (limp).";
+		}
+		if (head === "face" || head === "expr" || head === "expression") {
+			const expr = rest[0];
+			if (!expr) {
+				throw new Error("Usage: @body face <expression> (e.g. happy, curious, default)");
+			}
+			this.sendFaceExpression(expr);
+			return `Face expression -> ${expr}`;
+		}
+		if (
+			head === "walk" ||
+			head === "run" ||
+			head === "crab" ||
+			head === "turn" ||
+			head === "strafe"
+		) {
+			let gait: WalkGaitMode =
+				head === "crab" || head === "strafe"
+					? "crab"
+					: head === "run"
+						? "run"
+						: "walk";
+			let forward = head === "turn" || gait === "crab" ? 0 : 100;
+			let turn = head === "turn" ? 100 : 0;
+			let lateral = gait === "crab" ? 100 : 0;
+			let speed = head === "run" ? 130 : 100;
+			for (const tok of rest) {
+				if (tok === "stop" || tok === "0") {
+					this.sendStop(false);
+					return "Stopped motion (standing hold).";
+				}
+				if (tok === "fwd" || tok === "forward" || tok === "+x") {
+					forward = 100;
+					turn = 0;
+					lateral = 0;
+				} else if (tok === "back" || tok === "backward" || tok === "-x") {
+					forward = -100;
+					turn = 0;
+					lateral = 0;
+				} else if (tok === "left" || tok === "l" || tok === "turn_l") {
+					if (gait === "crab") {
+						lateral = 100;
+						forward = 0;
+					} else {
+						turn = 100;
+						forward = 0;
+					}
+				} else if (tok === "right" || tok === "r" || tok === "turn_r") {
+					if (gait === "crab") {
+						lateral = -100;
+						forward = 0;
+					} else {
+						turn = -100;
+						forward = 0;
+					}
+				} else if (tok === "side_l" || tok === "strafe_l") {
+					gait = "crab";
+					lateral = 100;
+					forward = 0;
+					turn = 0;
+				} else if (tok === "side_r" || tok === "strafe_r") {
+					gait = "crab";
+					lateral = -100;
+					forward = 0;
+					turn = 0;
+				} else {
+					const numStr = tok.replace(/^(?:spd=|speed=)/, "").replace(/%$/, "");
+					const parsedNum = Number(numStr);
+					if (Number.isFinite(parsedNum) && parsedNum > 0) {
+						speed = Math.round(parsedNum);
+					}
+				}
+			}
+			this.sendWalkCommand({ forward, turn, lateral, speed, gait });
+			return `Local WASM walk -> ${gait} fwd=${forward} turn=${turn} lat=${lateral} (${speed}%)`;
+		}
+
+		const clipAlias: Record<string, string> = {
+			lay_down: "lay",
+			lie: "lay",
+			lie_down: "lay",
+			rest: "lay",
+			upright: "stand",
+		};
+		const clipName = clipAlias[head] ?? head;
+		this.sendClipOrPosture(clipName);
+		return `Local WASM pose -> ${clipName}`;
+	}
+
+	sendCommsText(rawText: string, explicitTarget?: CommsTargetId): void {
+		const trimmed = rawText.trim().slice(0, 400);
+		if (!trimmed) {
 			return;
 		}
+		const parsedPrefix = parseCommsSubmitTarget(trimmed);
+		const target =
+			parsedPrefix.target ?? explicitTarget ?? this.#resolveActiveCommsTarget();
+		const bodyText = (
+			parsedPrefix.target !== null ? parsedPrefix.text : trimmed
+		).trim();
+		if (!bodyText) {
+			if (parsedPrefix.target !== null) {
+				this.setCommsTarget(parsedPrefix.target);
+			}
+			return;
+		}
+
 		const mpConnected = this.#multiplayerSnapshot.status === "connected";
 		const bcLinked = this.#controlMode === "body-control" && this.#bcConnected;
 		const sender = this.#multiplayerSnapshot.displayName || "You";
+
+		if (target === "room") {
+			if (!mpConnected) {
+				this.#appendCommsMessage({
+					sender: "System",
+					role: "system",
+					channel: "room",
+					target: "room",
+					text: "Create or join a Multiplayer Room to send @room chat.",
+				});
+				this.#emitSnapshot();
+				return;
+			}
+			if (this.#roomMuted) {
+				this.#appendCommsMessage({
+					sender: "System",
+					role: "system",
+					channel: "room",
+					target: "room",
+					text: "Room chat is muted — unmute Room in the Comms header to send to peers.",
+				});
+				this.#emitSnapshot();
+				return;
+			}
+			const id = this.#appendCommsMessage({
+				sender,
+				role: "self",
+				channel: "room",
+				target: "room",
+				text: bodyText,
+			});
+			this.#multiplayer.sendChat(bodyText);
+			if (this.#aiInRoom && bcLinked && !this.#bcBridgeStatus.aiFenced) {
+				this.#sendBodyControlJson({
+					t: "event",
+					name: "room_chat",
+					id,
+					room: this.#multiplayerSnapshot.roomName ?? "",
+					sender_id: this.#multiplayerSnapshot.localPeerId ?? "operator",
+					sender: this.#multiplayerSnapshot.displayName || "",
+					text: bodyText,
+				});
+			}
+			this.#lastCommandLog = `Sent @room message (${this.#multiplayerSnapshot.roomName ?? "room"})`;
+			this.#emitSnapshot();
+			return;
+		}
+
+		if (target === "freestyle") {
+			this.#appendCommsMessage({
+				sender,
+				role: "self",
+				channel: "freestyle",
+				target: "freestyle",
+				text: bodyText,
+			});
+			if (!bcLinked) {
+				this.#appendCommsMessage({
+					sender: "System",
+					role: "system",
+					channel: "freestyle",
+					target: "freestyle",
+					text: "Link Body Control (:8790/robot) to run @freestyle choreography (or use @body for offline WASM poses).",
+				});
+				this.#emitSnapshot();
+				return;
+			}
+			const reqId = `sim-fs-${this.#simCmdSeq++}`;
+			const lower = bodyText.toLowerCase();
+			if (lower === "stop" || lower === "cancel" || lower === "halt") {
+				this.#sendBodyControlJson({
+					t: "event",
+					name: "sim_command",
+					req_id: reqId,
+					target: "freestyle",
+					op: "cancel",
+					text: bodyText,
+				});
+				this.#lastCommandLog = "Cancelling Freestyle motion...";
+			} else {
+				const dsl = detectRawFreestyleDsl(bodyText);
+				this.#sendBodyControlJson({
+					t: "event",
+					name: "sim_command",
+					req_id: reqId,
+					target: "freestyle",
+					op: "submit",
+					text: bodyText,
+					...(dsl ? { dsl } : {}),
+				});
+				this.#lastCommandLog = dsl
+					? `Freestyle DSL (<2 ms PoseManifold) -> ${dsl}`
+					: `Freestyle prompt -> ${bodyText}`;
+			}
+			this.#emitSnapshot();
+			return;
+		}
+
+		if (target === "body") {
+			this.#appendCommsMessage({
+				sender,
+				role: "self",
+				channel: "body",
+				target: "body",
+				text: bodyText,
+			});
+			if (bcLinked) {
+				const reqId = `sim-body-${this.#simCmdSeq++}`;
+				this.#sendBodyControlJson({
+					t: "event",
+					name: "sim_command",
+					req_id: reqId,
+					target: "body",
+					op: "text",
+					text: bodyText,
+				});
+				this.#lastCommandLog = `Body command -> ${bodyText}`;
+			} else {
+				try {
+					const summary = this.#executeLocalBodyCommand(bodyText);
+					this.#appendCommsMessage({
+						sender: "Body",
+						role: "robot",
+						channel: "body",
+						target: "body",
+						text: summary,
+					});
+				} catch (err) {
+					this.#appendCommsMessage({
+						sender: "System",
+						role: "system",
+						channel: "body",
+						target: "body",
+						text: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+			this.#emitSnapshot();
+			return;
+		}
+
+		// target === "ainekio"
 		const id = this.#appendCommsMessage({
 			sender,
 			role: "self",
-			channel: mpConnected ? "room" : "direct",
-			text,
+			channel: "direct",
+			target: "ainekio",
+			text: bodyText,
 		});
-		if (mpConnected) {
-			this.#multiplayer.sendChat(text);
-		}
-		if (bcLinked) {
-			this.#sendBodyControlJson({
-				t: "event",
-				name: "room_chat",
-				id,
-				room: mpConnected ? this.#multiplayerSnapshot.roomName ?? "" : "",
-				sender_id: this.#multiplayerSnapshot.localPeerId ?? "operator",
-				sender: this.#multiplayerSnapshot.displayName || "",
-				text,
-			});
-			this.#lastCommandLog = "Sent message to Ainekio OS";
-		} else if (!mpConnected) {
+		if (!bcLinked) {
 			this.#appendCommsMessage({
 				sender: "System",
 				role: "system",
 				channel: "direct",
-				text: "Link Body Control (or join a Multiplayer Room) to chat with Ainekio OS or other players.",
+				target: "ainekio",
+				text: "Link Body Control (:8790/robot) to chat with @ainekio (or switch pill to @body).",
 			});
+			this.#emitSnapshot();
+			return;
 		}
+		if (this.#bcBridgeStatus.aiFenced) {
+			this.#appendCommsMessage({
+				sender: "System",
+				role: "system",
+				channel: "direct",
+				target: "ainekio",
+				text: "Ainekio OS is muted (Solo lock active). Unmute AI in the Comms header, or switch to @freestyle / @body.",
+			});
+			this.#emitSnapshot();
+			return;
+		}
+		this.#sendBodyControlJson({
+			t: "event",
+			name: "room_chat",
+			id,
+			room: "",
+			sender_id: this.#multiplayerSnapshot.localPeerId ?? "operator",
+			sender: this.#multiplayerSnapshot.displayName || "",
+			text: bodyText,
+		});
+		this.#lastCommandLog = this.#bcBridgeStatus.aiConnected
+			? "Sent message to Ainekio OS"
+			: "Sent message via Body Control (Ainekio OS offline)";
 		this.#emitSnapshot();
 	}
 
 	sendMultiplayerChat(text: string): void {
-		this.sendCommsText(text);
+		this.sendCommsText(text, "room");
 	}
 
 	#publishMultiplayerPose(force = false): void {
@@ -1303,6 +1717,13 @@ export class AinekioSimulatorController {
 			this.#reportMicrophoneError(msg, fromBodyControlCommand);
 			return;
 		}
+		if (this.#bcBridgeStatus.aiFenced) {
+			this.#reportMicrophoneError(
+				"Ainekio OS is muted (Solo lock active) — unmute AI in the Comms header to use voice input.",
+				fromBodyControlCommand,
+			);
+			return;
+		}
 		if (!this.#audio.micSupported) {
 			this.#reportMicrophoneError(
 				"Browser microphone requires https:// or http://127.0.0.1 (use typed chat or open via 127.0.0.1:8792).",
@@ -1661,6 +2082,12 @@ export class AinekioSimulatorController {
 
 	#restoreStandaloneSession(): void {
 		this.#controlMode = "standalone";
+		this.#bcBridgeStatus = {
+			aiConnected: false,
+			aiSelected: false,
+			aiFenced: false,
+			freestyleReady: false,
+		};
 		this.#clearActiveWalk();
 		this.#standaloneSeq = 1;
 		this.#postWorker({
@@ -1703,6 +2130,64 @@ export class AinekioSimulatorController {
 			this.#emitSnapshot();
 			return;
 		}
+		if (msgType === "event" && parsed.name === "bridge_status") {
+			const nextFenced = Boolean(parsed.ai_fenced);
+			this.#bcBridgeStatus = {
+				aiConnected: Boolean(parsed.ai_connected),
+				aiSelected: Boolean(parsed.ai_selected),
+				aiFenced: nextFenced,
+				freestyleReady: Boolean(parsed.freestyle_ready),
+			};
+			if (nextFenced && this.#audio.micActive) {
+				this.#stopMicrophoneCapture("remote");
+			}
+			this.#emitSnapshot();
+			return;
+		}
+		if (msgType === "event" && parsed.name === "sim_command_result") {
+			const rawTarget = String(parsed.target ?? "freestyle");
+			const target: CommsTargetId =
+				rawTarget === "body"
+					? "body"
+					: rawTarget === "freestyle"
+						? "freestyle"
+						: "ainekio";
+			const status = String(parsed.status ?? "completed");
+			const messageText =
+				typeof parsed.message === "string" ? parsed.message.trim() : "";
+			if (typeof parsed.ai_fenced === "boolean") {
+				this.#bcBridgeStatus = {
+					...this.#bcBridgeStatus,
+					aiFenced: parsed.ai_fenced,
+				};
+			}
+			if (messageText) {
+				const sender =
+					status === "error"
+						? "System"
+						: rawTarget === "freestyle"
+							? "Freestyle"
+							: rawTarget === "body"
+								? "Body"
+								: "System";
+				this.#appendCommsMessage({
+					sender,
+					role:
+						status === "error" || rawTarget === "fence" ? "system" : "robot",
+					channel:
+						rawTarget === "freestyle"
+							? "freestyle"
+							: rawTarget === "body"
+								? "body"
+								: "direct",
+					...(rawTarget !== "fence" ? { target } : {}),
+					text: messageText,
+				});
+				this.#lastCommandLog = messageText;
+			}
+			this.#emitSnapshot();
+			return;
+		}
 		if (msgType === "event" && parsed.name === "assistant_text") {
 			const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
 			if (text) {
@@ -1711,24 +2196,27 @@ export class AinekioSimulatorController {
 						sender: "System",
 						role: "system",
 						channel: "direct",
+						target: "ainekio",
 						text,
 					});
 					this.#lastCommandLog = text;
-				} else {
+				} else if (!this.#bcBridgeStatus.aiFenced) {
 					const desc = getRobotModelDescriptor(this.#robotModel);
 					const robotLabel = desc.isOpenRobot
 						? desc.shortName
 						: `Ainekio ${desc.shortName}`;
+					const shareWithRoom =
+						this.#aiInRoom &&
+						!this.#roomMuted &&
+						this.#multiplayerSnapshot.status === "connected";
 					this.#appendCommsMessage({
 						sender: robotLabel,
 						role: "robot",
-						channel:
-							this.#multiplayerSnapshot.status === "connected"
-								? "room"
-								: "direct",
+						channel: shareWithRoom ? "room" : "direct",
+						target: shareWithRoom ? "room" : "ainekio",
 						text,
 					});
-					if (this.#multiplayerSnapshot.status === "connected") {
+					if (shareWithRoom) {
 						this.#multiplayer.sendChat(text);
 					}
 				}
@@ -2213,6 +2701,12 @@ export class AinekioSimulatorController {
 	}
 
 	#emitSnapshot(): void {
+		const mpConnected = this.#multiplayerSnapshot.status === "connected";
+		const availableTargets = computeAvailableCommsTargets({
+			bcConnected: this.#bcConnected,
+			mpConnected,
+		});
+		const activeTarget = this.#resolveActiveCommsTarget();
 		this.#callbacks.onSnapshot({
 			ready: this.#ready,
 			loadingMessage: this.#loadingMessage,
@@ -2232,6 +2726,7 @@ export class AinekioSimulatorController {
 				autoReconnect: this.#bcAutoReconnect,
 				epoch: this.#bcEpoch,
 				error: this.#bcError,
+				bridge: this.#bcBridgeStatus,
 			},
 			state: this.#state,
 			cameraPreviewDataUrl: this.#cameraPreviewDataUrl,
@@ -2241,6 +2736,14 @@ export class AinekioSimulatorController {
 			multiplayer: this.#multiplayerSnapshot,
 			interactions: this.#interactions.snapshot(),
 			commsMessages: [...this.#commsMessages],
+			commsRouting: {
+				activeTarget,
+				pinnedTarget: this.#pinnedCommsTarget,
+				availableTargets,
+				roomMuted: this.#roomMuted,
+				aiInRoom: this.#aiInRoom,
+				aiFenced: this.#bcBridgeStatus.aiFenced,
+			},
 			lastCommandLog: this.#lastCommandLog,
 			availableClips: this.#availableClips,
 			lastError: this.#lastError,

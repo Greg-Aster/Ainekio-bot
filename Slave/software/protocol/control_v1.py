@@ -57,6 +57,9 @@ POSE_PROGRAM_MAX_KNOTS = 20
 RUN_GAIT_FEATURE = "run_gait_v1"
 CRAB_GAIT_FEATURE = "crab_gait_v1"
 ROOM_CHAT_FEATURE = "room_chat_v1"
+SIM_ROUTER_FEATURE = "sim_router_v1"
+SIM_ROUTER_TARGETS = frozenset({"freestyle", "body", "fence"})
+SIM_ROUTER_STATUSES = frozenset({"accepted", "executing", "completed", "cancelled", "error"})
 MAX_MONOTONIC_MS = (1 << 53) - 1
 MOTION_PLAN_JOINT_MAP = 1
 MOTION_PLAN_JOINTS = 8
@@ -103,6 +106,9 @@ EVENT_NAMES = frozenset(
         "room_chat",
         "assistant_text",
         "user_transcript",
+        "bridge_status",
+        "sim_command",
+        "sim_command_result",
     }
 )
 NAK_CODES = frozenset(
@@ -1072,6 +1078,46 @@ def _validate_event(message: Mapping[str, object]) -> None:
         _integer(message, "origin_id", minimum=0, maximum=MAX_BINARY_COUNTER)
     if name in {"room_chat", "assistant_text", "user_transcript"}:
         _string(message, "text", max_length=2000)
+    if name == "bridge_status":
+        for key in ("ai_connected", "ai_selected", "ai_fenced", "freestyle_ready"):
+            _boolean(message, key)
+    if name == "sim_command":
+        _string(message, "req_id", max_length=80)
+        target = _string(message, "target", allowed=SIM_ROUTER_TARGETS)
+        op = _string(message, "op", max_length=24)
+        if "text" in message and message["text"] is not None:
+            _string(message, "text", min_length=0, max_length=2000)
+        if "dsl" in message and message["dsl"] is not None:
+            _string(message, "dsl", max_length=2000)
+        if "intent" in message and message["intent"] is not None:
+            if not isinstance(message["intent"], Mapping) or len(message["intent"]) > 24:
+                _fail("type:sim_command.intent")
+        if "params" in message and message["params"] is not None:
+            if not isinstance(message["params"], Mapping) or len(message["params"]) > 24:
+                _fail("type:sim_command.params")
+        if target == "fence" and op == "set":
+            _boolean(message, "ai_fenced")
+        elif "ai_fenced" in message and message["ai_fenced"] is not None:
+            _boolean(message, "ai_fenced")
+    if name == "sim_command_result":
+        _string(message, "req_id", max_length=80)
+        _string(message, "target", allowed=SIM_ROUTER_TARGETS)
+        _string(message, "status", allowed=SIM_ROUTER_STATUSES)
+        _string(message, "message", max_length=2000)
+        if "job_id" in message and message["job_id"] is not None:
+            _string(message, "job_id", max_length=80)
+        if "provider" in message and message["provider"] is not None:
+            _string(message, "provider", max_length=64)
+        if "dsl" in message and message["dsl"] is not None:
+            _string(message, "dsl", max_length=2000)
+        if "elapsed_ms" in message and message["elapsed_ms"] is not None:
+            elapsed = _number(message, "elapsed_ms")
+            if elapsed < 0:
+                _fail("range:elapsed_ms")
+        if "ai_fenced" in message and message["ai_fenced"] is not None:
+            _boolean(message, "ai_fenced")
+        if "seq" in message and message["seq"] is not None:
+            _integer(message, "seq", minimum=1, maximum=MAX_SEQUENCE)
 
 
 def _validate_cam_meta(message: Mapping[str, object]) -> None:

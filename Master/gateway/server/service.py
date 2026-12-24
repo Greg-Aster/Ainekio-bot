@@ -41,6 +41,8 @@ from protocol.control_v1 import (
     NEURAL_POSE_FEATURE,
     RUN_GAIT_FEATURE,
     CRAB_GAIT_FEATURE,
+    ROOM_CHAT_FEATURE,
+    SIM_ROUTER_FEATURE,
     COMMAND_DEADLINE_FEATURE,
     CAMERA_PROFILES_FEATURE,
     CAMERA_ADAPTIVE_FEATURE,
@@ -1304,12 +1306,29 @@ class GatewayConnection:
             if event is not None:
                 await self._publish_event(event)
             return
+        if message_type == "event" and message.get("name") == "sim_command":
+            if not (self.is_virtual and SIM_ROUTER_FEATURE in self.features):
+                await self.close(
+                    1002,
+                    "malformed control frame: sim_command requires virtual sim_router_v1",
+                    cancel_code="disconnect",
+                )
+                return
+            self.service._spawn_sim_router_task(self, dict(message))
+            return
         if message_type in {"event", "cam_meta"}:
             if message_type == "cam_meta":
                 self.camera_metadata = dict(message)
             await self._publish_event(
                 {"robot_id": self.robot_id, "epoch": self.epoch, **message}
             )
+            if (
+                message_type == "event"
+                and message.get("name") == "room_chat"
+                and self.is_virtual
+                and self.service.environment_adapter is None
+            ):
+                self.service._handle_standalone_room_chat(self, dict(message))
             return
         if message_type in {"pong"}:
             return
@@ -1513,6 +1532,138 @@ class GatewayService:
         self.freestyle_motion: Callable[..., Awaitable[dict[str, object]]] | None = None
         self.freestyle_result: Callable[..., Awaitable[dict[str, object]]] | None = None
         self.freestyle_cancel: Callable[..., Awaitable[dict[str, object]]] | None = None
+        self.environment_adapter: Any | None = None
+        self._fenced_robot_ids: set[str] = set()
+        self._sim_router_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def fenced_robots(self) -> frozenset[str]:
+        return frozenset(self._fenced_robot_ids)
+
+    def is_robot_fenced(self, robot_id: str | None) -> bool:
+        return isinstance(robot_id, str) and robot_id in self._fenced_robot_ids
+
+    def bridge_status_for(self, robot_id: str) -> dict[str, object]:
+        adapter = self.environment_adapter
+        ai_connected = False
+        ai_selected = False
+        if adapter is not None:
+            conn_status = adapter.connection_status()
+            ai_connected = bool(conn_status.get("connected") is True)
+            behavior_on = getattr(adapter, "behavior_enabled", True) is not False
+            ai_selected = bool(
+                ai_connected
+                and behavior_on
+                and conn_status.get("robotId") == robot_id
+                and not self.is_robot_fenced(robot_id)
+            )
+        return {
+            "t": "event",
+            "name": "bridge_status",
+            "ai_connected": ai_connected,
+            "ai_selected": ai_selected,
+            "ai_fenced": self.is_robot_fenced(robot_id),
+            "freestyle_ready": self.freestyle_motion is not None,
+        }
+
+    async def broadcast_bridge_status(self, robot_id: str | None = None) -> None:
+        for rid, conn in tuple(self._connections.items()):
+            if robot_id is not None and rid != robot_id:
+                continue
+            if not conn.is_virtual or SIM_ROUTER_FEATURE not in conn.features or conn.websocket.closed:
+                continue
+            try:
+                await conn.send_control(self.bridge_status_for(rid))
+            except (ConnectionClosed, OSError):
+                pass
+
+    async def set_robot_fenced(self, robot_id: str, fenced: bool) -> dict[str, object]:
+        clean_id = robot_id.strip()
+        if not clean_id or len(clean_id) > 64:
+            raise ValueError("robot_id must contain 1 to 64 characters")
+        changed = (clean_id in self._fenced_robot_ids) != bool(fenced)
+        if fenced:
+            self._fenced_robot_ids.add(clean_id)
+        else:
+            self._fenced_robot_ids.discard(clean_id)
+        adapter = self.environment_adapter
+        if adapter is not None and hasattr(adapter, "on_robot_fence_changed"):
+            await adapter.on_robot_fence_changed(clean_id, bool(fenced), changed=changed)
+        await self.broadcast_bridge_status(clean_id)
+        return {
+            "robot_id": clean_id,
+            "ai_fenced": bool(fenced),
+            "fenced_robots": sorted(self._fenced_robot_ids),
+        }
+
+    def _track_sim_task(self, coro: Awaitable[None]) -> None:
+        task = asyncio.create_task(coro)
+        self._sim_router_tasks.add(task)
+        task.add_done_callback(self._sim_router_tasks.discard)
+
+    def _spawn_sim_router_task(
+        self,
+        connection: GatewayConnection,
+        message: dict[str, object],
+    ) -> None:
+        from gateway.sim_router import handle_sim_command
+        self._track_sim_task(handle_sim_command(self, connection, message))
+
+    def _handle_standalone_room_chat(
+        self,
+        connection: GatewayConnection,
+        message: dict[str, object],
+    ) -> None:
+        from gateway.sim_router import (
+            execute_body_sim_command,
+            execute_freestyle_sim_command,
+            parse_routed_text_prefix,
+        )
+
+        raw_text = message.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return
+        prefix, stripped = parse_routed_text_prefix(raw_text)
+        req_id = str(message.get("id") or f"chat-{uuid4().hex[:10]}")[:80]
+        if prefix == "freestyle":
+            self._track_sim_task(
+                execute_freestyle_sim_command(
+                    self,
+                    connection,
+                    req_id=req_id,
+                    op="submit",
+                    raw_text=stripped,
+                )
+            )
+            return
+        if prefix == "body":
+            self._track_sim_task(
+                execute_body_sim_command(
+                    self,
+                    connection,
+                    req_id=req_id,
+                    op="text",
+                    raw_text=stripped,
+                )
+            )
+            return
+        if prefix == "room":
+            return
+        if ROOM_CHAT_FEATURE in connection.features and not connection.websocket.closed:
+            async def _reply_offline() -> None:
+                try:
+                    await connection.send_control(
+                        {
+                            "t": "event",
+                            "name": "assistant_text",
+                            "source": "system",
+                            "text": "Ainekio OS is offline — use @freestyle or @body for standalone control.",
+                        }
+                    )
+                except (ConnectionClosed, OSError):
+                    pass
+
+            self._track_sim_task(_reply_offline())
 
     async def handler(
         self,
@@ -1624,6 +1775,11 @@ class GatewayService:
                         "transport": connection.transport,
                     }
                 )
+                if connection.is_virtual and SIM_ROUTER_FEATURE in connection.features:
+                    try:
+                        await connection.send_control(self.bridge_status_for(robot_id))
+                    except (ConnectionClosed, OSError):
+                        pass
         finally:
             connection._closing = True
             connection._close_unawaited_publications()
@@ -1657,6 +1813,11 @@ class GatewayService:
         async with self._lock:
             self._closing = True
             connections = tuple(self._connections.values())
+        sim_tasks = [t for t in tuple(self._sim_router_tasks) if not t.done()]
+        for t in sim_tasks:
+            t.cancel()
+        if sim_tasks:
+            await asyncio.gather(*sim_tasks, return_exceptions=True)
         await asyncio.gather(*(connection.close(1001, "gateway stopped", cancel_code="disconnect")
                                for connection in connections))
 
@@ -2400,6 +2561,7 @@ class GatewayService:
                     "motion_speed": connection.last_motion_speed,
                     "balance_settings": connection.last_balance,
                     "walking_source": self.walking_sources.get(robot_id, {"source": "native"}),
+                    "ai_fenced": self.is_robot_fenced(robot_id),
                 }
                 for robot_id, connection in self._connections.items()
             }

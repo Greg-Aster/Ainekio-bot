@@ -577,10 +577,11 @@ if __name__ == '__main__':
                    default=float(os.environ.get('FREESTYLE_MIN_FREE_VRAM_MIB', '768')))
     p.add_argument('--llama-port', type=int, default=0,
                    help='Local port for standalone --llama-server (0 selects an ephemeral port)')
-    p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8794)
+    p.add_argument('--host',default=os.environ.get('FREESTYLE_HOST') or '127.0.0.1');p.add_argument('--port',type=int,default=int(os.environ.get('FREESTYLE_PORT') or '8794'))
     p.add_argument('--recordings',type=Path,help='Local SQLite store for requests and generated outputs')
     p.add_argument('--max-tokens',type=_optional_positive_int,default=None,help='Optional maximum generated token budget per motion program')
     a=p.parse_args()
+    a.host = (a.host or '').strip() or '127.0.0.1'
     big_brother = None
     managed_llama = None
     endpoint = a.endpoint or ''

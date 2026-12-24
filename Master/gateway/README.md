@@ -8,7 +8,8 @@
 | --- | --- |
 | `server/service.py` & `server/__main__.py` | `GatewayService` core: authenticated `/robot` WebSocket (`127.0.0.1:8790` / LAN), session/epoch/sequence fencing, capability negotiation, cached RAM `body_sensor_observation` snapshots, `set_external_speech` duplex suppression state, and `operations.jsonl` audit log. |
 | `dashboard/server.py` & `dashboard/auth.py` | Operator cockpit HTTP server (`127.0.0.1:8791`), session authentication (`AINEKIO_DASHBOARD_NO_LOGIN=1` opt-out for local launchers), CSRF checks, Freestyle/`NeuralPoseRuntime` warmup, and `/api/*` maintenance proxies. |
-| `environment_adapter/` | Loopback `/environment` WebSocket (`bridge.connect` control session and read-only `bridge.watch` availability), translating `requestMotion` (structured parameterized `intent` presets/attitudes and free-form `description` choreography), `move`, `stop`/`release`, `faceExpression`, `captureImage`, `sendText`, and per-socket `environment.external_speech` duplex leases with correlated `action_receipts.py` and live `camera_ready` freshness enforcement. |
+| `environment_adapter/` | Loopback `/environment` WebSocket (`bridge.connect` control session and read-only `bridge.watch` availability), translating `requestMotion` (structured parameterized `intent` presets/attitudes, raw `dsl`, and free-form `description` choreography), `move`, `stop`/`release`, `faceExpression`, `captureImage`, `sendText`, per-robot standalone AI fencing (`robot_fenced_standalone_control`), and per-socket `environment.external_speech` duplex leases with correlated `action_receipts.py` and live `camera_ready` freshness enforcement. |
+| `simulation.py` & `sim_router.py` | Local `:8792` static simulator hosting (auto-started on LAN / `AINEKIO_SIMULATOR_SERVE=1` while preserving explicit LAN/Tailscale bind IPs), virtual pairing bundle generation, headless Chrome lifecycle, and `sim_router_v1` standalone `@freestyle` / `@body` / `aiFenced` routing over `/robot`. |
 | `body_capabilities.py` & `body_events.py` | Capability-filtered manual catalog and IMU/stall/feedback/wake event classification (`tipped`, `rapid_movement`, `servo_stall`, `servo_feedback_fault`, `wake`). |
 | `perception.py`, `detector_backend.py`, & `person_identity.py` | Background camera recognition worker: Apache-2.0 RT-DETRv2 ONNX object detection and OWLv2 open-vocabulary search/selection plus OpenCV YuNet + SFace named-person enrollment and matching. |
 | `depth_motion.py`, `depth_motion_worker.py`, & `ground_plane.py` | On-demand metric distance/odometry (`depthDemand`): calibrated ground-plane geometry or isolated MoGe-2 + IMU-constrained SIFT landmark odometry. |
@@ -56,17 +57,18 @@ Configure an untracked `.env` in the repository root (`AINEKIO_ROBOT_ID`, `AINEK
 
 ## Simulator command line
 
-Run these commands on the Body Control host while Body Control and the MetaHuman Environment Bridge are running.
+Run these commands against Body Control (either paired with the MetaHuman Environment Bridge or standalone with `--standalone`):
 
 ```sh
 ./Master/simctl start
-./Master/simctl status
+./Master/simctl start --standalone
+./Master/simctl status --standalone
 ./Master/simctl stop
 ```
 
-`start` reuses the configured virtual robot if it is already connected. Otherwise, it starts the background simulator with the cockpit's saved settings and waits for Body Control to report that the connected MetaHuman bridge selected it. `status` reports the virtual robot, bridge selection, and background process. `stop` stops the Body Control-managed background process. Close a browser-hosted simulator from its tab.
+`start` reuses the configured virtual robot if it is already connected. Otherwise, it starts the background simulator with the cockpit's saved settings and waits for Body Control to report that the connected MetaHuman bridge selected it (or, with `--standalone` / `--no-wait-metahuman`, returns as soon as the virtual `/robot` link is online without requiring MetaHuman). `status` reports the virtual robot, bridge selection, and background process. `stop` stops the Body Control-managed background process. Close a browser-hosted simulator from its tab.
 
-The CLI uses the dashboard login and prompts for its password. For automated runs, supply the existing password through `AINEKIO_DASHBOARD_PASSWORD` in the process environment. `--port` selects a different local dashboard port, and `--wait` adjusts how long `start` waits for readiness.
+The CLI uses the dashboard login and prompts for its password. For automated runs, supply the existing password through `AINEKIO_DASHBOARD_PASSWORD` in the process environment. `--host` and `--port` select the target Body Control dashboard host/port, and `--wait` adjusts how long `start` waits for readiness.
 
 ## Using more than one computer
 

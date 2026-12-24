@@ -467,6 +467,73 @@ class ControlSchemaTests(unittest.TestCase):
             with self.assertRaises(SchemaMismatch):
                 assert_matches_schema(bad, self.schema, self.schema)
 
+    def test_sim_router_v1_schema_and_runtime_agree(self) -> None:
+        from protocol.control_v1 import ROOM_CHAT_FEATURE, SIM_ROUTER_FEATURE, ProtocolValidationError
+
+        hello = {
+            "t": "hello",
+            "ver": 1,
+            "fw": "virtual-v2",
+            "id": "ainekio-v2-sim",
+            "auth": "REDACTED-TOKEN",
+            "features": [ROOM_CHAT_FEATURE, SIM_ROUTER_FEATURE],
+        }
+        validate_control_message(hello)
+        assert_matches_schema(hello, self.schema, self.schema)
+
+        for msg in (
+            {
+                "t": "event",
+                "name": "bridge_status",
+                "ai_connected": False,
+                "ai_selected": False,
+                "ai_fenced": True,
+                "freestyle_ready": True,
+            },
+            {
+                "t": "event",
+                "name": "sim_command",
+                "req_id": "req-1",
+                "target": "freestyle",
+                "op": "submit",
+                "text": "make biscuits",
+                "dsl": "face happy; knead amp=18 n=2",
+            },
+            {
+                "t": "event",
+                "name": "sim_command",
+                "req_id": "req-2",
+                "target": "fence",
+                "op": "set",
+                "ai_fenced": True,
+            },
+            {
+                "t": "event",
+                "name": "sim_command_result",
+                "req_id": "req-1",
+                "target": "freestyle",
+                "status": "executing",
+                "message": "Executing Freestyle motion.",
+                "provider": "pose-manifold",
+                "dsl": "face happy; knead amp=18 n=2",
+                "elapsed_ms": 0.42,
+                "seq": 12,
+            },
+        ):
+            validate_control_message(msg)
+            assert_matches_schema(msg, self.schema, self.schema)
+
+        for bad in (
+            {"t": "event", "name": "bridge_status", "ai_connected": True},
+            {"t": "event", "name": "sim_command", "req_id": "r1", "target": "unknown", "op": "submit"},
+            {"t": "event", "name": "sim_command", "req_id": "r1", "target": "fence", "op": "set"},
+            {"t": "event", "name": "sim_command_result", "req_id": "r1", "target": "freestyle", "status": "completed", "message": "ok", "elapsed_ms": -1},
+        ):
+            with self.assertRaises(ProtocolValidationError):
+                validate_control_message(bad)
+            with self.assertRaises(SchemaMismatch):
+                assert_matches_schema(bad, self.schema, self.schema)
+
 
 class BinaryContractTests(unittest.TestCase):
     @classmethod

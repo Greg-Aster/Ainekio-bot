@@ -956,6 +956,15 @@ export type RobotTelemetryState = {
 	};
 };
 
+export type CommsTargetId = "freestyle" | "body" | "ainekio" | "room";
+
+export type BodyControlBridgeStatus = {
+	readonly aiConnected: boolean;
+	readonly aiSelected: boolean;
+	readonly aiFenced: boolean;
+	readonly freestyleReady: boolean;
+};
+
 export type BodyControlConnectionState = {
 	readonly mode: SimulatorControlMode;
 	readonly url: string;
@@ -965,15 +974,26 @@ export type BodyControlConnectionState = {
 	readonly autoReconnect?: boolean | undefined;
 	readonly epoch: number | null;
 	readonly error?: string | undefined;
+	readonly bridge: BodyControlBridgeStatus;
 };
 
 export type SimulatorCommsMessage = {
 	readonly id: string;
 	readonly sender: string;
 	readonly role: "self" | "robot" | "peer" | "system";
-	readonly channel: "direct" | "voice" | "room";
+	readonly channel: "direct" | "voice" | "room" | "freestyle" | "body";
+	readonly target?: CommsTargetId | undefined;
 	readonly text: string;
 	readonly timestampMs: number;
+};
+
+export type SimulatorCommsRoutingState = {
+	readonly activeTarget: CommsTargetId;
+	readonly pinnedTarget: CommsTargetId | null;
+	readonly availableTargets: readonly CommsTargetId[];
+	readonly roomMuted: boolean;
+	readonly aiInRoom: boolean;
+	readonly aiFenced: boolean;
 };
 
 export type SimulatorUiSnapshot = {
@@ -995,6 +1015,7 @@ export type SimulatorUiSnapshot = {
 	readonly multiplayer: MultiplayerSnapshot;
 	readonly interactions: LevelInteractiveState;
 	readonly commsMessages: readonly SimulatorCommsMessage[];
+	readonly commsRouting: SimulatorCommsRoutingState;
 	readonly lastCommandLog: string;
 	readonly availableClips: readonly string[];
 	readonly lastError?: string | undefined;
@@ -1670,18 +1691,79 @@ const VALID_LEVEL_IDS = new Set<SimulatorLevelId>([
 	"graveyard",
 ]);
 
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-	const h = hostname.toLowerCase();
-	if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
+export function isPrivateOrLoopbackHost(
+	hostname: string,
+	options?: {
+		readonly hasExplicitPort?: boolean;
+		readonly pageProtocol?: string;
+	},
+): boolean {
+	const raw = hostname.trim().toLowerCase();
+	if (!raw) {
+		return false;
+	}
+	const h =
+		raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+	if (
+		h === "localhost" ||
+		h === "127.0.0.1" ||
+		h === "::1" ||
+		h.startsWith("127.")
+	) {
 		return true;
 	}
-	if (h.startsWith("10.") || h.startsWith("192.168.")) {
+	if (
+		h.startsWith("10.") ||
+		h.startsWith("192.168.") ||
+		h.startsWith("169.254.")
+	) {
 		return true;
 	}
-	const m = /^172\.(\d{1,3})\./.exec(h);
-	if (m) {
-		const second = Number(m[1]);
+	const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+	if (m172) {
+		const second = Number(m172[1]);
 		return second >= 16 && second <= 31;
+	}
+	// RFC 6598 Tailscale CGNAT 100.64.0.0/10 (100.64.x.x - 100.127.x.x)
+	const m100 = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+	if (m100) {
+		const second = Number(m100[1]);
+		return second >= 64 && second <= 127;
+	}
+	// IPv6 ULA / link-local / Tailscale fd7a:115c:a1e0::/48
+	if (
+		h.includes(":") &&
+		(h.startsWith("fc") ||
+			h.startsWith("fd") ||
+			h.startsWith("fe8") ||
+			h.startsWith("fe9") ||
+			h.startsWith("fea") ||
+			h.startsWith("feb"))
+	) {
+		return true;
+	}
+	if (
+		h.endsWith(".local") ||
+		h.endsWith(".lan") ||
+		h.endsWith(".home.arpa") ||
+		h.endsWith(".internal")
+	) {
+		return true;
+	}
+	if (h.endsWith(".ts.net")) {
+		if (options?.hasExplicitPort) {
+			return true;
+		}
+		const proto =
+			options?.pageProtocol ??
+			(typeof window !== "undefined" ? window.location?.protocol : undefined);
+		// On HTTPS without an explicit port, allow `tailscale serve` TLS (`wss://<machine>.<tailnet>.ts.net`);
+		// on HTTP LAN/Tailscale or CLI contexts, default to plain `ws://<machine>.<tailnet>.ts.net:8790`.
+		return proto !== "https:";
+	}
+	// Single-label LAN hostnames (e.g. `dndiy`, `radxa-q6a`)
+	if (!h.includes(".") && !h.includes(":") && /^[a-z0-9][a-z0-9_-]*$/.test(h)) {
+		return true;
 	}
 	return false;
 }
@@ -1690,7 +1772,10 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
  * Normalize a user-supplied or launched Body Control endpoint into a canonical
  * `ws://.../robot` or `wss://.../robot` WebSocket URL.
  */
-export function normalizeBodyControlUrl(rawInput: string): string {
+export function normalizeBodyControlUrl(
+	rawInput: string,
+	options?: { readonly pageProtocol?: string },
+): string {
 	const trimmed = rawInput.trim();
 	if (!trimmed) {
 		return "";
@@ -1707,9 +1792,26 @@ export function normalizeBodyControlUrl(rawInput: string): string {
 		const slashIdx = candidate.indexOf("/");
 		const authority = slashIdx >= 0 ? candidate.slice(0, slashIdx) : candidate;
 		const rest = slashIdx >= 0 ? candidate.slice(slashIdx) : "";
-		const hostOnly = authority.replace(/:\d+$/, "");
-		const hasPort = /:\d+$/.test(authority);
-		if (isPrivateOrLoopbackHost(hostOnly)) {
+		let hostOnly = authority;
+		let hasPort = false;
+		if (authority.startsWith("[")) {
+			const closeBracket = authority.indexOf("]");
+			if (closeBracket >= 0) {
+				hostOnly = authority.slice(0, closeBracket + 1);
+				hasPort = /^:\d+$/.test(authority.slice(closeBracket + 1));
+			}
+		} else {
+			hasPort = /:\d+$/.test(authority);
+			hostOnly = authority.replace(/:\d+$/, "");
+		}
+		if (
+			isPrivateOrLoopbackHost(hostOnly, {
+				hasExplicitPort: hasPort,
+				...(options?.pageProtocol !== undefined
+					? { pageProtocol: options.pageProtocol }
+					: {}),
+			})
+		) {
 			candidate = `ws://${hasPort ? authority : `${authority}:8790`}${rest}`;
 		} else {
 			candidate = `wss://${authority}${rest}`;
@@ -2003,4 +2105,176 @@ export function isNonRetryableBodyControlCloseCode(code: number): boolean {
 		code === 1002 ||
 		code === 1008
 	);
+}
+
+const COMMS_INLINE_SPACE_PREFIXES: readonly {
+	readonly target: CommsTargetId;
+	readonly re: RegExp;
+}[] = [
+	{ target: "freestyle", re: /^(?:@freestyle|@fs|\/freestyle|\/fs)\s+(.*)$/is },
+	{ target: "body", re: /^(?:@body|\/body)\s+(.*)$/is },
+	{ target: "ainekio", re: /^(?:@ainekio|@ai|\/ainekio|\/ai)\s+(.*)$/is },
+	{ target: "room", re: /^(?:@room|\/room|\/r)\s+(.*)$/is },
+];
+
+const COMMS_SUBMIT_PREFIXES: readonly {
+	readonly target: CommsTargetId;
+	readonly re: RegExp;
+}[] = [
+	{
+		target: "freestyle",
+		re: /^(?:@freestyle|@fs|\/freestyle|\/fs)(?:\s+(.*))?$/is,
+	},
+	{ target: "body", re: /^(?:@body|\/body)(?:\s+(.*))?$/is },
+	{
+		target: "ainekio",
+		re: /^(?:@ainekio|@ai|\/ainekio|\/ai)(?:\s+(.*))?$/is,
+	},
+	{ target: "room", re: /^(?:@room|\/room|\/r)(?:\s+(.*))?$/is },
+];
+
+const FREESTYLE_DSL_HEADS = new Set([
+	"face",
+	"stance",
+	"crouch",
+	"lean",
+	"knead",
+	"paw",
+	"stir",
+	"stomp",
+	"tap",
+	"wave",
+	"scratch",
+	"groove",
+	"bow",
+	"stretch",
+	"arch",
+	"hold",
+]);
+
+/**
+ * Detect a trailing-space inline target prefix while typing so the UI can morph
+ * `@fs `, `/fs `, `@body `, `/body `, `@ai `, `/ai `, `@room `, `/r ` into the Target Pill.
+ */
+export function morphCommsInputPrefix(rawInput: string): {
+	readonly target: CommsTargetId;
+	readonly remaining: string;
+} | null {
+	for (const entry of COMMS_INLINE_SPACE_PREFIXES) {
+		const m = entry.re.exec(rawInput);
+		if (m) {
+			return {
+				target: entry.target,
+				remaining: m[1] ?? "",
+			};
+		}
+	}
+	return null;
+}
+
+/**
+ * Parse a leading `@freestyle`/`/fs`, `@body`, `@ainekio`/`/ai`, or `@room`/`/r`
+ * prefix on message submission.
+ */
+export function parseCommsSubmitTarget(rawInput: string): {
+	readonly target: CommsTargetId | null;
+	readonly text: string;
+} {
+	const trimmed = rawInput.trim();
+	for (const entry of COMMS_SUBMIT_PREFIXES) {
+		const m = entry.re.exec(trimmed);
+		if (m) {
+			return {
+				target: entry.target,
+				text: (m[1] ?? "").trim(),
+			};
+		}
+	}
+	return { target: null, text: trimmed };
+}
+
+/**
+ * Auto-detect whether a `@freestyle` prompt is an explicit `dsl:` string or a
+ * raw `freestyle-dsl-v1` statement sequence suitable for `< 2 ms` PoseManifold
+ * compilation without invoking `:8794/generate`.
+ */
+export function detectRawFreestyleDsl(rawText: string): string | null {
+	const trimmed = rawText.trim();
+	if (!trimmed) {
+		return null;
+	}
+	if (/^dsl:/i.test(trimmed)) {
+		const body = trimmed.slice(4).trim();
+		return body.length > 0 ? body : null;
+	}
+	const clauses = trimmed
+		.split(/[;\n]+/)
+		.map((part) => part.trim())
+		.filter((part) => part.length > 0);
+	if (clauses.length === 0) {
+		return null;
+	}
+	const hasStructure = clauses.length > 1 || trimmed.includes("=");
+	for (const clause of clauses) {
+		const words = clause.split(/\s+/);
+		const head = words[0]?.toLowerCase() ?? "";
+		if (!FREESTYLE_DSL_HEADS.has(head)) {
+			return null;
+		}
+		if (!hasStructure && words.length > 2) {
+			return null;
+		}
+	}
+	return trimmed;
+}
+
+export function computeAvailableCommsTargets(params: {
+	readonly bcConnected: boolean;
+	readonly mpConnected: boolean;
+}): readonly CommsTargetId[] {
+	const out: CommsTargetId[] = [];
+	if (params.bcConnected) {
+		out.push("freestyle", "body", "ainekio");
+	} else {
+		out.push("body");
+	}
+	if (params.mpConnected) {
+		out.push("room");
+	}
+	return out;
+}
+
+/**
+ * Resolve the smart zero-peer auto-default Comms target when no target is manually pinned:
+ *   - Never defaults to `@room` when `remotePeerCount === 0` or `roomMuted === true`.
+ *   - Prefers `@ainekio` when Body Control + Ainekio OS are live and unfenced.
+ *   - Prefers `@freestyle` when Body Control is linked on V2 in standalone mode (or AI fenced).
+ *   - Falls back to `@body` in offline pure-browser WASM mode (or non-V2 models).
+ */
+export function resolveAutoCommsTarget(params: {
+	readonly bcConnected: boolean;
+	readonly robotModel: RobotModelId;
+	readonly aiConnected: boolean;
+	readonly aiFenced: boolean;
+	readonly mpConnected: boolean;
+	readonly remotePeerCount: number;
+	readonly roomMuted: boolean;
+}): CommsTargetId {
+	if (
+		params.mpConnected &&
+		params.remotePeerCount > 0 &&
+		!params.roomMuted
+	) {
+		return "room";
+	}
+	if (params.bcConnected) {
+		if (params.aiConnected && !params.aiFenced) {
+			return "ainekio";
+		}
+		if (params.robotModel === "v2") {
+			return "freestyle";
+		}
+		return "body";
+	}
+	return "body";
 }

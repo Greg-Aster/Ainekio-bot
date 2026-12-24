@@ -3549,6 +3549,21 @@
       : voiceResult?.status === "ignored" ? `MetaHuman bridge connected · Last voice input ignored: ${voiceResult.message || "No speech detected"}`
       : "MetaHuman bridge connected" + (voiceResult?.timestamp ? ` · Last voice result: ${voiceResult.status} at ${voiceResult.timestamp}` : " · No voice delivery confirmed yet");
     renderCockpitStream(bridge);
+    if (byId("standalone-fence-enabled")) {
+      const fencedList = Array.isArray(bridge?.fencedRobots) ? bridge.fencedRobots : [];
+      const activeTarget = selectedRobotId || bridge?.robotId || "";
+      const isFenced = Boolean(activeTarget && fencedList.includes(activeTarget));
+      byId("standalone-fence-enabled").checked = isFenced;
+      byId("standalone-fence-enabled").disabled = !activeTarget;
+      text(
+        "standalone-fence-status",
+        !activeTarget
+          ? "Select a connected robot to toggle standalone AI lock."
+          : isFenced
+            ? `Locked (${activeTarget}) — Ainekio OS commands, mic & body events muted.`
+            : `Unlocked (${activeTarget}) — Ainekio OS allowed when connected.`,
+      );
+    }
     const recognition = payload.recognition;
     visionOperations = new Set(recognition?.visionOperations || []);
     byId("vision-target-search").disabled = !visionOperations.has("search") || visionTargetBusy;
@@ -4503,6 +4518,27 @@
     if (byId("quick-behavior-enabled")) {
       byId("quick-behavior-enabled").addEventListener("change", () => {
         void saveBehaviorControl(byId("quick-behavior-enabled").checked);
+      });
+    }
+    if (byId("standalone-fence-enabled")) {
+      byId("standalone-fence-enabled").addEventListener("change", async () => {
+        const toggle = byId("standalone-fence-enabled");
+        const targetId = selectedRobotId;
+        if (!targetId) return;
+        const desired = toggle.checked;
+        toggle.disabled = true;
+        try {
+          await request("/api/environment/fence", {
+            method: "POST",
+            body: JSON.stringify({robot_id: targetId, fenced: desired}),
+          });
+          await refreshStatus();
+        } catch (error) {
+          toggle.checked = !desired;
+          showResult(error.message, true);
+        } finally {
+          toggle.disabled = false;
+        }
       });
     }
   }

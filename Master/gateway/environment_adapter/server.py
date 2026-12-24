@@ -197,6 +197,8 @@ class EnvironmentAdapter:
         self._pending_boot_wake_ttl_s = PENDING_BOOT_WAKE_TTL_SECONDS
         self._pending_boot_wake: dict[str, Any] | None = None
         self._preferred_robot_id: str | None = None
+        self._fenced_robot_ids: set[str] = getattr(gateway, "_fenced_robot_ids", set())
+        self.behavior_enabled: bool = True
         self._settings_requests: dict[str, asyncio.Future[dict[str, object]]] = {}
         self._audio_utterances = AudioUtterancePlugin(
             gateway,
@@ -204,12 +206,136 @@ class EnvironmentAdapter:
             max_duration_ms=config.max_utterance_ms,
             utcnow=utcnow,
         )
+        if hasattr(gateway, "environment_adapter"):
+            gateway.environment_adapter = self
         gateway.subscribe_events(self._handle_gateway_event)
         gateway.subscribe_frames(self._handle_gateway_frame)
         gateway.subscribe_transcripts(self._handle_gateway_transcript)
 
+    def is_robot_fenced(self, robot_id: str | None) -> bool:
+        return isinstance(robot_id, str) and robot_id in self._fenced_robot_ids
+
+    async def set_robot_fenced(self, robot_id: str, fenced: bool) -> dict[str, object]:
+        set_fn = getattr(self.gateway, "set_robot_fenced", None)
+        if callable(set_fn):
+            return await set_fn(robot_id, fenced)
+        clean_id = robot_id.strip()
+        changed = (clean_id in self._fenced_robot_ids) != bool(fenced)
+        if fenced:
+            self._fenced_robot_ids.add(clean_id)
+        else:
+            self._fenced_robot_ids.discard(clean_id)
+        await self.on_robot_fence_changed(clean_id, bool(fenced), changed=changed)
+        return {
+            "robot_id": clean_id,
+            "ai_fenced": bool(fenced),
+            "fenced_robots": sorted(self._fenced_robot_ids),
+        }
+
+    async def on_robot_fence_changed(
+        self,
+        robot_id: str,
+        fenced: bool,
+        *,
+        changed: bool = True,
+    ) -> None:
+        if fenced:
+            self._release_fenced_bridge_external_speech(robot_id)
+            self._coarticulator.cancel_scope(robot_id)
+            sel_id, _ = self._selected_robot()
+            if sel_id == robot_id:
+                for task in tuple(self._computer_speech.values()):
+                    if not task.done():
+                        task.cancel()
+            pending_wake = self._pending_boot_wake
+            if pending_wake is not None and pending_wake.get("robot_id") == robot_id:
+                self._pending_boot_wake = None
+
+            cancelled_wire = False
+            try:
+                recoverable = await asyncio.to_thread(self.receipts.recoverable)
+            except Exception:
+                recoverable = []
+            for row in recoverable:
+                if row["state"] == "terminal":
+                    continue
+                try:
+                    payload = json.loads(row["payload"]) if row.get("payload") else {}
+                    wire = json.loads(row["wire"]) if row.get("wire") else None
+                except Exception:
+                    continue
+                wire_robot = wire.get("robotId") if isinstance(wire, Mapping) else None
+                target_match = (
+                    wire_robot == robot_id
+                    or (wire_robot is None and sel_id == robot_id)
+                )
+                if not target_match:
+                    continue
+                if isinstance(wire, Mapping) and wire.get("kind") in ("intent", "freestyle"):
+                    cancelled_wire = True
+                try:
+                    await self._cancel_action(
+                        {
+                            "actionId": row["id"],
+                            "cancellationId": f"{row['id']}:standalone-fence",
+                            "bodyLease": payload.get("bodyLease") if isinstance(payload, Mapping) else None,
+                            "reason": "robot_fenced_standalone_control",
+                        }
+                    )
+                except Exception:
+                    pass
+
+            # Ensure standing-hold stop (`detach=False`) if an EnvironmentAdapter-owned walk or
+            # active Freestyle job is still running on `robot_id`.
+            cancel_fs = getattr(self.gateway, "freestyle_cancel", None)
+            bridge_owner = getattr(cancel_fs, "__self__", None) if cancel_fs is not None else None
+            active_fs = getattr(bridge_owner, "active", None)
+            active_job_id = active_fs.get(robot_id) if isinstance(active_fs, Mapping) else None
+            if isinstance(active_job_id, str) and active_job_id and callable(cancel_fs):
+                try:
+                    await cancel_fs(active_job_id)
+                    cancelled_wire = True
+                except Exception:
+                    pass
+            robot_info = (self.gateway.status().get("robots") or {}).get(robot_id)
+            if isinstance(robot_info, Mapping) and robot_info.get("connected") is True:
+                if cancelled_wire or robot_info.get("active_walk_sequence") is not None:
+                    try:
+                        await self.gateway.estop(robot_id=robot_id, detach=False)
+                    except Exception:
+                        pass
+
+        if changed:
+            await self._publish_availability()
+            if self._bridge_ready and self._websocket is not None:
+                await self._send_observation()
+
+    def _release_fenced_bridge_external_speech(self, fenced_robot_id: str) -> None:
+        for ws_id, socket_leases in list(self._bridge_external_speech.items()):
+            for scoped_owner, (leased_robot_id, expiry_task, prev_utt, prev_exec) in list(socket_leases.items()):
+                if leased_robot_id == fenced_robot_id:
+                    socket_leases.pop(scoped_owner, None)
+                    if expiry_task is not None and not expiry_task.done():
+                        expiry_task.cancel()
+                    self.gateway.set_external_speech(leased_robot_id, scoped_owner, False)
+                    self._coarticulator.notify_external_speech(
+                        leased_robot_id,
+                        active=False,
+                        utterance_id=prev_utt,
+                        execution_id=prev_exec,
+                    )
+            if not socket_leases:
+                self._bridge_external_speech.pop(ws_id, None)
+
+    async def _broadcast_gateway_bridge_status(self, robot_id: str | None = None) -> None:
+        fn = getattr(self.gateway, "broadcast_bridge_status", None)
+        if callable(fn):
+            await fn(robot_id)
+
     async def aclose(self) -> None:
         self._bridge_ready = False
+        if getattr(self.gateway, "environment_adapter", None) is self:
+            self.gateway.environment_adapter = None
         self._announced_camera_ready = None
         self._pending_boot_wake = None
         self._release_bridge_external_speech()
@@ -440,9 +566,13 @@ class EnvironmentAdapter:
 
     def connection_status(self) -> dict[str, object]:
         websocket = self._websocket
+        selected_id = self._selected_robot()[0]
         return {
             "connected": bool(self._bridge_ready and websocket is not None and not websocket.closed),
-            "robotId": self._selected_robot()[0],
+            "robotId": selected_id,
+            "aiFenced": self.is_robot_fenced(selected_id),
+            "fencedRobots": sorted(self._fenced_robot_ids),
+            "behaviorEnabled": self.behavior_enabled,
             "lastAudioResult": dict(self._last_audio_result) if self._last_audio_result else None,
             "messages": list(self._text_stream),
         }
@@ -451,6 +581,10 @@ class EnvironmentAdapter:
         result = await self._request_settings("behavior.settings", {} if enabled is None else {"enabled": enabled})
         if type(result.get("enabled")) is not bool:
             raise GatewayError("MetaHuman returned invalid behavior settings")
+        prev_enabled = self.behavior_enabled
+        self.behavior_enabled = bool(result["enabled"])
+        if prev_enabled != self.behavior_enabled:
+            await self._broadcast_gateway_bridge_status()
         return {key: result[key] for key in ("enabled", "username", "executions", "unresolvedActions") if key in result}
 
     def _disconnect_settings(self) -> None:
@@ -526,6 +660,7 @@ class EnvironmentAdapter:
         if ready_sent:
             self._record_announced_camera_ready(initial_observation)
             self._cancel_orphan_walk_timer()
+            await self._broadcast_gateway_bridge_status()
         try:
             async with asyncio.TaskGroup() as tasks:
                 recovery = tasks.create_task(self._restore_connection(websocket)) if ready_sent else None
@@ -565,6 +700,7 @@ class EnvironmentAdapter:
                     await asyncio.to_thread(self.receipts.acknowledge_synthetic_actions, "qual-")
                 except Exception:
                     pass
+                await self._broadcast_gateway_bridge_status()
                 await self._schedule_orphan_continuous_locomotion_check()
 
     @staticmethod
@@ -822,13 +958,16 @@ class EnvironmentAdapter:
             if message.get("type") == "environment.text_stream":
                 payload_msg = message.get("message")
                 if isinstance(payload_msg, Mapping):
+                    sel_id = self._selected_robot()[0]
+                    if self.is_robot_fenced(sel_id):
+                        continue
                     recorded = self.record_text_stream_message(payload_msg)
                     if recorded and recorded.get("role") == "assistant" and isinstance(recorded.get("text"), str):
                         await self.gateway.publish_transcript(
                             {
                                 "source": "environment_adapter",
                                 "session_id": self.config.session_id,
-                                "robot_id": self._selected_robot()[0],
+                                "robot_id": sel_id,
                                 "role": "assistant",
                                 "text": recorded["text"],
                             }
@@ -870,7 +1009,13 @@ class EnvironmentAdapter:
                         and float(raw_lease_ms) > 0
                         else None
                     )
-                    if isinstance(target_robot, str) and target_robot and isinstance(raw_utt, str) and raw_utt.strip():
+                    if (
+                        isinstance(target_robot, str)
+                        and target_robot
+                        and not self.is_robot_fenced(target_robot)
+                        and isinstance(raw_utt, str)
+                        and raw_utt.strip()
+                    ):
                         self._coarticulator.notify_speech_pending(
                             target_robot,
                             robot_epoch,
@@ -1011,7 +1156,7 @@ class EnvironmentAdapter:
             else None
         )
         robot_id = selected_id or msg_robot_id or self.config.robot_id
-        if not isinstance(robot_id, str) or not robot_id:
+        if not isinstance(robot_id, str) or not robot_id or self.is_robot_fenced(robot_id):
             if existing is not None:
                 self.gateway.set_external_speech(existing[0], scoped_owner, False)
                 self._coarticulator.notify_external_speech(
@@ -1159,6 +1304,10 @@ class EnvironmentAdapter:
 
     def _walk_update_robot(self, request: Mapping[str, object]) -> Mapping[str, object]:
         robot_id, robot = self._selected_robot()
+        if self.is_robot_fenced(robot_id) or self.is_robot_fenced(
+            request.get("robotId") if isinstance(request.get("robotId"), str) else None
+        ):
+            raise GatewayError("robot_fenced_standalone_control")
         if (request.get("gatewayInstance") != self.gateway.instance_id
             or robot is None or robot_id != request.get("robotId") or robot.get("epoch") != request.get("epoch")):
             raise GatewayError("walk update belongs to an ended control session")
@@ -1269,6 +1418,27 @@ class EnvironmentAdapter:
 
     async def _process_speech_audio(self, speech: SpeechAudioMessage) -> None:
         robot_id, robot = self._selected_robot()
+        if self.is_robot_fenced(robot_id):
+            if isinstance(robot_id, str) and speech.utterance_id:
+                self._coarticulator.notify_speech_chunk_end(
+                    robot_id,
+                    None,
+                    utterance_id=speech.utterance_id,
+                    execution_id=speech.execution_id,
+                    chunk_index=speech.chunk_index,
+                    chunk_count=speech.chunk_count,
+                    cancelled=True,
+                )
+            feedback = self._feedback(
+                speech.action_id,
+                "rejected",
+                "robot_fenced_standalone_control",
+                command="speak",
+                robot_id=robot_id,
+            )
+            feedback = await self._send_feedback(feedback)
+            await self._send_observation(feedback=[feedback])
+            return
         if isinstance(speech.text, str) and speech.text.strip():
             await self.gateway.publish_transcript(
                 {
@@ -1382,6 +1552,29 @@ class EnvironmentAdapter:
         self._computer_speech[speech.action_id] = asyncio.current_task()
         sel_id, sel_robot = self._selected_robot()
         robot_id = sel_id or self.config.robot_id
+        if self.is_robot_fenced(robot_id):
+            self._computer_speech.pop(speech.action_id, None)
+            if robot_id and speech.utterance_id:
+                self._coarticulator.notify_speech_chunk_end(
+                    robot_id,
+                    None,
+                    utterance_id=speech.utterance_id,
+                    execution_id=speech.execution_id,
+                    chunk_index=speech.chunk_index,
+                    chunk_count=speech.chunk_count,
+                    cancelled=True,
+                )
+            feedback = self._feedback(
+                speech.action_id,
+                "rejected",
+                "robot_fenced_standalone_control",
+                command="speak",
+                robot_id=robot_id,
+            )
+            feedback["data"]["playbackTarget"] = "computer"
+            feedback = await self._send_feedback(feedback)
+            await self._send_observation(feedback=[feedback])
+            return
         robot_epoch = (
             sel_robot.get("epoch")
             if isinstance(sel_robot, Mapping) and type(sel_robot.get("epoch")) is int
@@ -1528,7 +1721,27 @@ class EnvironmentAdapter:
         received_at: float | None = None,
     ) -> dict[str, object]:
         action_id = str(action["id"]) if action.get("id") else None
-        translated = translate_environment_action(action, model=(self._selected_robot()[1] or {}).get("model"))
+        sel_robot_id, sel_robot = self._selected_robot()
+        explicit_robot_id = (
+            action.get("robotId").strip()
+            if isinstance(action.get("robotId"), str) and action.get("robotId").strip()
+            else None
+        )
+        fenced_check_id = explicit_robot_id or sel_robot_id
+        translated = translate_environment_action(action, model=(sel_robot or {}).get("model"))
+        if self.is_robot_fenced(fenced_check_id):
+            cmd_label = (
+                (translated.name or translated.kind)
+                if translated is not None
+                else str(action.get("type") or "environment.action")
+            )
+            return self._feedback(
+                action_id,
+                "rejected",
+                "robot_fenced_standalone_control",
+                command=cmd_label,
+                robot_id=fenced_check_id,
+            )
         if translated is None:
             return self._feedback(
                 action_id,
@@ -2085,9 +2298,10 @@ class EnvironmentAdapter:
 
     def _availability(self) -> dict[str, object]:
         robot_id, robot = self._selected_robot()
+        fenced = self.is_robot_fenced(robot_id)
         return {"type": "bridge.availability", "version": ADAPTER_PROTOCOL_VERSION,
                 "sessionId": self.config.session_id, "gatewayInstance": self.gateway.instance_id,
-                "robotId": robot_id, "connected": robot is not None}
+                "robotId": robot_id, "connected": robot is not None and not fenced}
 
     async def _publish_availability(self) -> None:
         message = json.dumps(self._availability())
@@ -2118,6 +2332,7 @@ class EnvironmentAdapter:
                         self._preferred_robot_id = None
             self._release_unselected_bridge_external_speech(self._selected_robot()[0])
             await self._publish_availability()
+            await self._broadcast_gateway_bridge_status()
         if event.get("t") == "motion_system":
             if event.get("robot_id") == self._selected_robot()[0]:
                 await self._send_observation()
@@ -2144,6 +2359,13 @@ class EnvironmentAdapter:
                 await self._send_telemetry("robot.status", {
                     "robot_id": robot_id, "epoch": event["epoch"], "servo_feedback": event["data"],
                 })
+            return
+        if event.get("name") == "body_event" and self.is_robot_fenced(
+            event.get("robot_id") if isinstance(event.get("robot_id"), str) else None
+        ):
+            data = event.get("data") or {}
+            if data.get("kind") == "servo_stall" and data.get("outputs_released") is True:
+                self._abort_released_stall_waiters(event)
             return
         if event.get("name") == "body_event":
             selected_robot_id, selected_robot = self._selected_robot()
@@ -2329,6 +2551,9 @@ class EnvironmentAdapter:
             "vad_close",
             "wake_word",
         }:
+            ev_robot = event.get("robot_id") if isinstance(event.get("robot_id"), str) else None
+            if self.is_robot_fenced(ev_robot):
+                return
             if event.get("name") == "wake_word":
                 wake_robot = event.get("robot_id")
                 self._spatial_curiosity.record_human_activity(
@@ -2348,17 +2573,70 @@ class EnvironmentAdapter:
         if event.get("t") == "event" and event.get("name") == "room_chat":
             raw_text = event.get("text")
             if isinstance(raw_text, str) and raw_text.strip():
-                chat_robot = event.get("robot_id")
-                self._spatial_curiosity.record_human_activity(
-                    chat_robot if isinstance(chat_robot, str) else None,
-                    self.clock(),
+                from gateway.sim_router import (
+                    execute_body_sim_command,
+                    execute_freestyle_sim_command,
+                    parse_routed_text_prefix,
                 )
+
+                chat_robot = event.get("robot_id") if isinstance(event.get("robot_id"), str) else None
+                prefix, stripped_text = parse_routed_text_prefix(raw_text)
+                msg_id = event.get("id")
+                req_id = str(msg_id or f"chat-{uuid4().hex[:10]}")[:80]
+                connections = getattr(self.gateway, "_connections", {})
+                chat_conn = connections.get(chat_robot) if isinstance(connections, Mapping) and chat_robot else None
+
+                if prefix == "freestyle":
+                    if chat_conn is not None:
+                        self._track_action(
+                            f"sim-fs:{req_id}",
+                            execute_freestyle_sim_command(
+                                self.gateway,
+                                chat_conn,
+                                req_id=req_id,
+                                op="submit",
+                                raw_text=stripped_text,
+                            ),
+                        )
+                    return
+                if prefix == "body":
+                    if chat_conn is not None:
+                        self._track_action(
+                            f"sim-body:{req_id}",
+                            execute_body_sim_command(
+                                self.gateway,
+                                chat_conn,
+                                req_id=req_id,
+                                op="text",
+                                raw_text=stripped_text,
+                            ),
+                        )
+                    return
+                if prefix == "room":
+                    return
+
                 sender = event.get("sender")
                 room = event.get("room")
-                clean_text = raw_text.strip()[:400]
+                clean_text = (stripped_text if prefix == "ainekio" else raw_text.strip())[:400]
+                if not clean_text:
+                    return
                 clean_sender = sender.strip()[:32] if isinstance(sender, str) and sender.strip() else ""
                 clean_room = room.strip()[:32] if isinstance(room, str) and room.strip() else ""
-                msg_id = event.get("id")
+
+                if self.is_robot_fenced(chat_robot):
+                    if prefix == "ainekio" or not clean_room:
+                        await self.gateway.publish_transcript(
+                            {
+                                "source": "environment_adapter",
+                                "session_id": self.config.session_id,
+                                "robot_id": chat_robot,
+                                "role": "system",
+                                "text": "Ainekio OS is muted (Standalone lock active) — use @freestyle or @body, or unmute AI.",
+                            }
+                        )
+                    return
+
+                self._spatial_curiosity.record_human_activity(chat_robot, self.clock())
                 event_id = f"room-chat:{msg_id}" if isinstance(msg_id, str) and msg_id else f"room-chat:{uuid4()}"
                 self.record_text_stream_message(
                     {
@@ -2368,6 +2646,28 @@ class EnvironmentAdapter:
                         "source": "multiplayer-room" if clean_room else "simulator-chat",
                     }
                 )
+
+                bridge_online = bool(
+                    self._bridge_ready and self._websocket is not None and not self._websocket.closed
+                )
+                if not bridge_online or not self.behavior_enabled:
+                    if prefix == "ainekio" or not clean_room:
+                        offline_msg = (
+                            "Ainekio OS is offline — use @freestyle or @body for standalone control."
+                            if not bridge_online
+                            else "Ainekio OS robot control is disabled in Body Control — use @freestyle or @body."
+                        )
+                        await self.gateway.publish_transcript(
+                            {
+                                "source": "environment_adapter",
+                                "session_id": self.config.session_id,
+                                "robot_id": chat_robot,
+                                "role": "system",
+                                "text": offline_msg,
+                            }
+                        )
+                    return
+
                 text_event: dict[str, object] = {
                     "id": event_id,
                     "source": "player",
@@ -2468,6 +2768,14 @@ class EnvironmentAdapter:
     async def _handle_gateway_utterance(self, utterance: AudioUtterance) -> None:
         if self.config.robot_id is not None and utterance.robot_id != self.config.robot_id:
             return
+        if self.is_robot_fenced(utterance.robot_id):
+            self._last_audio_result = {
+                "utteranceId": utterance.utterance_id,
+                "status": "ignored",
+                "message": "Standalone lock active (AI muted); voice utterance was not sent to Ainekio OS.",
+                "timestamp": self.utcnow().isoformat(),
+            }
+            return
         self._spatial_curiosity.record_human_activity(utterance.robot_id, self.clock())
         websocket = self._websocket
         self._last_audio_result = {
@@ -2504,6 +2812,10 @@ class EnvironmentAdapter:
 
     async def _handle_gateway_frame(self, frame: dict[str, object]) -> None:
         if frame.get("frame_type") == MIC_PCM_FRAME_TYPE:
+            if self.is_robot_fenced(
+                frame.get("robot_id") if isinstance(frame.get("robot_id"), str) else None
+            ):
+                return
             payload = frame.get("payload")
             now = self.clock()
             if (
@@ -3462,18 +3774,19 @@ class EnvironmentAdapter:
     ) -> dict[str, object]:
         gateway_status = self.gateway.status()
         robot_id, robot = self._selected_robot(gateway_status)
+        robot_fenced = self.is_robot_fenced(robot_id)
         body_authenticated = robot is not None
         declared = robot.get("capabilities") if robot is not None else None
         supported = body_commands(
             str(robot.get("model", "v1-8servo")), robot.get("features", []),
             declared if isinstance(declared, Mapping) else None,
         ) if robot is not None else ()
-        motion_ready = body_authenticated and (supported is None or any(name != "stop" for name in supported))
+        motion_ready = body_authenticated and not robot_fenced and (supported is None or any(name != "stop" for name in supported))
         updates_available = bool(motion_ready and robot and robot.get("model") in ("v1-8servo", "v2-12servo", "v3-12servo")
             and isinstance(declared, Mapping) and declared.get("motion") is True
             and {LOCOMOTION_FEATURE, COMMAND_DEADLINE_FEATURE}.issubset(robot.get("features", []))
             and robot.get("connection_state") == "online")
-        speaker_ready = self._speech_target == "computer" or (body_authenticated and (not isinstance(declared, Mapping) or declared.get("speaker") is True))
+        speaker_ready = (not robot_fenced) and (self._speech_target == "computer" or (body_authenticated and (not isinstance(declared, Mapping) or declared.get("speaker") is True)))
         body_status = robot.get("status") if robot is not None else None
         camera_ready = (
             body_authenticated
@@ -3498,6 +3811,7 @@ class EnvironmentAdapter:
             "body": {
                 "authenticated": body_authenticated,
                 "robotId": robot_id,
+                "aiFenced": robot_fenced,
                 "heartbeatAgeMs": heartbeat_age_ms
                 if type(heartbeat_age_ms) is int
                 else None,
@@ -3637,6 +3951,7 @@ class EnvironmentAdapter:
         await self._publish_availability()
         if self._bridge_ready and self._websocket is not None:
             await self._send_observation()
+        await self._broadcast_gateway_bridge_status()
         return {
             "robotId": active_id,
             "connected": active_robot is not None,

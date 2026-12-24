@@ -104,6 +104,13 @@ Locomotion extensions layer onto `{"t": "intent", "name": "walk", ...}` with seq
 - `timeout_ms`: Robot-measured duration (`0` = untimed); expiry restores the underlying layer or motion/default face.
 - `background: true`: Maintains a low-priority expression (such as `thinking`) in a separate background slot that yields to foreground reactions, speech, and motion cues without overwriting them.
 
+## Virtual simulator chat and standalone router (`room_chat_v1` & `sim_router_v1`)
+
+Virtual WASM/MuJoCo bodies (`apps/simulator/`) negotiate two virtual-only `event` extensions over `/robot` without requiring cross-origin `:8791` dashboard cookies:
+
+- **`room_chat_v1`**: Carries inbound `room_chat` text from the simulator and delivers outbound `assistant_text` (including `source: "system"` status notices) and `user_transcript` events back to the simulator HUD.
+- **`sim_router_v1`**: Admitted strictly on virtual `/robot` sessions (`is_virtual` + `"sim_router_v1"` in `hello.features`; physical bodies sending `sim_command` are closed with WebSocket `1002`). Body Control pushes `bridge_status` (`ai_connected`, `ai_selected`, `ai_fenced`, `freestyle_ready`) after `welcome` and on bridge/Freestyle state transitions, accepts `sim_command` (`target: "freestyle" | "body" | "fence"`), and streams correlated `sim_command_result` updates (`accepted`, `executing`, `completed`, `cancelled`, `error`, plus emitted `dsl`, `provider`, `elapsed_ms`, and `ai_fenced`).
+
 ## Existing lifecycle and media contracts
 
 - **Heartbeat & control silence**: Application `ping`/`pong` runs after 1 s of control idle. Four seconds without valid control traffic stops active motion and disables PWM outputs while keeping the authenticated WebSocket open for telemetry and media; transport loss triggers `FAILSAFE` and reconnect.

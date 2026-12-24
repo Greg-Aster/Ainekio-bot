@@ -22,18 +22,24 @@ import {
 	type SimulatorLevelId,
 	V2_FACE_EXPRESSIONS,
 	cameraResolutionDimensions,
+	computeAvailableCommsTargets,
 	computeFollowCameraPose,
 	computeOrbitCameraPose,
 	decodeBodyControlPairingCode,
 	decodeProtocolBinaryFrame,
 	defaultFollowDistanceForModel,
+	detectRawFreestyleDsl,
 	encodeBodyControlPairingCode,
 	encodeProtocolBinaryFrame,
 	isNonRetryableBodyControlCloseCode,
+	isPrivateOrLoopbackHost,
+	morphCommsInputPrefix,
 	mujocoPositionToThree,
 	mujocoQuaternionToThreeXyzw,
 	normalizeBodyControlUrl,
+	parseCommsSubmitTarget,
 	parseSimulatorLaunchParams,
+	resolveAutoCommsTarget,
 	threePositionToMujoco,
 	versionedAssetUrl,
 } from "../src/sim/contracts";
@@ -1201,6 +1207,54 @@ function testBodyControlLaunchAndPairingContracts(): void {
 	assert.equal(
 		normalizeBodyControlUrl("http://192.168.0.44:8790"),
 		"ws://192.168.0.44:8790/robot",
+	);
+	// Tailscale CGNAT (100.64.0.0/10), mDNS/LAN suffixes, MagicDNS (*.ts.net), and single-label LAN hostnames
+	assert.equal(isPrivateOrLoopbackHost("100.64.0.1"), true);
+	assert.equal(isPrivateOrLoopbackHost("100.101.20.30"), true);
+	assert.equal(isPrivateOrLoopbackHost("100.127.255.254"), true);
+	assert.equal(isPrivateOrLoopbackHost("100.63.255.255"), false);
+	assert.equal(isPrivateOrLoopbackHost("100.128.0.1"), false);
+	assert.equal(
+		normalizeBodyControlUrl("100.101.20.30"),
+		"ws://100.101.20.30:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("100.63.0.10"),
+		"wss://100.63.0.10/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("dndiy.local"),
+		"ws://dndiy.local:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("radxa-q6a"),
+		"ws://radxa-q6a:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("dndiy.home.arpa"),
+		"ws://dndiy.home.arpa:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("dndiy.tailnet.ts.net:8790", {
+			pageProtocol: "https:",
+		}),
+		"ws://dndiy.tailnet.ts.net:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("dndiy.tailnet.ts.net", {
+			pageProtocol: "http:",
+		}),
+		"ws://dndiy.tailnet.ts.net:8790/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("dndiy.tailnet.ts.net", {
+			pageProtocol: "https:",
+		}),
+		"wss://dndiy.tailnet.ts.net/robot",
+	);
+	assert.equal(
+		normalizeBodyControlUrl("[fd7a:115c:a1e0::12]"),
+		"ws://[fd7a:115c:a1e0::12]:8790/robot",
 	);
 
 	const code = encodeBodyControlPairingCode({
@@ -2382,7 +2436,157 @@ function testRobotAudioMonitorBypassAndVoiceEndpoint(): void {
 	assert.equal(speechTracker.step(1460, 0, 0.001), "speech_complete");
 }
 
+function testCommsRouterAndStandaloneFreestyleContracts(): void {
+	// 1. Inline space-prefix morphing into Target Pill
+	assert.deepEqual(morphCommsInputPrefix("@fs make biscuits"), {
+		target: "freestyle",
+		remaining: "make biscuits",
+	});
+	assert.deepEqual(morphCommsInputPrefix("/fs "), {
+		target: "freestyle",
+		remaining: "",
+	});
+	assert.deepEqual(morphCommsInputPrefix("@body crouch"), {
+		target: "body",
+		remaining: "crouch",
+	});
+	assert.deepEqual(morphCommsInputPrefix("@ai hello there"), {
+		target: "ainekio",
+		remaining: "hello there",
+	});
+	assert.deepEqual(morphCommsInputPrefix("/r gg everyone"), {
+		target: "room",
+		remaining: "gg everyone",
+	});
+	assert.equal(morphCommsInputPrefix("@fs"), null);
+	assert.equal(morphCommsInputPrefix("do a happy dance"), null);
+
+	// 2. Submit-time prefix parsing
+	assert.deepEqual(parseCommsSubmitTarget("/fs face happy; bow"), {
+		target: "freestyle",
+		text: "face happy; bow",
+	});
+	assert.deepEqual(parseCommsSubmitTarget("@body stop"), {
+		target: "body",
+		text: "stop",
+	});
+	assert.deepEqual(parseCommsSubmitTarget("just plain text"), {
+		target: null,
+		text: "just plain text",
+	});
+
+	// 3. Raw freestyle-dsl-v1 auto-detection (<2 ms PoseManifold fast-path vs NL :8794)
+	assert.equal(
+		detectRawFreestyleDsl("dsl: face happy; knead amp=18 n=2"),
+		"face happy; knead amp=18 n=2",
+	);
+	assert.equal(
+		detectRawFreestyleDsl("face happy; knead amp=18 n=2"),
+		"face happy; knead amp=18 n=2",
+	);
+	assert.equal(detectRawFreestyleDsl("bow spd=75"), "bow spd=75");
+	assert.equal(detectRawFreestyleDsl("bow"), "bow");
+	assert.equal(detectRawFreestyleDsl("face excited"), "face excited");
+	assert.equal(
+		detectRawFreestyleDsl("do a playful bow then wag happily"),
+		null,
+	);
+	assert.equal(
+		detectRawFreestyleDsl("stretch out and greet the visitor"),
+		null,
+	);
+
+	// 4. Target availability & zero-peer smart auto-default routing
+	assert.deepEqual(
+		computeAvailableCommsTargets({ bcConnected: false, mpConnected: false }),
+		["body"],
+	);
+	assert.deepEqual(
+		computeAvailableCommsTargets({ bcConnected: true, mpConnected: true }),
+		["freestyle", "body", "ainekio", "room"],
+	);
+
+	// Offline WASM with 0 peers (even if hosting an empty room) -> @body (never @room)
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: false,
+			robotModel: "v2",
+			aiConnected: false,
+			aiFenced: false,
+			mpConnected: true,
+			remotePeerCount: 0,
+			roomMuted: false,
+		}),
+		"body",
+	);
+	// Standalone Body Control V2 (MetaHuman offline, 0 peers) -> @freestyle
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: true,
+			robotModel: "v2",
+			aiConnected: false,
+			aiFenced: false,
+			mpConnected: true,
+			remotePeerCount: 0,
+			roomMuted: false,
+		}),
+		"freestyle",
+	);
+	// Body Control + MetaHuman online & unfenced -> @ainekio
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: true,
+			robotModel: "v2",
+			aiConnected: true,
+			aiFenced: false,
+			mpConnected: true,
+			remotePeerCount: 0,
+			roomMuted: false,
+		}),
+		"ainekio",
+	);
+	// Engaging Solo / Mute AI fence switches default from @ainekio -> @freestyle
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: true,
+			robotModel: "v2",
+			aiConnected: true,
+			aiFenced: true,
+			mpConnected: true,
+			remotePeerCount: 0,
+			roomMuted: false,
+		}),
+		"freestyle",
+	);
+	// Remote peer joins room -> auto-switches to @room unless roomMuted is active
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: true,
+			robotModel: "v2",
+			aiConnected: false,
+			aiFenced: false,
+			mpConnected: true,
+			remotePeerCount: 2,
+			roomMuted: false,
+		}),
+		"room",
+	);
+	assert.equal(
+		resolveAutoCommsTarget({
+			bcConnected: true,
+			robotModel: "v2",
+			aiConnected: false,
+			aiFenced: false,
+			mpConnected: true,
+			remotePeerCount: 2,
+			roomMuted: true,
+		}),
+		"freestyle",
+	);
+}
+
 testCoordinateTransforms();
+testCommsRouterAndStandaloneFreestyleContracts();
 testRobotAudioMonitorBypassAndVoiceEndpoint();
 testWorldTransitPortalsAndWaypoints();
 testFollowCameraLooksUpAndPitchLimits();

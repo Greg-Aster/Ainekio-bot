@@ -48,6 +48,7 @@ from gateway.server.service import GatewayError, GatewayService
 VALID_SIM_MODELS = ("v1", "v2", "v3")
 VALID_SIM_LEVELS = (
     "v2_lab",
+    "mars_jezero",
     "observatory",
     "yggdrasil",
     "miranda",
@@ -575,6 +576,24 @@ class SimulationManager:
     def dist_available(self) -> bool:
         return (self.dist_dir / "index.html").is_file()
 
+    @staticmethod
+    def _resolve_simulator_bind_host(bind_host: str) -> str:
+        explicit = os.environ.get("AINEKIO_SIMULATOR_HOST", "").strip()
+        if explicit:
+            candidate = explicit
+        else:
+            candidate = bind_host.strip()
+            if (
+                candidate.lower() in ("", "127.0.0.1", "localhost", "::1", "[::1]")
+                and os.environ.get("AINEKIO_DASHBOARD_CONNECTION", "").strip().lower() == "lan"
+            ):
+                return "0.0.0.0"
+        if candidate.lower() in ("", "127.0.0.1", "localhost", "::1", "[::1]"):
+            return "127.0.0.1"
+        if candidate.startswith("[") and candidate.endswith("]"):
+            return candidate[1:-1]
+        return candidate
+
     def ensure_local_server(self) -> int:
         with self._lock:
             if self._http_server is not None:
@@ -583,7 +602,7 @@ class SimulationManager:
             if not (dist_root / "index.html").is_file():
                 self._http_error = f"Built simulator bundle not found at {dist_root}"
                 raise GatewayError(self._http_error)
-            bind = "0.0.0.0" if self._bind_host == "0.0.0.0" else "127.0.0.1"
+            bind = self._resolve_simulator_bind_host(self._bind_host)
             try:
                 srv = _SimulatorStaticServer((bind, self._requested_port), dist_root)
             except OSError:
