@@ -227,6 +227,21 @@ async def _close_established_websocket(websocket: object) -> None:
             transport.close()
 
 
+def _close_websocket_server(server: object) -> None:
+    close = server.close
+    try:
+        params = inspect.signature(close).parameters
+    except (TypeError, ValueError):
+        close(close_connections=False)
+        return
+    if "close_connections" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    ):
+        close(close_connections=False)
+    else:
+        close()
+
+
 async def _wait_websocket_server_closed(server: object) -> None:
     try:
         await asyncio.wait_for(
@@ -454,7 +469,7 @@ async def _run_production(args: argparse.Namespace) -> None:
             try:
                 try:
                     if server is not None:
-                        server.close(close_connections=False)
+                        _close_websocket_server(server)
                 finally:
                     try:
                         if service is not None:

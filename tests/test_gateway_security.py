@@ -605,6 +605,31 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
         finally:
             gateway_main.WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS = original_timeout
 
+    async def test_shutdown_supports_legacy_server_close_without_kwargs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.startup_fixture(Path(directory)) as f:
+                closed = []
+
+                def legacy_close():
+                    closed.append(True)
+                    f.events.append("ws.close")
+
+                f.server.close = legacy_close
+                await gateway_main._run_production(f.args)
+                self.assertEqual(closed, [True])
+                f.server.wait_closed.assert_awaited_once()
+                f.camera.aclose.assert_awaited_once()
+
+    async def test_close_websocket_server_works_with_real_server(self):
+        async def noop(websocket, path=None):
+            pass
+
+        server = await gateway_main.serve(noop, "127.0.0.1", 0)
+        try:
+            gateway_main._close_websocket_server(server)
+        finally:
+            await gateway_main._wait_websocket_server_closed(server)
+
 
 if __name__ == "__main__":
     unittest.main()
