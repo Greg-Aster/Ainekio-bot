@@ -445,6 +445,154 @@ def _sample_snapshot(obs: dict) -> dict:
     }
 
 
+def _yaw_deg_from_wxyz(orientation_wxyz: object) -> float | None:
+    if not isinstance(orientation_wxyz, (list, tuple)) or len(orientation_wxyz) != 4:
+        return None
+    try:
+        w, x, y, z = (float(v) for v in orientation_wxyz)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (w, x, y, z)):
+        return None
+    norm = math.sqrt(w * w + x * x + y * y + z * z)
+    if norm < 1e-6:
+        return None
+    w, x, y, z = w / norm, x / norm, y / norm, z / norm
+    return math.degrees(math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+
+
+async def _execute_gait_segment(
+    bridge,
+    job: dict,
+    seg: dict,
+    obs: dict,
+    *,
+    sequence_options: dict,
+) -> None:
+    """Execute a bounded `gait` / `step` segment, using closed-loop IMU yaw termination when `turn_deg` is set."""
+    from ..program import gait_intents
+
+    robot = job["robot_id"]
+    gateway = bridge.gateway
+    args = dict(seg["arguments"])
+    turn_deg = seg.get("turn_deg", (seg.get("action") or {}).get("turn_deg"))
+    command_name = str(args.get("command", "walk"))
+
+    if turn_deg is not None and command_name in ("left", "right"):
+        target_deg = max(15.0, min(180.0, float(turn_deg)))
+        connection = gateway._connection(robot)
+        conn_features = set(getattr(connection, "features", ()) or ()) | set(obs.get("features") or ())
+        yaw0 = None
+        init_stamp = None
+        if "locomotion_v1" in conn_features and hasattr(gateway, "body_sensor_observation"):
+            try:
+                sensor0 = gateway.body_sensor_observation(robot)
+                imu0 = sensor0.get("imu") if isinstance(sensor0, dict) else None
+                if isinstance(imu0, dict) and imu0.get("available", True) is not False and imu0.get("fresh", True) is not False:
+                    yaw0 = _yaw_deg_from_wxyz(imu0.get("orientation_wxyz"))
+                    init_stamp = (
+                        imu0.get("timestamp_us"),
+                        imu0.get("received_monotonic_s"),
+                        (sensor0.get("feedback") or {}).get("device_us"),
+                    )
+            except Exception:
+                yaw0 = None
+
+        if yaw0 is not None:
+            direction = "turn_l" if command_name == "left" else "turn_r"
+            turn_sign = 1.0 if direction == "turn_l" else -1.0
+            speed_int = _clamp_int(float(args.get("speed_pct", 70.0)), 10, 100)
+            tol_deg = min(4.0, max(1.5, 0.10 * target_deg))
+            imu_wake = asyncio.Event()
+
+            def _on_imu(ev: dict) -> None:
+                if ev.get("robot_id") == robot and ev.get("t") == "imu":
+                    imu_wake.set()
+
+            if hasattr(gateway, "subscribe_events"):
+                gateway.subscribe_events(_on_imu)
+            try:
+                walk_seq = await gateway.queue_intent(
+                    "walk",
+                    {"dir": direction, "gait": "walk", "speed": speed_int, "steps": 0},
+                    robot_id=robot,
+                    **sequence_options,
+                )
+                sequence_options.clear()
+                pending = getattr(connection, "pending", {}).get(walk_seq)
+                if pending is not None and hasattr(pending, "acknowledgement"):
+                    ack = await asyncio.shield(pending.acknowledgement)
+                    if ack.get("t") != "ack":
+                        raise RuntimeError("Body rejected closed-loop turn: " + str(ack))
+
+                prev_yaw = yaw0
+                accum_signed_deg = 0.0
+                imu_advanced = False
+                clock_fn = getattr(gateway, "clock", None)
+                t_start = float(clock_fn()) if callable(clock_fn) else 0.0
+                est_open_loop_s = max(0.35, float(args.get("cycles", 2)) * 0.65)
+                max_turn_s = max(3.5, target_deg / 12.0 + 2.5)
+                sent_finish = False
+
+                while True:
+                    cur_pending = getattr(connection, "pending", {}).get(walk_seq)
+                    if cur_pending is None or cur_pending.future.done():
+                        break
+                    imu_wake.clear()
+                    try:
+                        await asyncio.wait_for(imu_wake.wait(), timeout=0.02)
+                    except asyncio.TimeoutError:
+                        pass
+
+                    now_s = float(clock_fn()) if callable(clock_fn) else (t_start + 0.02)
+                    elapsed_s = max(0.0, now_s - t_start)
+                    try:
+                        cur_sensor = gateway.body_sensor_observation(robot)
+                        cur_imu = (cur_sensor.get("imu") or {}) if isinstance(cur_sensor, dict) else {}
+                        cur_yaw = _yaw_deg_from_wxyz(cur_imu.get("orientation_wxyz"))
+                        cur_stamp = (
+                            cur_imu.get("timestamp_us"),
+                            cur_imu.get("received_monotonic_s"),
+                            (cur_sensor.get("feedback") or {}).get("device_us"),
+                        )
+                        if cur_stamp != init_stamp:
+                            imu_advanced = True
+                        if cur_yaw is not None:
+                            step_dyaw = ((cur_yaw - prev_yaw + 180.0) % 360.0) - 180.0
+                            prev_yaw = cur_yaw
+                            accum_signed_deg += step_dyaw * turn_sign
+                    except Exception:
+                        pass
+
+                    reached = accum_signed_deg >= max(5.0, target_deg - tol_deg)
+                    frozen_imu_fallback = (not imu_advanced) and elapsed_s >= est_open_loop_s
+                    if reached or frozen_imu_fallback or elapsed_s >= max_turn_s:
+                        @asynccontextmanager
+                        async def _retain_turn_owner(_seq: int):
+                            yield
+
+                        finish_seq = await gateway.queue_intent(
+                            "walk",
+                            {"dir": direction, "gait": "walk", "steps": 0, "speed": 0, "update": walk_seq},
+                            robot_id=robot,
+                            on_sequence=_retain_turn_owner,
+                        )
+                        sent_finish = True
+                        await bridge._receipt(job, finish_seq, obs["epoch"], acknowledgement=True)
+                        break
+
+                await bridge._receipt(job, walk_seq, obs["epoch"])
+                return
+            finally:
+                if hasattr(gateway, "unsubscribe_events"):
+                    gateway.unsubscribe_events(_on_imu)
+
+    for intent in gait_intents(args):
+        seq = await gateway.queue_intent("walk", intent, robot_id=robot, **sequence_options)
+        sequence_options.clear()
+        await bridge._receipt(job, seq, obs["epoch"])
+
+
 async def _execute_onchip_pose_program(
     bridge,
     job: dict,
@@ -722,12 +870,7 @@ async def _execute_onchip_pose_program(
         before_sensor = gateway.body_sensor_observation(robot)
         receipt_start = len(job["receipts"])
         if kind == "gait":
-            from ..program import gait_intents
-
-            for intent in gait_intents(args):
-                seq = await gateway.queue_intent("walk", intent, robot_id=robot, **sequence_options)
-                sequence_options.clear()
-                await bridge._receipt(job, seq, obs["epoch"])
+            await _execute_gait_segment(bridge, job, seg, obs, sequence_options=sequence_options)
         elif kind in ("stop", "release"):
             detach = kind == "release"
             seq = await gateway.estop(robot_id=robot, detach=detach, **sequence_options)
@@ -1328,13 +1471,18 @@ async def execute_neural_pose_program(
                         await _wait_next_tick(now)
 
             elif kind == "gait":
-                from ..program import gait_intents
+                if walk_seq is not None and bridge.active.get(robot) == job["id"]:
+                    connection = gateway._connections.get(robot)
+                    if connection is not None and connection._owns_walk(walk_seq):
+                        @asynccontextmanager
+                        async def _mark_gait_handoff(seq: int):
+                            job["neural_pose_hold_seq"] = seq
+                            yield
 
+                        hold_seq = await gateway.estop(robot_id=robot, detach=False, on_sequence=_mark_gait_handoff)
+                        await bridge._receipt(job, hold_seq, job["epoch"], acknowledgement=True)
                 walk_seq = None
-                for intent in gait_intents(args):
-                    seq = await gateway.queue_intent("walk", intent, robot_id=robot, **sequence_options)
-                    sequence_options.clear()
-                    await bridge._receipt(job, seq, obs["epoch"])
+                await _execute_gait_segment(bridge, job, seg, obs, sequence_options=sequence_options)
                 hold_goal_deg, hold_goal_foot = manifold.project_angles_deg(
                     usable_joint_angles_deg(gateway.body_sensor_observation(robot)), body=live_body
                 )

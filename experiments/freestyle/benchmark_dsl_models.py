@@ -50,8 +50,10 @@ from experiments.freestyle.compact_wire import DSL_FORMAT, ProgramEncoding, mode
 from experiments.freestyle.continue_training import align_qwen_mlp
 from experiments.freestyle.dsl_curriculum import (
     DSL_SYSTEM_PROMPT,
+    EVAL_NOVEL_60_SUITE,
     SMOKE_CHOREOGRAPHIES,
     HeadlessMuJoCoOracle,
+    evaluate_novel_benchmark_assertions,
     make_stance_observation,
 )
 from experiments.freestyle.neural_pose.goals import (
@@ -89,9 +91,10 @@ CANDIDATE_MODELS: dict[str, dict[str, object]] = {
             "up_proj",
             "down_proj",
         ],
-        "lora_r": 32,
-        "lora_alpha": 64,
-        "lr": 1.8e-4,
+        "lora_r": 64,
+        "lora_alpha": 128,
+        "lora_dropout": 0.05,
+        "lr": 1.6e-4,
     },
     "granite-4.0-h-350m": {
         "hf_id": "ibm-granite/granite-4.0-h-350m",
@@ -457,11 +460,19 @@ def _apply_chat_template_for_spec(tokenizer, messages: list[dict], spec: dict[st
         return tokenizer.apply_chat_template(messages, **kwargs)
 
 
-def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, epochs: int = 3) -> dict:
-    """Unsloth LoRA SFT + merged text-only Q4_K_M GGUF export (launch ONLY when CUDA0 lock is released)."""
+def train_unsloth_candidate(
+    candidate: str,
+    dataset_dir: Path,
+    out_dir: Path,
+    epochs: int = 2,
+    *,
+    gguf_out_path: Path | None = None,
+) -> dict:
+    """Unsloth 16-bit (`bf16`) LoRA SFT + merged text-only Q4_K_M GGUF export."""
     if candidate not in CANDIDATE_MODELS:
         raise ValueError(f"Unknown candidate '{candidate}'; choose from {sorted(CANDIDATE_MODELS)}")
     spec = CANDIDATE_MODELS[candidate]
+    os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
 
     import torch
@@ -481,18 +492,23 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
             _extract_qwen35_text_only_checkpoint(load_target, temp_text_base)
         load_target = str(temp_text_base)
 
+    use_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+    dtype_load = torch.bfloat16 if use_bf16 else (torch.float16 if torch.cuda.is_available() else torch.float32)
+
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name=load_target,
         max_seq_length=512,
+        dtype=dtype_load,
         load_in_4bit=False,
         token=False,
     )
+    lora_dropout = float(spec.get("lora_dropout", 0.0))
     model = FastLanguageModel.get_peft_model(
         model,
         r=int(spec["lora_r"]),
         lora_alpha=int(spec["lora_alpha"]),
         target_modules=list(spec["target_modules"]),
-        lora_dropout=0.0,
+        lora_dropout=lora_dropout,
         bias="none",
         use_gradient_checkpointing="unsloth",
     )
@@ -526,7 +542,8 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
             logging_steps=25,
             eval_strategy="steps",
             eval_steps=150,
-            bf16=torch.cuda.is_available(),
+            bf16=use_bf16,
+            fp16=bool(torch.cuda.is_available() and not use_bf16),
             report_to="none",
         ),
     )
@@ -543,34 +560,53 @@ def train_unsloth_candidate(candidate: str, dataset_dir: Path, out_dir: Path, ep
     merged_model.save_pretrained(merged_dir)
     tokenizer.save_pretrained(merged_dir)
 
-    gguf_path = out_dir / "gguf" / f"freestyle-dsl-v1-{candidate}.Q4_K_M.gguf"
-    gguf_meta = _export_merged_hf_to_q4_km_gguf(merged_dir, gguf_path)
+    final_gguf = gguf_out_path or (out_dir / "gguf" / f"freestyle-dsl-v1-{candidate}.Q4_K_M.gguf")
+    gguf_meta = _export_merged_hf_to_q4_km_gguf(merged_dir, final_gguf)
     if temp_text_base is not None and temp_text_base.is_dir():
         shutil.rmtree(temp_text_base, ignore_errors=True)
 
     summary = {
         "candidate": candidate,
         "hf_id": spec["hf_id"],
+        "train_rows": len(train_rows),
+        "val_rows": len(val_rows),
+        "lora_r": int(spec["lora_r"]),
+        "lora_alpha": int(spec["lora_alpha"]),
+        "lora_dropout": lora_dropout,
+        "lr": float(spec["lr"]),
         "epochs": epochs,
+        "precision": "bf16" if use_bf16 else "fp16",
         "train_wall_s": train_wall_s,
         "train_loss": round(float(train_res.training_loss), 4),
         "eval_loss": round(float(eval_res.get("eval_loss", 0.0)), 4),
         "runtime_adjustments": runtime_adj,
+        "size_mib": round(gguf_meta["size_bytes"] / (1024 * 1024), 2),
         **gguf_meta,
     }
     (out_dir / "export_manifest.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if gguf_out_path is not None:
+        (gguf_out_path.parent / f"export_manifest_{candidate}.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
 
-def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
+def evaluate_suite_against_endpoint(
+    endpoint: str,
+    model_name: str,
+    suite: list[dict],
+    oracle: HeadlessMuJoCoOracle,
+    *,
+    grammar_path: Path = FREESTYLE_DSL_GBNF_PATH,
+    check_novel_assertions: bool = False,
+) -> dict:
+    from experiments.freestyle.face_contract import face_tool
     from experiments.freestyle.motion_space import TOOLS
 
-    grammar_text = FREESTYLE_DSL_GBNF_PATH.read_text()
+    grammar_text = grammar_path.read_text()
     tools = list(TOOLS)
+    if not any(t.get("name") == "face" for t in tools):
+        tools.append(face_tool())
     encoding = ProgramEncoding(tools)
-    oracle = HeadlessMuJoCoOracle()
 
-    # Warm endpoint once before recording latency statistics
     warm_obs = make_stance_observation("stand")
     warm_q = model_query({"request": "wave hello", "observation": warm_obs}, encoding, wire_format=DSL_FORMAT)
     warm_req = urllib.request.Request(
@@ -590,18 +626,21 @@ def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
         ).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(warm_req, timeout=30) as resp:
+    with urllib.request.urlopen(warm_req, timeout=45) as resp:
         _ = json.load(resp)
 
     eval_rows = []
     syntax_valid_cnt = 0
-    for item in HELD_OUT_METAPHOR_SUITE:
+    semantic_pass_cnt = 0
+    full_pass_cnt = 0
+
+    for item in suite:
         obs = make_stance_observation(str(item["stance"]))
         user_query = model_query({"request": item["request"], "observation": obs}, encoding, wire_format=DSL_FORMAT)
         payload = {
             "model": model_name,
             "temperature": 0.0,
-            "max_tokens": 192,
+            "max_tokens": 256,
             "chat_template_kwargs": {"enable_thinking": False},
             "grammar": grammar_text,
             "messages": [
@@ -615,7 +654,7 @@ def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
             headers={"Content-Type": "application/json"},
         )
         t0 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=45) as resp:
             raw = json.load(resp)
         llm_ms = (time.perf_counter() - t0) * 1000.0
         dsl_text = (raw["choices"][0]["message"].get("content") or "").strip()
@@ -644,65 +683,255 @@ def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
                 "torso_z_span_mm": 0.0,
                 "pitch_span_deg": 0.0,
                 "roll_span_deg": 0.0,
+                "max_paw_z_mm": 0.0,
+                "max_joint_delta_deg": 0.0,
                 "passed": False,
-                "error": str(exc),
+                "reject_reason": f"syntax_error: {exc}",
                 "dsl": dsl_text,
             }
-        eval_rows.append(
-            {
-                **phys,
-                "syntax_valid": syntax_ok,
-                "llm_latency_ms": round(llm_ms, 1),
-                "prompt_ms": round(float(timings.get("prompt_ms", 0.0)), 1),
-                "predicted_ms": round(float(timings.get("predicted_ms", 0.0)), 1),
-                "tokens_per_s": round(tok_per_s, 1),
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": comp_tokens,
-                "projected_q6a_a78_ms": round(llm_ms * 1.45, 1),
-            }
-        )
 
+        row_out = {
+            **phys,
+            "syntax_valid": syntax_ok,
+            "llm_latency_ms": round(llm_ms, 1),
+            "prompt_ms": round(float(timings.get("prompt_ms", 0.0)), 1),
+            "predicted_ms": round(float(timings.get("predicted_ms", 0.0)), 1),
+            "tokens_per_s": round(tok_per_s, 1),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": comp_tokens,
+            "projected_q6a_a78_ms": round(llm_ms * 1.45, 1),
+        }
+        if check_novel_assertions:
+            asrt = evaluate_novel_benchmark_assertions(item, dsl_text, phys)
+            row_out.update(asrt)
+            if asrt["semantic_pass"]:
+                semantic_pass_cnt += 1
+            if asrt["full_pass"]:
+                full_pass_cnt += 1
+        eval_rows.append(row_out)
+
+    n = max(1, len(eval_rows))
     latencies_sorted = sorted(r["llm_latency_ms"] for r in eval_rows)
     p95_idx = min(len(latencies_sorted) - 1, int(round(0.95 * (len(latencies_sorted) - 1))))
-    return {
+    summary = {
         "model": model_name,
         "count": len(eval_rows),
-        "syntax_valid_rate": round(syntax_valid_cnt / len(eval_rows), 4),
-        "compile_lt_2ms_rate": round(sum(1 for r in eval_rows if r["compile_dsl_ms"] < 2.0) / len(eval_rows), 4),
-        "physics_pass_rate": round(sum(1 for r in eval_rows if r["passed"]) / len(eval_rows), 4),
-        "stance_preserved_rate": round(sum(1 for r in eval_rows if r["stance_preserved"]) / len(eval_rows), 4),
-        "zero_falls_rate": round(sum(1 for r in eval_rows if not r["fell"]) / len(eval_rows), 4),
-        "zero_self_collision_rate": round(sum(1 for r in eval_rows if not r["self_collision"]) / len(eval_rows), 4),
-        "i2t_safe_rate": round(sum(1 for r in eval_rows if r["peak_i2t_thermal_load"] <= 0.20) / len(eval_rows), 4),
-        "mean_llm_latency_ms": round(sum(r["llm_latency_ms"] for r in eval_rows) / len(eval_rows), 1),
+        "syntax_valid_rate": round(syntax_valid_cnt / n, 4),
+        "compile_lt_2ms_rate": round(sum(1 for r in eval_rows if r["compile_dsl_ms"] < 2.0) / n, 4),
+        "physics_pass_rate": round(sum(1 for r in eval_rows if r["passed"]) / n, 4),
+        "stance_preserved_rate": round(sum(1 for r in eval_rows if r["stance_preserved"]) / n, 4),
+        "zero_falls_rate": round(sum(1 for r in eval_rows if not r["fell"]) / n, 4),
+        "zero_self_collision_rate": round(sum(1 for r in eval_rows if not r["self_collision"]) / n, 4),
+        "i2t_safe_rate": round(sum(1 for r in eval_rows if r["peak_i2t_thermal_load"] <= 0.20) / n, 4),
+        "mean_llm_latency_ms": round(sum(r["llm_latency_ms"] for r in eval_rows) / n, 1),
         "p95_llm_latency_ms": latencies_sorted[p95_idx],
-        "mean_projected_q6a_a78_ms": round(sum(r["projected_q6a_a78_ms"] for r in eval_rows) / len(eval_rows), 1),
-        "mean_tokens_per_s": round(sum(r["tokens_per_s"] for r in eval_rows) / len(eval_rows), 1),
-        "mean_completion_tokens": round(sum(r["completion_tokens"] for r in eval_rows) / len(eval_rows), 1),
+        "mean_projected_q6a_a78_ms": round(sum(r["projected_q6a_a78_ms"] for r in eval_rows) / n, 1),
+        "mean_tokens_per_s": round(sum(r["tokens_per_s"] for r in eval_rows) / n, 1),
+        "mean_completion_tokens": round(sum(r["completion_tokens"] for r in eval_rows) / n, 1),
         "max_compile_dsl_ms": max(r["compile_dsl_ms"] for r in eval_rows),
         "max_i2t_thermal_load": max(r["peak_i2t_thermal_load"] for r in eval_rows),
-        "mean_torso_z_span_mm": round(sum(r.get("torso_z_span_mm", 0.0) for r in eval_rows) / len(eval_rows), 1),
-        "mean_pitch_span_deg": round(sum(r.get("pitch_span_deg", 0.0) for r in eval_rows) / len(eval_rows), 1),
-        "rows": eval_rows,
+        "mean_paw_z_mm": round(sum(float(r.get("max_paw_z_mm", 0.0)) for r in eval_rows) / n, 1),
+        "mean_max_joint_delta_deg": round(sum(float(r.get("max_joint_delta_deg", 0.0)) for r in eval_rows) / n, 1),
+        "mean_torso_z_span_mm": round(sum(float(r.get("torso_z_span_mm", 0.0)) for r in eval_rows) / n, 1),
+        "mean_pitch_span_deg": round(sum(float(r.get("pitch_span_deg", 0.0)) for r in eval_rows) / n, 1),
     }
+    if check_novel_assertions:
+        audit_rows = [r for r in eval_rows if str(r.get("id", "")).startswith("audit_")]
+        n_aud = max(1, len(audit_rows))
+        summary.update(
+            {
+                "semantic_assertion_pass_rate": round(semantic_pass_cnt / n, 4),
+                "full_physics_and_semantic_pass_rate": round(full_pass_cnt / n, 4),
+                "audit_10_physics_pass_rate": round(sum(1 for r in audit_rows if r["passed"]) / n_aud, 4),
+                "audit_10_full_pass_rate": round(sum(1 for r in audit_rows if r.get("full_pass")) / n_aud, 4),
+            }
+        )
+    summary["rows"] = eval_rows
+    return summary
+
+
+def evaluate_endpoint(endpoint: str, model_name: str) -> dict:
+    oracle = HeadlessMuJoCoOracle()
+    return evaluate_suite_against_endpoint(endpoint, model_name, HELD_OUT_METAPHOR_SUITE, oracle)
+
+
+def compare_gguf_models(
+    old_gguf: Path,
+    new_gguf: Path,
+    *,
+    old_grammar: Path | None = None,
+    new_grammar: Path = FREESTYLE_DSL_GBNF_PATH,
+    device: str = "CUDA1",
+    port: int = 8799,
+    out_json: Path | None = None,
+) -> dict:
+    """Run old (Dec 22) vs. new (Dec 25) Q4_K_M GGUF side-by-side on both 24-metaphor and 60-novel benchmarks."""
+    import socket
+
+    server_candidates = [
+        Path("/home/greggles/metahuman/external/llama.cpp/qwen4-cuda/bin/llama-server"),
+        LLAMA_CPP_DIR / "llama-server",
+    ]
+    server_bin = next((p for p in server_candidates if p.is_file()), None)
+    if server_bin is None:
+        raise FileNotFoundError(f"llama-server binary not found in {server_candidates}")
+
+    oracle = HeadlessMuJoCoOracle()
+    results: dict[str, dict] = {}
+
+    for label, gguf_p, gbnf_p in (
+        ("dec22_baseline", old_gguf, old_grammar or new_grammar),
+        ("dec25_expanded", new_gguf, new_grammar),
+    ):
+        cmd = [
+            str(server_bin),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--model",
+            str(gguf_p),
+            "--alias",
+            label,
+            "--ctx-size",
+            "2240",
+            "--parallel",
+            "1",
+            "--jinja",
+            "--reasoning",
+            "off",
+            "--temp",
+            "0.0",
+            "--top-k",
+            "1",
+            "--threads",
+            "6",
+        ]
+        if device.lower() == "none" or device.lower() == "cpu":
+            cmd.extend(["--device", "none", "--n-gpu-layers", "0"])
+        else:
+            cmd.extend(["--device", device, "--n-gpu-layers", "all", "--flash-attn", "on", "--split-mode", "none"])
+
+        env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            deadline = time.monotonic() + 45.0
+            ready = False
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    err_tail = (proc.stderr.read() if proc.stderr else "")[-600:]
+                    raise RuntimeError(f"llama-server exited early for {label}: {err_tail}")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as r:
+                        if r.status == 200:
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.25)
+            if not ready:
+                raise TimeoutError(f"llama-server failed to become healthy on :{port} for {label}")
+
+            ep = f"http://127.0.0.1:{port}/v1"
+            metaphor_24 = evaluate_suite_against_endpoint(
+                ep, label, HELD_OUT_METAPHOR_SUITE, oracle, grammar_path=gbnf_p, check_novel_assertions=False
+            )
+            novel_60 = evaluate_suite_against_endpoint(
+                ep, label, EVAL_NOVEL_60_SUITE, oracle, grammar_path=gbnf_p, check_novel_assertions=True
+            )
+            results[label] = {
+                "gguf_path": str(gguf_p),
+                "size_mib": round(gguf_p.stat().st_size / (1024 * 1024), 2),
+                "grammar_path": str(gbnf_p),
+                "device": device,
+                "metaphor_24": metaphor_24,
+                "novel_60": novel_60,
+            }
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            # Wait briefly for TCP port release
+            for _ in range(20):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    if s.connect_ex(("127.0.0.1", port)) != 0:
+                        break
+                time.sleep(0.1)
+
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(results, indent=2) + "\n")
+    return results
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Head-to-head Qwen3.5-0.8B vs Granite-4.0-H-350M DSL benchmark")
-    parser.add_argument("--mode", choices=("dry-check", "train", "eval-endpoint"), default="dry-check")
+    parser = argparse.ArgumentParser(description="Qwen3.5-0.8B freestyle-dsl-v1 SFT, GGUF export & side-by-side benchmark")
+    parser.add_argument("--mode", choices=("dry-check", "train", "eval-endpoint", "compare-ggufs"), default="dry-check")
     parser.add_argument("--verify-gguf-export", action="store_true", help="Run 2-layer CPU LoRA->Q4_K_M GGUF + llama-cli GBNF decode check")
     parser.add_argument("--candidate", choices=tuple(CANDIDATE_MODELS.keys()), default="qwen3.5-0.8b")
     parser.add_argument("--dataset", type=Path, default=ROOT / "build/freestyle-dsl-v1-dataset")
-    parser.add_argument("--out", type=Path, default=ROOT / "build/freestyle-dsl-v1-models")
-    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--out", type=Path, default=ROOT / "build/freestyle-dsl-v1-models-20261225")
+    parser.add_argument("--gguf-out", type=Path, default=None)
+    parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--endpoint", type=str, default="http://127.0.0.1:8799/v1")
     parser.add_argument("--model-name", type=str, default="freestyle-dsl")
+    parser.add_argument(
+        "--old-gguf",
+        type=Path,
+        default=ROOT / "experiments/freestyle/artifacts/freestyle-dsl-v1-20261222/freestyle-dsl-v1-qwen3.5-0.8b.Q4_K_M.gguf",
+    )
+    parser.add_argument(
+        "--old-grammar",
+        type=Path,
+        default=ROOT / "experiments/freestyle/artifacts/freestyle-dsl-v1-20261222/dataset/grammar.gbnf",
+    )
+    parser.add_argument(
+        "--new-gguf",
+        type=Path,
+        default=ROOT / "experiments/freestyle/artifacts/freestyle-dsl-v1-20261225/freestyle-dsl-v1-qwen3.5-0.8b.Q4_K_M.gguf",
+    )
+    parser.add_argument("--device", type=str, default="CUDA1")
+    parser.add_argument("--port", type=int, default=8799)
+    parser.add_argument("--compare-out", type=Path, default=None)
     args = parser.parse_args()
 
     if args.mode == "dry-check":
         print(json.dumps(run_dry_check(verify_gguf_export=args.verify_gguf_export), indent=2))
     elif args.mode == "train":
-        print(json.dumps(train_unsloth_candidate(args.candidate, args.dataset, args.out / args.candidate, epochs=args.epochs), indent=2))
+        print(
+            json.dumps(
+                train_unsloth_candidate(
+                    args.candidate,
+                    args.dataset,
+                    args.out / args.candidate,
+                    epochs=args.epochs,
+                    gguf_out_path=args.gguf_out,
+                ),
+                indent=2,
+            )
+        )
+    elif args.mode == "compare-ggufs":
+        res = compare_gguf_models(
+            args.old_gguf,
+            args.new_gguf,
+            old_grammar=args.old_grammar if args.old_grammar and args.old_grammar.is_file() else None,
+            new_grammar=FREESTYLE_DSL_GBNF_PATH,
+            device=args.device,
+            port=args.port,
+            out_json=args.compare_out,
+        )
+        summary_view = {
+            k: {
+                "size_mib": v["size_mib"],
+                "device": v["device"],
+                "metaphor_24": {mk: mv for mk, mv in v["metaphor_24"].items() if mk != "rows"},
+                "novel_60": {nk: nv for nk, nv in v["novel_60"].items() if nk != "rows"},
+            }
+            for k, v in res.items()
+        }
+        print(json.dumps(summary_view, indent=2))
     else:
         print(json.dumps(evaluate_endpoint(args.endpoint, args.model_name), indent=2))
 

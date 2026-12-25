@@ -3176,6 +3176,335 @@ class NeuralPoseManifoldAndIntentTests(unittest.IsolatedAsyncioTestCase):
             vbody.close()
             body_model.close()
 
+    def test_step1_expanded_workspace_shrug_step_slow_spd_amp_prone_and_high_z_paw_under_2ms(self):
+        import time
+        from experiments.freestyle.neural_pose.goals import (
+            CROUCH_ANGLES_DEG,
+            LAY_DOWN_ANGLES_DEG,
+            REST_ANGLES_DEG,
+            SIT_ANGLES_DEG,
+            STAND_ANGLES_DEG,
+            _fast_numpy_body,
+            classify_posture_stance,
+            compile_freestyle_dsl,
+            compile_goal_segments,
+        )
+
+        manifold = PoseManifold(device="cpu")
+        fb = _fast_numpy_body(manifold.body)
+
+        def _obs(angles):
+            return {
+                "joints": {
+                    j: {"filtered_model_deg": float(angles[i]), "feedback_usable": True}
+                    for i, j in enumerate(JOINTS)
+                }
+            }
+
+        stand_obs = _obs(STAND_ANGLES_DEG)
+        sit_obs = _obs(SIT_ANGLES_DEG)
+        crouch_obs = _obs(CROUCH_ANGLES_DEG)
+        prone_obs = _obs(REST_ANGLES_DEG)
+        lay_obs = _obs(LAY_DOWN_ANGLES_DEG)
+
+        # Warm caches once, then verify <2.0 ms even with _lean_deg_cache cleared (cold compile)
+        compile_freestyle_dsl("face stand\nlean yaw=0", stand_obs, manifold)
+
+        def _cold_compile(dsl_str: str, obs_d: dict) -> tuple[dict, float]:
+            if hasattr(fb, "_lean_deg_cache"):
+                fb._lean_deg_cache.clear()
+            t0 = time.thread_time()
+            res = compile_freestyle_dsl(dsl_str, obs_d, manifold)
+            dt_ms = (time.thread_time() - t0) * 1000.0
+            self.assertLess(dt_ms, 2.0, f"Cold compile exceeded 2.0 ms ({dt_ms:.3f} ms) for:\n{dsl_str}")
+            return res, dt_ms
+
+        # 1. High-Z front paw reach (z=85 stand, z=90 sit) + multi-knot `paw ... via` brow-wipe C1 spline
+        brow_wipe_stand = (
+            "face thinking\n"
+            "paw fl x=26 y=18 z=62 pitch=5 roll=-5 spd=72 via\n"
+            "paw fl x=28 y=0 z=84 pitch=6 roll=0 spd=70 via\n"
+            "paw fl x=30 y=-18 z=60 pitch=4 roll=5 spd=66\n"
+            "hold 0.35\n"
+            "lean pitch=0 roll=0 spd=65"
+        )
+        bw_res, _ = _cold_compile(brow_wipe_stand, stand_obs)
+        bw_segs = [s for s in compile_goal_segments(bw_res["program"], stand_obs, manifold) if s["kind"] != "face"]
+        # First 3 `paw` knots coalesce into 1 smooth C1 spline, followed by `hold` and terminal `lean`
+        self.assertEqual([s["kind"] for s in bw_segs], ["trajectory_goal", "hold", "pose_goal"])
+        q_bw = np.deg2rad(bw_segs[0]["frames_deg"].reshape(-1, 4, 3))
+        pts_bw, _ = fb.forward(q_bw)
+        q_st0 = np.deg2rad(np.asarray(STAND_ANGLES_DEG, dtype=np.float64).reshape(1, 4, 3))
+        ft_st0, _ = fb.forward(q_st0)
+        peak_fl_dz_stand = float(np.amax(pts_bw[:, 2, 2] - ft_st0[0, 2, 2]))
+        fl_y_span = float(np.amax(pts_bw[:, 2, 1]) - np.amin(pts_bw[:, 2, 1]))
+        self.assertGreater(peak_fl_dz_stand, 76.0, f"Expected >76 mm stand brow lift, got {peak_fl_dz_stand:.1f} mm")
+        self.assertGreater(fl_y_span, 20.0, f"Expected >20 mm lateral brow-wipe span, got {fl_y_span:.1f} mm")
+
+        sit_salute, _ = _cold_compile("paw fr x=28 y=-4 z=90 pitch=8 spd=72\nhold 0.5\nlean pitch=0 spd=65", sit_obs)
+        q_sal = np.deg2rad(np.asarray(sit_salute["program"][0]["arguments"]["angles_deg"]).reshape(1, 4, 3))
+        q_sit0 = np.deg2rad(np.asarray(SIT_ANGLES_DEG, dtype=np.float64).reshape(1, 4, 3))
+        pts_sal, _ = fb.forward(q_sal)
+        ft_sit0, _ = fb.forward(q_sit0)
+        peak_fr_dz_sit = float(pts_sal[0, 3, 2] - ft_sit0[0, 3, 2])
+        self.assertGreater(peak_fr_dz_sit, 82.0, f"Expected >82 mm seated z=90 salute, got {peak_fr_dz_sit:.1f} mm")
+
+        # High `stir` up to z=78 mm
+        stir_hi, _ = _cold_compile("stir fr z=78 r=9 n=2 hz=1.5 spd=72", stand_obs)
+        stir_seg = compile_goal_segments(stir_hi["program"], stand_obs, manifold)[0]
+        pts_stir, _ = fb.forward(np.deg2rad(stir_seg["frames_deg"].reshape(-1, 4, 3)))
+        self.assertGreater(float(np.amax(pts_stir[:, 3, 2] - ft_st0[0, 3, 2])), 72.0)
+
+        # 2. `paw_osc ... via -> paw -> lean` stitches smoothly without dropping paw to the floor
+        osc_via_dsl = (
+            "paw fr x=64 y=-8 z=70 ox=8 oy=10 oz=5 n=2 hz=1.6 phase=circle spd=74 via\n"
+            "paw fr x=64 y=10 z=72 spd=70 via\n"
+            "lean pitch=0 dz=0 spd=66"
+        )
+        ov_res, _ = _cold_compile(osc_via_dsl, stand_obs)
+        ov_segs = compile_goal_segments(ov_res["program"], stand_obs, manifold)
+        self.assertEqual(len(ov_segs), 1, "paw_osc via -> paw via -> lean must stitch into 1 C1 trajectory")
+        pts_ov, _ = fb.forward(np.deg2rad(ov_segs[0]["frames_deg"].reshape(-1, 4, 3)))
+        dz_ov = pts_ov[:, 3, 2] - ft_st0[0, 3, 2]
+        # Across entry completion through the `paw_osc -> paw` handoff up to the second high peak, paw never drops toward floor
+        high_idxs = np.where(dz_ov > 62.0)[0]
+        self.assertGreater(len(high_idxs), 40)
+        mid_dz_min = float(np.amin(dz_ov[int(high_idxs[0]) : int(high_idxs[-1]) + 1]))
+        self.assertGreater(mid_dz_min, 55.0, f"paw_osc via dropped toward floor mid-handoff: min_dz={mid_dz_min:.1f} mm")
+
+        # 3. `stomp` and `tap` `amp=` wire vertical lift; slow `spd=25` lowers speed_scale to 0.25 & slows default hz
+        stomp_lo, _ = _cold_compile("stomp fr amp=10 n=2 spd=70", stand_obs)
+        stomp_hi, _ = _cold_compile("stomp fr amp=36 n=2 spd=70", stand_obs)
+        seg_slo = compile_goal_segments(stomp_lo["program"], stand_obs, manifold)[0]
+        seg_shi = compile_goal_segments(stomp_hi["program"], stand_obs, manifold)[0]
+        pts_slo, _ = fb.forward(np.deg2rad(seg_slo["frames_deg"].reshape(-1, 4, 3)))
+        pts_shi, _ = fb.forward(np.deg2rad(seg_shi["frames_deg"].reshape(-1, 4, 3)))
+        self.assertGreater(
+            float(np.amax(pts_shi[:, 3, 2])) - float(np.amax(pts_slo[:, 3, 2])),
+            22.0,
+            "stomp amp=36 must lift significantly higher than stomp amp=10",
+        )
+
+        tap_lo, _ = _cold_compile("tap fl amp=8 n=2 spd=70", stand_obs)
+        tap_hi, _ = _cold_compile("tap fl amp=34 n=2 spd=70", stand_obs)
+        pts_tlo, _ = fb.forward(np.deg2rad(compile_goal_segments(tap_lo["program"], stand_obs, manifold)[0]["frames_deg"].reshape(-1, 4, 3)))
+        pts_thi, _ = fb.forward(np.deg2rad(compile_goal_segments(tap_hi["program"], stand_obs, manifold)[0]["frames_deg"].reshape(-1, 4, 3)))
+        self.assertGreater(float(np.amax(pts_thi[:, 2, 2])) - float(np.amax(pts_tlo[:, 2, 2])), 18.0)
+
+        wave_slow, _ = _cold_compile("wave front amp=18 n=2 spd=25", sit_obs)
+        wave_fast, _ = _cold_compile("wave front amp=18 n=2 spd=92", sit_obs)
+        seg_ws = compile_goal_segments(wave_slow["program"], sit_obs, manifold)[0]
+        seg_wf = compile_goal_segments(wave_fast["program"], sit_obs, manifold)[0]
+        self.assertAlmostEqual(seg_ws["speed_scale"], 0.25, places=2)
+        self.assertAlmostEqual(seg_wf["speed_scale"], 0.92, places=2)
+        self.assertGreater(seg_ws["duration_s"], seg_wf["duration_s"] * 1.6)
+
+        # 4. Seated grazing pitch=-19 dx=-22..+18 + gentle prone micro-motions stay in prone
+        graze_sit, _ = _cold_compile("lean dx=18 pitch=-19 dz=-8 spd=55\nhold 0.4\nlean pitch=0 dx=0 dz=0 spd=60", sit_obs)
+        self.assertEqual(graze_sit["target_stance"], "sit")
+        graze_deg = graze_sit["program"][0]["arguments"]["angles_deg"]
+        for c_i in (1, 4, 7, 10):
+            self.assertGreaterEqual(graze_deg[c_i], -27.9)
+        pts_graze, _ = fb.forward(np.deg2rad(np.asarray(graze_deg).reshape(1, 4, 3)))
+        # Nose-down grazing dip moves front feet upward relative to body frame (>20 mm chest/snout drop toward floor)
+        self.assertGreater(float(pts_graze[0, 2, 2] - ft_sit0[0, 2, 2]), 20.0)
+        self.assertEqual(classify_posture_stance(graze_sit["program"][-1]["arguments"]["angles_deg"]), "sit")
+
+        for p_obs in (prone_obs, lay_obs):
+            prone_micro, _ = _cold_compile(
+                "face sleepy\nlean pitch=6 yaw=8 roll=-4 dz=4 spd=40\ngroove breathe amp=7 n=2 spd=38\nlean pitch=0 yaw=0 roll=0 dz=0 spd=40",
+                p_obs,
+            )
+            self.assertEqual(prone_micro["stance"], "prone")
+            self.assertEqual(prone_micro["target_stance"], "prone")
+            p_segs = compile_goal_segments(prone_micro["program"], p_obs, manifold)
+            for ps in p_segs:
+                if ps["kind"] == "pose_goal":
+                    self.assertEqual(classify_posture_stance(ps["goal_deg"]), "prone")
+                elif ps["kind"] == "trajectory_goal":
+                    self.assertEqual(classify_posture_stance(ps["end_deg"]), "prone")
+
+        # 5. Symmetric & asymmetric `shrug` + `step` auto-stand handoff and syntax bounds
+        shrug_fl, _ = _cold_compile("shrug fl amp=16 n=1 spd=72", stand_obs)
+        shrug_fr, _ = _cold_compile("shrug fr amp=16 n=2 spd=78", sit_obs)
+        self.assertEqual(shrug_fr["target_stance"], "sit")
+        fl_pose = shrug_fl["program"][0]["arguments"]["angles_deg"]
+        self.assertLess(fl_pose[6], -10.0, "shrug fl must flare front_left_shoulder outward")
+        self.assertGreater(fl_pose[9], -6.5, "shrug fl must leave front_right_shoulder un-flared")
+        self.assertLess(fl_pose[6], fl_pose[9] - 7.0, "shrug fl must asymmetrically flare FL vs FR")
+
+        hybrid_dsl = (
+            "step turn_l deg=45 spd=75\n"
+            "lean dx=14 pitch=-8 yaw=10 roll=-6 spd=65\n"
+            "step back n=3 spd=72\n"
+            "bow amp=18 spd=68"
+        )
+        hyb_res, _ = _cold_compile(hybrid_dsl, sit_obs)
+        self.assertEqual(hyb_res["stance"], "sit")
+        self.assertEqual(hyb_res["target_stance"], "stand")
+        hyb_segs = compile_goal_segments(hyb_res["program"], sit_obs, manifold)
+        gait_indices = [idx for idx, s in enumerate(hyb_segs) if s["kind"] == "gait"]
+        self.assertEqual(len(gait_indices), 2)
+        # First gait from sit must be preceded by an automatic stand segment; second gait from lean must also be preceded by stand!
+        for g_i in gait_indices:
+            self.assertGreater(g_i, 0)
+            prev_seg = hyb_segs[g_i - 1]
+            self.assertEqual(prev_seg["kind"], "pose_goal")
+            self.assertTrue(prev_seg["is_stand"])
+        self.assertEqual(hyb_segs[gait_indices[0]]["turn_deg"], 45.0)
+
+        for invalid_step in ("step fwd n=7", "step fwd deg=45", "step turn_l deg=10", "step turn_r deg=200", "step fly n=2"):
+            with self.assertRaises(ValueError):
+                compile_freestyle_dsl(invalid_step, stand_obs, manifold)
+
+    async def test_executor_closed_loop_imu_yaw_terminates_step_turn_deg_and_hands_off_to_pose_program(self):
+        from protocol.control_v1 import validate_control_message
+
+        gw = _MockGateway()
+        gw.conn.features = frozenset(
+            {"neural_pose_v1", "walk_nominal_v1", "locomotion_v1", "servo_feedback_v1", "face_feedback_v1"}
+        )
+        gw.obs["features"] = list(gw.conn.features)
+        orig_snap = gw.status_snapshot
+
+        async def snap_hybrid():
+            res = await orig_snap()
+            res["robots"][gw.conn.robot_id]["features"] = list(gw.conn.features)
+            return res
+
+        gw.status_snapshot = snap_hybrid
+        active_turn_seq: int | None = None
+        yaw_task: asyncio.Task | None = None
+
+        async def _stream_yaw(seq: int):
+            yaw = 0.0
+            for k in range(1, 20):
+                await asyncio.sleep(0.005)
+                yaw += 12.0  # +12 deg/tick left turn -> crosses 45 deg at tick 4
+                half = math.radians(yaw * 0.5)
+                gw.obs["imu"]["orientation_wxyz"] = [math.cos(half), 0.0, 0.0, math.sin(half)]
+                gw.obs["imu"]["timestamp_us"] = 1_000_000 + k * 20_000
+                gw.obs["feedback"]["device_us"] = 1_000_000 + k * 20_000
+                ev = {"t": "imu", "robot_id": gw.conn.robot_id}
+                for cb in list(gw._event_cbs):
+                    r = cb(ev)
+                    if asyncio.iscoroutine(r):
+                        await r
+                pend = gw.conn.pending.get(seq)
+                if pend is None or pend.future.done():
+                    return
+
+        orig_send = gw.conn.send_command
+
+        async def sim_send(command: dict, *, received_at: float, on_sequence=None, **kwargs) -> int:
+            nonlocal active_turn_seq, yaw_task
+            seq = await orig_send(command, received_at=received_at, on_sequence=on_sequence, **kwargs)
+            if command.get("t") == "pose_program":
+                validate_control_message({"seq": seq, **command})
+                gw.conn.pending[seq].future.set_result({"t": "done", "seq": seq})
+            elif command.get("t") == "intent" and command.get("name") == "walk":
+                validate_control_message({"seq": seq, **command})
+                if command.get("steps") == 0 and "update" not in command:
+                    active_turn_seq = seq
+                    yaw_task = asyncio.create_task(_stream_yaw(seq))
+                elif "update" in command and command.get("speed") == 0:
+                    gw.conn.pending[seq].future.set_result({"t": "ack", "seq": seq})
+                    orig_pend = gw.conn.pending.get(command["update"])
+                    if orig_pend is not None and not orig_pend.future.done():
+                        orig_pend.future.set_result({"t": "done", "seq": command["update"]})
+                else:
+                    gw.conn.pending[seq].future.set_result({"t": "done", "seq": seq})
+            return seq
+
+        gw.conn.send_command = sim_send
+
+        class _ManifoldOnlyRuntime:
+            def __init__(self):
+                self._m = PoseManifold(device="cpu")
+
+            def manifold(self):
+                return self._m
+
+            def load(self):
+                return None
+
+        bridge = Bridge(
+            gw,
+            _MockTransport(),
+            generate=lambda *a, **k: {"program": []},
+            neural_pose_runtime=_ManifoldOnlyRuntime(),
+        )
+        try:
+            sub = await bridge.submit(
+                gw.conn.robot_id,
+                "turn and bow",
+                True,
+                dsl="step turn_l deg=45 spd=75; face curious; lean dx=12 pitch=-8 spd=68; step back n=3 spd=70; bow amp=18 spd=70",
+            )
+            res = await bridge.result(sub["job_id"])
+            self.assertEqual(res["state"], "completed", res.get("error"))
+            walks = [c for c in gw.conn.sent if c.get("t") == "intent" and c.get("name") == "walk"]
+            pose_progs = [c for c in gw.conn.sent if c.get("t") == "pose_program"]
+            # Ongoing turn_l (steps=0) -> closed-loop finish (update=seq, speed=0) -> finite back (steps=3)
+            self.assertEqual(len(walks), 3, walks)
+            self.assertEqual(walks[0]["dir"], "turn_l")
+            self.assertEqual(walks[0]["steps"], 0)
+            self.assertEqual(walks[1].get("update"), active_turn_seq)
+            self.assertEqual(walks[1]["speed"], 0)
+            self.assertEqual(walks[2]["dir"], "back")
+            self.assertEqual(walks[2]["steps"], 3)
+            self.assertGreaterEqual(len(pose_progs), 2)
+        finally:
+            if yaw_task is not None and not yaw_task.done():
+                yaw_task.cancel()
+            await bridge.close()
+
+    def test_curriculum_text_dsl_consistency_gate_catches_scrambled_grooves_limbs_counts_and_speeds(self):
+        from experiments.freestyle.dsl_curriculum import sample_compositional_candidate, verify_text_dsl_consistency
+        import random
+
+        # Exact pilot defects caught during human visual review (comp_0162 & comp_0192)
+        ok, reason = verify_text_dsl_consistency(
+            "wag your hips joyfully four times",
+            "face confused\ngroove headshake amp=13 n=2 spd=70",
+        )
+        self.assertFalse(ok)
+        self.assertIn("wag", reason)
+
+        ok, reason = verify_text_dsl_consistency(
+            "shake your head firmly twice in refusal",
+            "face celebrate\ngroove bounce amp=13 n=3 spd=70",
+        )
+        self.assertFalse(ok)
+        self.assertIn("headshake", reason)
+
+        # Flipped limb side & flipped speed polarity must also be rejected
+        ok, reason = verify_text_dsl_consistency(
+            "raise your left front paw high in a formal salute",
+            "face number_one\npaw fr x=28 y=-4 z=82 pitch=7 spd=72",
+        )
+        self.assertFalse(ok)
+        self.assertIn("fl", reason)
+
+        ok, reason = verify_text_dsl_consistency(
+            "slowly give a dismissive wave twice with both front paws",
+            "face bored\nwave front amp=20 n=2 spd=90",
+        )
+        self.assertFalse(ok)
+        self.assertIn("slow", reason)
+
+        # Locked single-draw compositional candidates must pass consistency across all stances & clause counts
+        rng = random.Random(20261225)
+        for i in range(60):
+            cand = sample_compositional_candidate(rng, i)
+            c_ok, c_reason = verify_text_dsl_consistency(
+                str(cand["request"]),
+                str(cand["dsl"]),
+                initial_stance=str(cand["stance"]),
+                is_steady_hold=bool(cand.get("is_steady_hold", False)),
+            )
+            self.assertTrue(c_ok, f"{cand['id']} failed consistency ({c_reason}): {cand['request']} -> {cand['dsl']}")
+
 
 if __name__ == "__main__":
     if "--qualify" in sys.argv:

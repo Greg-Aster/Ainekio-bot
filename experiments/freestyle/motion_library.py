@@ -51,21 +51,109 @@ NAMED_POSTURE_ALIASES = {
     'wave': ('wave', 'wave hello', 'please wave'),
     'nod': ('nod', 'nod yes', 'nod your head'),
     'celebrate': ('celebrate', 'do a celebration'),
-    'shrug': ('shrug',),
-    'shake': ('shake', 'shake hand', 'shake hands', 'shake my hand'),
+    'shrug': ('shrug', 'give a shrug', 'do a shrug'),
+    'shake': ('shake', 'shake hand', 'shake hands', 'shake my hand', 'please shake'),
     'dance': ('dance', 'do a dance'),
-    'pushup': ('pushup', 'push up', 'push-up', 'do a pushup'),
+    'pushup': ('pushup', 'push up', 'push-up', 'do a pushup', 'do a push-up'),
     'dead': ('dead', 'play dead'),
     'cute': ('cute', 'act cute', 'do something cute'),
-    'point': ('point', 'point right'),
-    'upright': ('upright', 'rise upright'),
+    'point': ('point', 'point right', 'point off to the right'),
+    'upright': ('upright', 'rise upright', 'rise onto your hind legs', 'show me your upright pose'),
 }
 
-_POSTURE_LOOKUP = {
-    alias: canonical
-    for canonical, aliases in NAMED_POSTURE_ALIASES.items()
-    for alias in aliases
+# Stance-adaptive `freestyle-dsl-v1` programs for all 18 canonical postures.
+# Compiled live against the robot's current observation in < 2 ms so every posture
+# executes smooth C1 4-bar splines adapted to `stand`, `sit`, `crouch`, or `prone`.
+CANONICAL_POSTURE_DSL: dict[str, dict[str, str]] = {
+    'stand': {
+        'default': 'face stand\nstance stand spd=72',
+    },
+    'sit': {
+        'default': 'face sit\nstance sit spd=70',
+    },
+    'crouch': {
+        'default': 'face crouch\nstance crouch spd=68',
+    },
+    'rest': {
+        'default': 'face rest\nstance rest spd=62',
+    },
+    'lay_down': {
+        'default': 'face lay_down\nstance lay_down spd=62',
+    },
+    'dead': {
+        'default': 'face dead\nlean roll=10 pitch=-6 dz=-10 spd=65 via\nstance lay_down spd=58\nhold 0.6',
+        'prone': 'face dead\nlean roll=8 pitch=-4 spd=52\nhold 0.6',
+    },
+    'bow': {
+        'default': 'face bow\nbow amp=20 spd=72',
+        'sit': 'face bow\nbow amp=18 spd=70',
+    },
+    'stretch': {
+        'default': 'face stretch\nstretch amp=20 spd=64\narch amp=16 spd=62\nlean pitch=0 dz=0 spd=66',
+        'sit': 'face stretch\nstretch amp=18 spd=64\nlean pitch=0 dz=0 spd=65',
+    },
+    'wave': {
+        'default': 'face wave\nwave fr amp=20 n=3 hz=1.8 spd=76\nface happy\nlean yaw=0 pitch=0 spd=68',
+        'sit': 'face wave\nwave fr amp=20 n=3 hz=1.8 spd=76\nface sit\nlean yaw=0 pitch=0 spd=68',
+    },
+    'nod': {
+        'default': 'face nod\ngroove nod amp=9 n=2 hz=1.7 spd=74\nlean pitch=0 dz=0 spd=66',
+        'prone': 'face nod\ngroove nod amp=7 n=2 hz=1.4 spd=62',
+    },
+    'shrug': {
+        'default': 'face shrug\nshrug front amp=14 n=1 spd=74',
+    },
+    'celebrate': {
+        'default': 'face celebrate\ngroove bounce amp=12 n=2 hz=2.0 spd=84\ngroove wag amp=14 n=3 hz=2.3 spd=84\nface happy\nlean dz=0 pitch=0 yaw=0 spd=70',
+        'sit': 'face celebrate\nwave front amp=18 n=2 hz=2.0 spd=82\ngroove sway amp=10 n=2 hz=1.6 spd=78\nface happy\nlean yaw=0 pitch=0 spd=70',
+        'crouch': 'face celebrate\nlean dz=10 pitch=8 spd=80 via\nlean dz=-3 pitch=0 spd=74\ngroove wiggle amp=9 n=3 hz=2.0 spd=80\nface happy\nlean dz=-2 yaw=0 roll=0 spd=68',
+        'prone': 'stance stand spd=74\nface celebrate\ngroove bounce amp=12 n=2 hz=2.0 spd=84\ngroove wag amp=14 n=3 hz=2.3 spd=84\nface happy\nlean dz=0 pitch=0 yaw=0 spd=70',
+    },
+    'shake': {
+        'default': 'face shake\npaw fr x=36 y=-4 z=38 ox=0 oy=0 oz=8 n=3 hz=1.8 phase=sync spd=74\nface happy\nlean pitch=0 yaw=0 spd=68',
+        'sit': 'face shake\npaw fr x=34 y=-4 z=42 ox=0 oy=0 oz=8 n=3 hz=1.8 phase=sync spd=74\nface happy\nlean pitch=0 yaw=0 spd=66',
+        'crouch': 'face shake\npaw fr x=34 y=-4 z=28 ox=0 oy=0 oz=6 n=3 hz=1.8 phase=sync spd=72\nface happy\nlean dz=-2 pitch=0 spd=66',
+        'prone': 'stance stand spd=74\nface shake\npaw fr x=36 y=-4 z=38 ox=0 oy=0 oz=8 n=3 hz=1.8 phase=sync spd=74\nface happy\nlean pitch=0 yaw=0 spd=68',
+    },
+    'dance': {
+        'default': 'face dance\ntap front x=22 z=18 n=2 hz=2.3 spd=84\ngroove wiggle amp=11 n=3 hz=2.1 spd=82\nface happy\nlean dz=0 yaw=0 spd=70',
+        'sit': 'face dance\ngroove sway amp=10 n=2 hz=1.4 spd=76\ntap front z=18 n=2 hz=2.2 spd=80\nface happy\nlean yaw=0 pitch=0 spd=68',
+        'crouch': 'face dance\ngroove wiggle amp=9 n=3 hz=1.9 spd=78\ngroove sway amp=9 n=2 hz=1.4 spd=74\nface happy\nlean dz=-2 yaw=0 roll=0 spd=68',
+        'prone': 'stance stand spd=74\nface dance\ntap front x=22 z=18 n=2 hz=2.3 spd=84\ngroove wiggle amp=11 n=3 hz=2.1 spd=82\nface happy\nlean dz=0 yaw=0 spd=70',
+    },
+    'pushup': {
+        'default': 'face pushup\nlean dz=-26 pitch=-8 wid=8 spd=76 via\nlean dz=10 pitch=6 wid=8 spd=80 via\nlean dz=-26 pitch=-8 wid=8 spd=76 via\nlean dz=10 pitch=6 wid=8 spd=80 via\nlean dz=0 pitch=0 wid=0 spd=72',
+        'sit': 'face pushup\nlean dz=-12 pitch=-14 spd=74 via\nlean dz=10 pitch=8 spd=78 via\nlean dz=-12 pitch=-14 spd=74 via\nlean dz=10 pitch=8 spd=78 via\nlean dz=0 pitch=0 spd=70',
+        'crouch': 'face pushup\nlean dz=-6 pitch=-8 wid=8 spd=74 via\nlean dz=12 pitch=8 wid=8 spd=78 via\nlean dz=-6 pitch=-8 wid=8 spd=74 via\nlean dz=12 pitch=8 wid=8 spd=78 via\nlean dz=-2 pitch=0 wid=6 spd=70',
+        'prone': 'stance stand spd=74\nface pushup\nlean dz=-26 pitch=-8 wid=8 spd=76 via\nlean dz=10 pitch=6 wid=8 spd=80 via\nlean dz=-26 pitch=-8 wid=8 spd=76 via\nlean dz=10 pitch=6 wid=8 spd=80 via\nlean dz=0 pitch=0 wid=0 spd=72',
+    },
+    'cute': {
+        'default': 'face cute\nlean roll=-9 pitch=6 yaw=10 dz=4 spd=66 via\nlean roll=9 pitch=6 yaw=-10 dz=4 spd=66\ngroove wag amp=11 n=3 hz=2.2 spd=76\nface love\nlean roll=0 pitch=0 yaw=0 dz=0 spd=66',
+        'sit': 'face cute\nlean roll=-8 pitch=6 yaw=8 dz=3 spd=66 via\nlean roll=8 pitch=6 yaw=-8 dz=3 spd=66\nknead amp=14 n=2 hz=1.5 spd=68\nface love\nlean roll=0 pitch=0 yaw=0 dz=0 spd=65',
+        'crouch': 'face cute\nlean roll=-8 pitch=5 yaw=8 dz=-2 spd=64 via\nlean roll=8 pitch=5 yaw=-8 dz=-2 spd=64\ngroove wiggle amp=7 n=2 hz=1.9 spd=70\nface love\nlean roll=0 pitch=0 yaw=0 dz=-2 spd=64',
+        'prone': 'stance sit spd=70\nface cute\nlean roll=-8 pitch=6 yaw=8 dz=3 spd=66 via\nlean roll=8 pitch=6 yaw=-8 dz=3 spd=66\nknead amp=14 n=2 hz=1.5 spd=68\nface love\nlean roll=0 pitch=0 yaw=0 dz=0 spd=65',
+    },
+    'point': {
+        'default': 'face point\npaw fr x=66 y=-8 z=54 pitch=6 yaw=-10 spd=72\nhold 0.55\nlean pitch=0 yaw=0 spd=68',
+        'sit': 'face point\npaw fr x=58 y=-8 z=56 pitch=6 yaw=-8 spd=72\nhold 0.55\nlean pitch=0 yaw=0 spd=66',
+        'crouch': 'face point\npaw fr x=42 y=-8 z=26 pitch=4 yaw=-8 dz=-3 spd=70\nhold 0.5\nlean pitch=0 yaw=0 dz=-2 spd=66',
+        'prone': 'stance stand spd=72\nface point\npaw fr x=66 y=-8 z=54 pitch=6 yaw=-10 spd=72\nhold 0.55\nlean pitch=0 yaw=0 spd=68',
+    },
+    'upright': {
+        'default': 'face upright\nlean dx=-16 dz=13 pitch=16 wid=6 spd=72\nhold 0.65\nlean dx=0 dz=0 pitch=0 wid=0 spd=68',
+        'sit': 'face upright\nlean dx=-14 dz=10 pitch=12 wid=6 spd=70\nhold 0.65\nlean dx=0 dz=0 pitch=0 wid=0 spd=66',
+        'crouch': 'stance stand spd=74\nface upright\nlean dx=-16 dz=13 pitch=16 wid=6 spd=72\nhold 0.65\nlean dx=0 dz=0 pitch=0 wid=0 spd=68',
+        'prone': 'stance stand spd=74\nface upright\nlean dx=-16 dz=13 pitch=16 wid=6 spd=72\nhold 0.65\nlean dx=0 dz=0 pitch=0 wid=0 spd=68',
+    },
 }
+
+
+def canonical_posture_dsl(canonical: str, stance: str = 'stand') -> str | None:
+    table = CANONICAL_POSTURE_DSL.get(canonical)
+    if table is None:
+        return None
+    return table.get(stance) or table['default']
+
 
 _CANONICAL_SEARCH_TITLES = {
     'bow': ('bow', 'take a bow.', 'please bow.'),
@@ -98,6 +186,13 @@ def _normalize_posture_key(text: str) -> str:
     while cleaned and cleaned[-1] in '.!?,;:':
         cleaned = cleaned[:-1].strip()
     return ' '.join(cleaned.split())
+
+
+_POSTURE_LOOKUP = {
+    _normalize_posture_key(alias): canonical
+    for canonical, aliases in NAMED_POSTURE_ALIASES.items()
+    for alias in aliases
+}
 
 
 def _canonical_posture_from_text(text: str) -> str | None:
@@ -208,9 +303,57 @@ class MotionLibrary:
         if error:raise ValueError('Invalid named motion program: '+error.message)
         return self.validate(encoding.encode(program))
 
-    def resolve_named_posture(self, request: str):
+    def _db_stat_stamp(self) -> tuple[int, int, int, int]:
+        try:
+            st = self.path.stat()
+            m_ns, m_sz = st.st_mtime_ns, st.st_size
+        except OSError:
+            m_ns, m_sz = 0, 0
+        wal = Path(f'{self.path}-wal')
+        try:
+            wst = wal.stat()
+            w_ns, w_sz = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            w_ns, w_sz = 0, 0
+        return (m_ns, m_sz, w_ns, w_sz)
+
+    def _invalidate_posture_cache(self) -> None:
+        self._posture_db_cache = None
+
+    def _lookup_canonical_db_row(self, canonical: str) -> tuple[list | None, dict | None]:
+        stamp = self._db_stat_stamp()
+        cache = getattr(self, '_posture_db_cache', None)
+        if cache is None or cache[0] != stamp:
+            rows_by_canon: dict[str, dict | None] = {}
+            tools = None
+            with closing(self.connect()) as db:
+                tools_row = db.execute("SELECT value FROM metadata WHERE key='tools'").fetchone()
+                if tools_row is not None:
+                    tools = json.loads(tools_row[0])
+                    for can_key in NAMED_POSTURE_ALIASES:
+                        candidates = _CANONICAL_SEARCH_TITLES.get(can_key, (can_key,))
+                        placeholders = ','.join('?' for _ in candidates)
+                        r = db.execute(
+                            f"SELECT id, title, family, revision, payload FROM examples "
+                            f"WHERE family NOT LIKE '%recovery%' "
+                            f"AND (lower(title) IN ({placeholders}) OR lower(request) IN ({placeholders})) "
+                            f"ORDER BY CASE WHEN family = 'custom_motion' OR (revision > 1 AND family NOT LIKE 'natural_legacy_%') THEN 0 ELSE 1 END, "
+                            f"CASE WHEN revision > 1 THEN 0 ELSE 1 END, "
+                            f"CASE WHEN family LIKE 'freestyle_%' THEN 0 ELSE 1 END, "
+                            f"length(payload) ASC LIMIT 1",
+                            (*candidates, *candidates),
+                        ).fetchone()
+                        rows_by_canon[can_key] = dict(r) if r is not None else None
+            cache = (stamp, tools, rows_by_canon)
+            self._posture_db_cache = cache
+        return cache[1], cache[2].get(canonical)
+
+    def resolve_named_posture(self, request: str, observation: dict | None = None, *, manifold=None, live_body=None):
         """Resolve an exact canonical named posture to its verified NeuralPose program.
 
+        When `observation` is supplied (or no custom user-authored override exists in SQLite),
+        compiles the stance-adaptive `freestyle-dsl-v1` definition in < 2 ms against `observation`
+        so postures execute smooth C1 splines adapted to `stand`, `sit`, `crouch`, or `prone`.
         Returns None for any compound, free-form, or non-canonical description so
         novel choreography always goes to the Freestyle generator.
         """
@@ -219,40 +362,65 @@ class MotionLibrary:
         canonical = _canonical_posture_from_text(request)
         if canonical is None:
             return None
-        candidates = _CANONICAL_SEARCH_TITLES.get(canonical, (canonical,))
-        with closing(self.connect()) as db:
-            tools_row = db.execute("SELECT value FROM metadata WHERE key='tools'").fetchone()
-            if tools_row is None:
-                return None
-            tools = json.loads(tools_row[0])
-            placeholders = ','.join('?' for _ in candidates)
-            row = db.execute(
-                f"SELECT id, title, family, revision, payload FROM examples "
-                f"WHERE family NOT LIKE '%recovery%' "
-                f"AND (lower(title) IN ({placeholders}) OR lower(request) IN ({placeholders})) "
-                f"ORDER BY CASE WHEN revision > 1 THEN 0 ELSE 1 END, "
-                f"CASE WHEN family LIKE 'freestyle_%' THEN 0 ELSE 1 END, "
-                f"length(payload) ASC LIMIT 1",
-                (*candidates, *candidates),
-            ).fetchone()
-            if row is None:
-                return None
-            stored = json.loads(row['payload'])
-            answers = stored.get('answers')
-            if not isinstance(answers, list) or not answers:
-                return None
-            program = ProgramEncoding(tools).decode(answers)
+        dsl_table = CANONICAL_POSTURE_DSL.get(canonical)
+        tools, row = self._lookup_canonical_db_row(canonical)
+
+        is_custom_override = row is not None and (
+            row['family'] == 'custom_motion'
+            or (int(row['revision']) > 1 and not str(row['family']).startswith('natural_legacy_'))
+        )
+
+        if (observation is not None or row is None) and dsl_table is not None and not is_custom_override:
+            from .neural_pose.goals import (
+                PoseManifold,
+                classify_posture_stance,
+                compile_freestyle_dsl,
+                usable_joint_angles_deg,
+            )
+            obs_use = observation if isinstance(observation, dict) else {'joints': {}}
+            cur_stance = classify_posture_stance(usable_joint_angles_deg(obs_use))
+            dsl_text = canonical_posture_dsl(canonical, cur_stance) or dsl_table['default']
+            m_use = manifold if manifold is not None else getattr(self, '_dsl_manifold', None)
+            if m_use is None:
+                m_use = PoseManifold()
+                self._dsl_manifold = m_use
+            compiled = compile_freestyle_dsl(dsl_text, obs_use, m_use, live_body=live_body)
             return {
-                'program': program,
+                'program': compiled['program'],
+                'dsl': compiled['dsl'],
+                'dsl_by_stance': dict(dsl_table),
                 'source': {
                     'kind': 'named_posture_library',
                     'canonical': canonical,
-                    'example_id': row['id'],
-                    'revision': row['revision'],
-                    'title': row['title'],
-                    'family': row['family'],
+                    'stance': compiled['stance'],
+                    'target_stance': compiled['target_stance'],
+                    'dsl': compiled['dsl'],
+                    **({'example_id': row['id'], 'revision': row['revision'], 'title': row['title'], 'family': row['family']}
+                       if row is not None else {'example_id': f'dsl:{canonical}', 'revision': 1, 'title': canonical, 'family': 'freestyle_dsl_v1'}),
                 },
             }
+
+        if row is None or tools is None:
+            return None
+        stored = json.loads(row['payload'])
+        answers = stored.get('answers')
+        if not isinstance(answers, list) or not answers:
+            return None
+        program = ProgramEncoding(tools).decode(answers)
+        out = {
+            'program': program,
+            'source': {
+                'kind': 'named_posture_library',
+                'canonical': canonical,
+                'example_id': row['id'],
+                'revision': row['revision'],
+                'title': row['title'],
+                'family': row['family'],
+            },
+        }
+        if dsl_table is not None and not is_custom_override:
+            out['dsl_by_stance'] = dict(dsl_table)
+        return out
 
     def import_dataset(self, dataset, *, extend_contract=False, expected_revisions=None, retired_references=()):
         dataset = Path(dataset)
@@ -329,6 +497,7 @@ class MotionLibrary:
                     retained=[line for line in stored['value'].splitlines(keepends=True)
                               if not line.strip() or json.loads(line)['id'] not in retired_references]
                     db.execute('UPDATE metadata SET value=? WHERE key=?',(''.join(retained),stored['key']))
+        self._invalidate_posture_cache()
         return {'imported': inserted, 'total': self.list()['total']}
 
     def list(self, page=1, search='', sort='name_asc', category='all'):
@@ -396,6 +565,7 @@ class MotionLibrary:
                 '(id,title,request,family,revision,updated_ns,payload,created_ns) VALUES (?,?,?,?,?,?,?,?)',
                 (identifier, clean_title, request, clean_family, 1, now, compact(row), now))
             db.execute('INSERT INTO revisions VALUES (?,?,?)', (identifier, 1, compact(row)))
+        self._invalidate_posture_cache()
         return self.get(identifier)
 
     def get(self, identifier):
@@ -454,6 +624,7 @@ class MotionLibrary:
                        (row['title'], request, revision+1, time.time_ns(), compact(row), identifier))
             db.execute('DELETE FROM revisions WHERE id=?', (identifier,))
             db.execute('INSERT INTO revisions VALUES (?,?,?)', (identifier, revision+1, compact(row)))
+        self._invalidate_posture_cache()
         return self.get(identifier)
 
     def discard(self, replacements):
@@ -482,6 +653,7 @@ class MotionLibrary:
                 db.execute('UPDATE examples SET payload=? WHERE id=?', (compact(row), stored['id']))
                 db.execute('DELETE FROM revisions WHERE id=?', (stored['id'],))
                 db.execute('INSERT INTO revisions VALUES (?,?,?)', (stored['id'], stored['revision'], compact(row)))
+        self._invalidate_posture_cache()
         return {'discarded': len(replacements), 'total': self.list()['total']}
 
     def export(self, *, recordings=None):

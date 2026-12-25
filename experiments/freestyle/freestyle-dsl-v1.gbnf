@@ -2,7 +2,7 @@
 # Enforces O(1) per-token masking in llama.cpp with strict single-occurrence parameters and valid numeric bounds.
 
 root        ::= ws stmt (sep stmt)* sep? ws
-stmt        ::= face-cmd | stance-cmd | crouch-cmd | lean-cmd | knead-cmd | paw-cmd | stir-cmd | limb-cmd | groove-cmd | macro-cmd | hold-cmd
+stmt        ::= face-cmd | stance-cmd | crouch-cmd | lean-cmd | knead-cmd | paw-cmd | stir-cmd | limb-cmd | shrug-cmd | groove-cmd | macro-cmd | step-cmd | hold-cmd
 
 sep         ::= " "? (";" | "\n") ("\n" | " ")?
 ws          ::= ""
@@ -13,6 +13,8 @@ posnum      ::= ("0." [1-9]) | (([1-9] | [1-9][0-9] | "1" [0-9][0-9]) ("." [0-9]
 spdnum      ::= ([1-9][0-9] ("." [0-9])?) | "100" | "100.0"
 holdnum     ::= ("0." [1-9][0-9]?) | ([1-9] ("." [0-9][0-9]?)?) | ("1" [0-4] ("." [0-9][0-9]?)?) | "15" | "15.0"
 posint      ::= [1-9] | "10"
+stepint     ::= [1-6]
+degnum      ::= ("1" [5-9] ("." [0-9])?) | ([2-9][0-9] ("." [0-9])?) | ("1" [0-7][0-9] ("." [0-9])?) | "180" | "180.0"
 
 face-cmd    ::= "face" sp face-name
 face-name   ::= "default" | "idle" | "stand" | "neutral" | "idle_blink" | "happy" | "talk_happy" | "sad" | "talk_sad" | "angry" | "talk_angry" | "surprised" | "talk_surprised" | "sleepy" | "talk_sleepy" | "love" | "talk_love" | "excited" | "talk_excited" | "confused" | "talk_confused" | "thinking" | "talk_thinking" | "bored" | "listening" | "walk" | "walk_slow" | "run" | "crawl" | "crab" | "rest" | "lay_down" | "crouch" | "sit" | "swim" | "dance" | "wave" | "point" | "cute" | "pushup" | "freaky" | "bow" | "worm" | "shake" | "shrug" | "dead" | "nod" | "celebrate" | "stretch" | "macarena" | "salsa" | "surprised_motion" | "sad_motion" | "curious" | "turn_left_90" | "turn_right_90" | "number_one" | "number_two" | "upright"
@@ -20,16 +22,12 @@ face-name   ::= "default" | "idle" | "stand" | "neutral" | "idle_blink" | "happy
 stance-cmd  ::= "stance" sp stance-name (sp "spd=" spdnum)? (sp "via")?
 stance-name ::= "stand" | "sit" | "crouch" | "rest" | "lay_down"
 
-crouch-cmd  ::= "crouch" lean-req?
-lean-cmd    ::= "lean" lean-req
+crouch-cmd  ::= "crouch" (sp "dx=" num)? (sp "dy=" num)? lean-body?
+lean-cmd    ::= ("lean" sp "dx=" num (sp "dy=" num)? lean-body?) | ("lean" sp "dy=" num lean-body?) | ("lean" lean-body)
 
-lean-req      ::= (sp "dx=" num lean-no-dx?) | lean-no-dx
-lean-no-dx    ::= (sp "dy=" num lean-after-dy?) | lean-no-dy
-lean-after-dy ::= (sp "dz=" num lean-rot-tail? lean-end?) | (sp "roll=" num (sp "pitch=" num)? (sp "dz=" num)? lean-end?) | (lean-rot-req (sp "dz=" num)? lean-end?) | lean-end
-lean-no-dy    ::= (sp "dz=" num lean-rot-tail? lean-end?) | (sp "yaw=" num (sp "dz=" num)? (sp "pitch=" num)? (sp "roll=" num)? lean-end?) | (sp "pitch=" num (sp "yaw=" num)? (sp "roll=" num)? (sp "dz=" num)? lean-end?) | (sp "roll=" num (sp "pitch=" num)? (sp "dz=" num)? lean-end?) | lean-end
-lean-rot-tail ::= ((sp "yaw=" num) ((sp "roll=" num)? (sp "pitch=" num)? | (sp "pitch=" num) (sp "roll=" num)?)) | ((sp "roll=" num) (sp "pitch=" num)?) | ((sp "pitch=" num) (sp "yaw=" num)? (sp "roll=" num)?)
-lean-rot-req  ::= ((sp "yaw=" num) (sp "pitch=" num)? (sp "roll=" num)?) | ((sp "pitch=" num) (sp "roll=" num)?)
-lean-end      ::= ((sp "wid=" num) (sp "spd=" spdnum)? (sp "via")?) | ((sp "spd=" spdnum) (sp "via")?) | (sp "via")
+lean-body   ::= (sp "dz=" num rot-ypr? lean-end?) | (rot-ypr (sp "dz=" num)? lean-end?) | lean-end
+rot-ypr     ::= (sp "yaw=" num ((sp "pitch=" num (sp "roll=" num)?) | (sp "roll=" num (sp "pitch=" num)?))?) | (sp "pitch=" num ((sp "yaw=" num (sp "roll=" num)?) | (sp "roll=" num (sp "yaw=" num)?))?) | (sp "roll=" num ((sp "yaw=" num (sp "pitch=" num)?) | (sp "pitch=" num (sp "yaw=" num)?))?)
+lean-end    ::= ((sp "wid=" num) (sp "spd=" spdnum)? (sp "via")?) | ((sp "spd=" spdnum) (sp "via")?) | (sp "via")
 
 knead-cmd   ::= "knead" (sp "amp=" posnum)? (sp "n=" posint)? (sp "hz=" posnum)? (sp "dz=" num)? (sp "pitch=" num)? (sp "spd=" spdnum)?
 
@@ -43,9 +41,15 @@ stir-cmd    ::= "stir" sp front-leg (sp "x=" num)? (sp "y=" num)? (sp "z=" num)?
 
 limb-cmd    ::= ("stomp" | "tap" | "wave" | "scratch") sp leg-target (sp "x=" num)? (sp "y=" num)? (sp "z=" num)? (sp "amp=" posnum)? (sp "n=" posint)? (sp "hz=" posnum)? (sp "spd=" spdnum)?
 
+shrug-cmd   ::= "shrug" (sp front-leg)? (sp "amp=" posnum)? (sp "n=" posint)? (sp "spd=" spdnum)? (sp "via")?
+
 groove-cmd  ::= "groove" sp groove-kind (sp "amp=" posnum)? (sp "n=" posint)? (sp "hz=" posnum)? (sp "spd=" spdnum)?
 groove-kind ::= "wag" | "wiggle" | "bounce" | "sway" | "shiver" | "breathe" | "nod" | "headshake"
 
 macro-cmd   ::= ("bow" | "stretch" | "arch") (sp "amp=" posnum)? (sp "spd=" spdnum)? (sp "via")?
+
+step-cmd    ::= "step" sp (step-trans | step-turn)
+step-trans  ::= ("fwd" | "back" | "left" | "right") (sp "n=" stepint)? (sp "spd=" spdnum)?
+step-turn   ::= ("turn_l" | "turn_r") (sp "n=" stepint)? (sp "deg=" degnum)? (sp "spd=" spdnum)?
 
 hold-cmd    ::= "hold" sp ("s=")? holdnum

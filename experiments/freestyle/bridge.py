@@ -22,9 +22,11 @@ from .neural_pose.executor import (
 )
 from .neural_pose.goals import (
     PoseManifold,
+    classify_posture_stance,
     compile_freestyle_dsl,
     compile_parameterized_intent,
     describe_motion_intent,
+    usable_joint_angles_deg,
     validate_freestyle_dsl,
     validate_motion_intent,
 )
@@ -675,15 +677,35 @@ class Bridge:
                         else await asyncio.to_thread(self.named_posture_resolver, job['request'])
                     )
                 if resolved_posture is not None:
+                    t0_lib = time.perf_counter()
+                    dsl_table = resolved_posture.get('dsl_by_stance')
+                    compiled_lib_dsl = None
+                    if isinstance(dsl_table, dict) and dsl_table:
+                        manifold = self._manifold_for_intent()
+                        snap = await self.gateway.status_snapshot()
+                        cal_joints = (((snap.get('robots') or {}).get(robot) or {}).get('calibration') or {}).get('joints')
+                        live_body = manifold.body_for_calibration(cal_joints)
+                        cur_stance = classify_posture_stance(usable_joint_angles_deg(obs))
+                        dsl_text = dsl_table.get(cur_stance) or dsl_table.get('default')
+                        if isinstance(dsl_text, str) and dsl_text.strip():
+                            compiled_lib_dsl = compile_freestyle_dsl(dsl_text, obs, manifold, live_body=live_body)
+                    src_meta = copy.deepcopy(resolved_posture['source'])
+                    if compiled_lib_dsl is not None:
+                        src_meta.update(
+                            stance=compiled_lib_dsl['stance'],
+                            target_stance=compiled_lib_dsl['target_stance'],
+                            dsl=compiled_lib_dsl['dsl'],
+                        )
                     result = {
-                        'program': copy.deepcopy(resolved_posture['program']),
-                        'source': copy.deepcopy(resolved_posture['source']),
+                        'program': copy.deepcopy(compiled_lib_dsl['program'] if compiled_lib_dsl is not None else resolved_posture['program']),
+                        **({'dsl': compiled_lib_dsl['dsl']} if compiled_lib_dsl is not None else {}),
+                        'source': src_meta,
                         'generator': {
                             'model_alias': 'named-posture-library',
                             'provider': 'motion-library',
-                            **resolved_posture['source'],
+                            **src_meta,
                         },
-                        'elapsed_s': 0.0,
+                        'elapsed_s': time.perf_counter() - t0_lib,
                     }
                     local_fast_path = True
                 elif self.generate is async_remote_generate:

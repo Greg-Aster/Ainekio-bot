@@ -359,6 +359,76 @@ class MotionLibraryTests(unittest.TestCase):
         self.assertIsNone(self.library.resolve_named_posture('Raise the right front leg.'))
         self.assertNotEqual(legacy['id'], modern['id'])
 
+    def test_hyphenated_aliases_and_stance_adaptive_18_canonical_dsl_postures(self):
+        import time
+        from .motion_library import CANONICAL_POSTURE_DSL, NAMED_POSTURE_ALIASES
+        from .neural_pose.contract import JOINTS
+        from .neural_pose.goals import (
+            CROUCH_ANGLES_DEG,
+            REST_ANGLES_DEG,
+            SIT_ANGLES_DEG,
+            STAND_ANGLES_DEG,
+            PoseManifold,
+        )
+
+        manifold = PoseManifold()
+        obs_by_stance = {
+            name: {
+                'joints': {
+                    j: {'filtered_model_deg': float(ang[i]), 'feedback_usable': True}
+                    for i, j in enumerate(JOINTS)
+                }
+            }
+            for name, ang in (
+                ('stand', STAND_ANGLES_DEG),
+                ('sit', SIT_ANGLES_DEG),
+                ('crouch', CROUCH_ANGLES_DEG),
+                ('prone', REST_ANGLES_DEG),
+            )
+        }
+        # Warm manifold once
+        self.library.resolve_named_posture('Perform a whole-body stretch.', obs_by_stance['stand'], manifold=manifold)
+
+        fb = manifold.body._np_fast
+        for phrase, expected_canon in (
+            ('Perform a whole-body stretch.', 'stretch'),
+            ('Please do a push-up!', 'pushup'),
+            ('whole-body stretch', 'stretch'),
+            ('Point off to the right.', 'point'),
+            ('Rise onto your hind legs.', 'upright'),
+        ):
+            dts = []
+            res = None
+            for _ in range(3):
+                if hasattr(fb, '_lean_deg_cache'):
+                    fb._lean_deg_cache.clear()
+                t0 = time.perf_counter()
+                res = self.library.resolve_named_posture(phrase, obs_by_stance['stand'], manifold=manifold)
+                dts.append((time.perf_counter() - t0) * 1000.0)
+            dt_ms = min(dts)
+            self.assertIsNotNone(res, f'Failed to resolve {phrase!r}')
+            self.assertEqual(res['source']['canonical'], expected_canon)
+            self.assertLess(dt_ms, 2.0, f'{phrase!r} cold compile took {dt_ms:.3f} ms (> 2 ms)')
+            self.assertIn('dsl', res)
+
+        self.assertEqual(set(CANONICAL_POSTURE_DSL), set(NAMED_POSTURE_ALIASES))
+        for canon, aliases in NAMED_POSTURE_ALIASES.items():
+            for st_name, st_obs in obs_by_stance.items():
+                dts = []
+                res = None
+                for _ in range(3):
+                    if hasattr(fb, '_lean_deg_cache'):
+                        fb._lean_deg_cache.clear()
+                    t0 = time.perf_counter()
+                    res = self.library.resolve_named_posture(aliases[0], st_obs, manifold=manifold)
+                    dts.append((time.perf_counter() - t0) * 1000.0)
+                dt_ms = min(dts)
+                self.assertIsNotNone(res, f'Missing {canon} in {st_name}')
+                self.assertLess(dt_ms, 2.0, f'{canon} in {st_name} cold compile took {dt_ms:.3f} ms (> 2 ms)')
+                self.assertTrue(res['program'], f'Empty program for {canon} in {st_name}')
+                if st_name == 'sit' and canon in ('bow', 'stretch', 'wave', 'nod', 'shrug', 'celebrate', 'shake', 'dance', 'cute', 'point'):
+                    self.assertEqual(res['source']['target_stance'], 'sit', f'{canon} broke sit preservation')
+
 
 if __name__ == '__main__':
     unittest.main()
