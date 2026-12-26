@@ -139,6 +139,12 @@ class RobotSettingsTests(unittest.IsolatedAsyncioTestCase):
                 "index": 0, "ssid": "Home", "endpoint": "ws://home:8790/robot"}
         for password in ("", "12345678", "a" * 63, "a" * 64):
             validate_control_message({**base, "wifi_password": password})
+        validate_control_message({**base, "endpoint": ""})
+        validate_control_message({
+            "t": "robot_settings_status", "seq": 1, "revision": 1,
+            "active_index": 0, "pending_restart": False, "setup_open": False,
+            "networks": [{"index": 0, "ssid": "CenturyLink3059", "endpoint": "", "open": False}],
+        })
         for fields in ({"wifi_password": "short"}, {"wifi_password": "z" * 64}, {"ssid": "é" * 17},
                        {"ssid": "bad\0ssid"}, {"endpoint": "ws://user:pass@host/robot"}, {"index": 4}):
             with self.subTest(fields=fields), self.assertRaises(ProtocolValidationError):

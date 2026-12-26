@@ -816,9 +816,9 @@ def _wifi_password(value: str, *, raw_key: bool = False) -> None:
 
 
 def _settings_endpoint(message: Mapping[str, object]) -> None:
-    endpoint = _settings_text(message, "endpoint", 255, 1)
-    if not re.fullmatch(r"wss?://[^/@?#\s]+/robot", endpoint):
-        _fail("endpoint must be ws://host:port/robot or wss://host/robot")
+    endpoint = _settings_text(message, "endpoint", 255, 0)
+    if endpoint and not re.fullmatch(r"wss?://[^/@?#\s]+/robot", endpoint):
+        _fail("endpoint must be empty for LAN discovery, ws://host:port/robot, or wss://host/robot")
 
 
 def _validate_robot_settings(message: Mapping[str, object]) -> None:

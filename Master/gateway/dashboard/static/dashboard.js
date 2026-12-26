@@ -3322,6 +3322,23 @@
     }
   }
 
+  function formatRobotEndpoint(endpoint) {
+    return endpoint ? endpoint : "Auto LAN discovery";
+  }
+
+  function renderRobotNetworkOptions() {
+    const select = byId("robot-network-index");
+    if (!select) return;
+    Array.from(select.options).forEach((option) => {
+      const slot = Number(option.value);
+      const base = slot === 0 ? "1 — first choice" : String(slot + 1);
+      const profile = robotSettings?.networks.find((entry) => entry.index === slot);
+      option.textContent = profile
+        ? `${base}: ${profile.ssid} (${formatRobotEndpoint(profile.endpoint)})`
+        : base;
+    });
+  }
+
   function updateRobotSettings(entry) {
     const supported = Boolean(entry && entry.connected && entry.connection_state !== "stale" &&
       (entry.features || []).includes("robot_settings_v1"));
@@ -3331,12 +3348,13 @@
       robotSettings = null;
       byId("robot-network-form").reset();
       byId("robot-security-form").reset();
+      renderRobotNetworkOptions();
       text("robot-settings-result", "");
     }
     text("robot-settings-availability", !entry || !entry.connected ? "Connect a robot to read its settings." :
       !supported ? "This robot needs the firmware update for settings management." : `Settings for ${selectedRobotId}`);
     text("robot-gateway-help", (entry?.features || []).includes("gateway_switching_v1") ?
-      "Save another computer with the same Wi-Fi name, or a separate hotspot. Use ws:// for your private LAN and wss:// for a configured tunnel. The robot keeps its connected computer until that connection ends, then tries other saved addresses and local discovery. Stop Body Control on the current computer to switch." :
+      "Leave Body Control address blank on a shared Wi-Fi network for automatic LAN discovery (_ainekio._tcp), or enter ws://host:8790/robot for a dedicated hotspot and wss://host/robot for a configured tunnel. The robot keeps a working connection until it ends, and rotates to the next saved Wi-Fi network if no Body Control server is reachable." :
       "This firmware supports one computer per Wi-Fi network. Update P4 firmware for automatic computer switching and local discovery.");
     byId("robot-settings-read").disabled = !supported || robotSettingsBusy;
     byId("robot-settings-editor").hidden = !robotSettings;
@@ -3369,8 +3387,13 @@
       if (session !== robotSettingsSession) return;
       robotSettings = result.settings;
       byId("robot-security-form").reset();
+      renderRobotNetworkOptions();
       loadRobotNetworkSlot();
-      text("robot-settings-state", `Wi-Fi slot: ${robotSettings.active_index < 0 ? "none" : robotSettings.active_index + 1}. Connected to this Body Control server. ` +
+      const activeProfile = robotSettings.networks.find(p => p.index === robotSettings.active_index);
+      const activeSummary = robotSettings.active_index < 0
+        ? "none"
+        : `${robotSettings.active_index + 1}${activeProfile ? ` (${activeProfile.ssid} — ${formatRobotEndpoint(activeProfile.endpoint)})` : ""}`;
+      text("robot-settings-state", `Wi-Fi slot: ${activeSummary}. Connected to this Body Control server. ` +
         (robotSettings.pending_restart ? "Saved changes are waiting for restart." : "Saved settings are active.") +
         (robotSettings.setup_open ? " The robot setup hotspot is open." : " The robot setup hotspot uses a password."));
       text("robot-settings-result", op === "get" ? "Settings read from the robot." : op === "apply" ?
@@ -3389,7 +3412,7 @@
     byId("robot-network-form").addEventListener("submit", event => {
       event.preventDefault();
       const form = event.currentTarget;
-      const values = {index: Number(form.elements.index.value), ssid: form.elements.ssid.value, endpoint: form.elements.endpoint.value};
+      const values = {index: Number(form.elements.index.value), ssid: form.elements.ssid.value, endpoint: form.elements.endpoint.value.trim()};
       if (form.elements.change_wifi_password.checked) values.wifi_password = form.elements.wifi_password.value;
       robotSettingsRequest("network", values);
     });

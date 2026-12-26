@@ -595,16 +595,18 @@ int ainekio_p4_config_command(int argc, char **argv)
     candidate.complete = true;
     candidate.generation = 1; /* The store assigns the next committed generation. */
     if (argc == 3 && strcmp(argv[1], "controller") == 0 && boot_configured) {
-        if (!copy(candidate.endpoint_url, sizeof(candidate.endpoint_url), argv[2])) return 1;
+        if (strcmp(argv[2], "auto") == 0) candidate.endpoint_url[0] = '\0';
+        else if (!copy(candidate.endpoint_url, sizeof(candidate.endpoint_url), argv[2])) return 1;
     } else if (argc == 6) {
         if (!copy(candidate.wifi_ssid, sizeof(candidate.wifi_ssid), argv[1]) ||
             !copy(candidate.wifi_psk, sizeof(candidate.wifi_psk), argv[2]) ||
-            !copy(candidate.endpoint_url, sizeof(candidate.endpoint_url), argv[3]) ||
+            (strcmp(argv[3], "auto") != 0 && !copy(candidate.endpoint_url, sizeof(candidate.endpoint_url), argv[3])) ||
             !copy(candidate.robot_id, sizeof(candidate.robot_id), argv[4]) ||
             !copy(candidate.robot_token, sizeof(candidate.robot_token), argv[5])) return 1;
+        if (strcmp(argv[3], "auto") == 0) candidate.endpoint_url[0] = '\0';
     } else {
-        puts("config <ssid> <psk> <ws(s)://host:port/robot> <robot-id> <token>\n"
-             "config controller <ws(s)://host:port/robot> (retains credentials)\n"
+        puts("config <ssid> <psk> <auto | ws(s)://host:port/robot> <robot-id> <token>\n"
+             "config controller <auto | ws(s)://host:port/robot> (retains credentials)\n"
              "config home [channel 0..11] [pulse-us | off]\n"
              "Successful configuration commits then restarts at the saved home. Use a private serial terminal.");
         return 1;
@@ -612,7 +614,7 @@ int ainekio_p4_config_command(int argc, char **argv)
     strcpy(candidate.transport_mode, strncmp(candidate.endpoint_url, "wss://", 6) == 0
            ? AINEKIO_TRANSPORT_REMOTE : AINEKIO_TRANSPORT_LOCAL);
     const size_t length = strlen(candidate.endpoint_url);
-    if (length < 6 || strcmp(candidate.endpoint_url + length - 6, "/robot") != 0 ||
+    if ((length != 0 && (length < 6 || strcmp(candidate.endpoint_url + length - 6, "/robot") != 0)) ||
         !ainekio_config_record_valid(&candidate, true)) {
         puts("Invalid configuration; nothing committed.");
         return 1;

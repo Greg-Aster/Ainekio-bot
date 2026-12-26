@@ -348,8 +348,12 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch.object(gateway_main, "DashboardPasswordStore"))
             stack.enter_context(patch.object(gateway_main, "RobotTokenStore"))
             stack.enter_context(patch.object(gateway_main, "AuditLog"))
+            fixture.hotspot = SimpleNamespace(
+                start=async_action("hotspot.start"),
+                stop=async_action("hotspot.stop"),
+            )
             stack.enter_context(patch.object(gateway_main, "RobotHotspot",
-                return_value=SimpleNamespace(start=async_action("hotspot.start"))))
+                return_value=fixture.hotspot))
             stack.enter_context(patch.object(gateway_main, "start_dashboard_server",
                 factory("dashboard.create", dashboard)))
             stack.enter_context(patch.object(gateway_main, "CameraFramePlugin",
@@ -379,6 +383,7 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
                     f.camera.aclose.assert_awaited_once()
                     f.dashboard.close_freestyle.assert_awaited_once()
                     f.dashboard.host_audio.close.assert_awaited_once()
+                    f.hotspot.stop.assert_awaited_once()
                     f.server.wait_closed.assert_awaited_once()
                     f.established.close.assert_awaited_once_with(1001, "gateway stopped")
                     f.handshake.transport.close.assert_called_once()
@@ -418,6 +423,7 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
                     f.server.wait_closed.assert_awaited_once()
                     f.dashboard.shutdown.assert_called_once()
                     f.dashboard.server_close.assert_called_once()
+                    f.hotspot.stop.assert_awaited_once()
                     f.thread.join.assert_called_once_with(timeout=2.0)
                     self.assertEqual(f.events.count("signal.restore"), 1)
                     f.dashboard.close_freestyle.assert_awaited_once()
@@ -476,8 +482,10 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
                     f.camera.aclose.assert_awaited_once()
                     f.dashboard.close_freestyle.assert_awaited_once()
                     f.dashboard.host_audio.close.assert_awaited_once()
+                    f.hotspot.stop.assert_awaited_once()
                     f.dashboard.shutdown.assert_called_once()
                     f.dashboard.server_close.assert_called_once()
+                    f.hotspot.stop.assert_awaited_once()
                     f.thread.join.assert_called_once_with(timeout=2.0)
                     self.assertEqual(f.events.count("signal.restore"), 1)
                     if startup_failure:
@@ -602,6 +610,7 @@ class GatewayStartupTests(unittest.IsolatedAsyncioTestCase):
                     f.camera.aclose.assert_awaited_once()
                     f.dashboard.close_freestyle.assert_awaited_once()
                     f.dashboard.host_audio.close.assert_awaited_once()
+                    f.hotspot.stop.assert_awaited_once()
         finally:
             gateway_main.WEBSOCKET_HANDLER_SHUTDOWN_TIMEOUT_SECONDS = original_timeout
 

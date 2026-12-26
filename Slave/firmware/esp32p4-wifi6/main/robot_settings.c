@@ -23,6 +23,7 @@ bool ainekio_p4_wifi_password_valid(const char *password, size_t capacity, bool 
 static bool endpoint_valid(const char *endpoint)
 {
     if (!text(endpoint, 256)) return false;
+    if (!endpoint[0]) return true; /* Discovery-first LAN profile (_ainekio._tcp). */
     size_t n = strlen(endpoint);
     const char *host = !strncmp(endpoint, "ws://", 5) ? endpoint + 5 :
                        !strncmp(endpoint, "wss://", 6) ? endpoint + 6 : NULL;
@@ -124,6 +125,6 @@ bool ainekio_p4_gateway_discovery_allowed(const ainekio_p4_robot_settings_t *s, 
     if (network < 0 || network >= (int)AINEKIO_NETWORK_SLOTS || !s->networks[network].ssid[0]) return false;
     for (unsigned i=0; i<AINEKIO_NETWORK_SLOTS; ++i)
         if (!strcmp(s->networks[i].ssid, s->networks[network].ssid) &&
-            !strncmp(s->networks[i].endpoint, "ws://", 5)) return true;
+            (!s->networks[i].endpoint[0] || !strncmp(s->networks[i].endpoint, "ws://", 5))) return true;
     return false; /* A TLS-only profile never discovers an unencrypted LAN host. */
 }

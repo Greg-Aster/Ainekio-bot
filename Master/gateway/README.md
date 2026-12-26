@@ -53,7 +53,7 @@ Configure an untracked `.env` in the repository root (`AINEKIO_ROBOT_ID`, `AINEK
 
 - **Local login behavior**: Dashboard access uses the saved operator password verifier (`dashboard/auth.py`) unless `AINEKIO_DASHBOARD_NO_LOGIN=1` is explicitly set for a trusted loopback (`127.0.0.1:8791`) or local display.
 - **Single connected robot selection**: The Environment Bridge automatically routes to whichever single robot (V2 12-servo or V1 8-servo) is connected; `AINEKIO_ROBOT_ID` seeds pairing identity rather than pinning the bridge.
-- **Robot hotspot mode (`hotspot.py`)**: On Linux hosts with `Master/install-robot-hotspot.py` installed (`ainekio-hotspot.target` managing `hostapd` + `dnsmasq`), **Settings → Robot connection mode** switches live between upstream LAN Wi-Fi and the dedicated robot hotspot without restarting Body Control. If hotspot activation fails at startup, the launcher logs a warning and falls back to normal LAN gateway startup so the dashboard remains reachable.
+- **Robot hotspot mode (`hotspot.py`)**: On Linux hosts with `Master/install-robot-hotspot.py` installed (`ainekio-hotspot.target` managing `hostapd` + `dnsmasq`), **Settings → Robot connection mode** switches live between upstream LAN Wi-Fi and the dedicated robot hotspot without restarting Body Control. Stopping Body Control (`SIGTERM`, `Master/stop.sh`, or `systemctl --user stop ainekio-gateway.service`) stops an active `ainekio-hotspot.target` while preserving `AINEKIO_HOTSPOT=1` in `.env` for the next launch so an inactive host never traps the robot on a dead AP. If hotspot activation fails at startup, the launcher logs a warning and falls back to normal LAN gateway startup so the dashboard remains reachable.
 
 ## Simulator command line
 
@@ -85,7 +85,7 @@ chmod 600 /tmp/ainekio-pairing.json
 rm -f /tmp/ainekio-pairing.json
 ```
 
-- **Connection handoff**: P4 `gateway_switching_v1` stores up to four ordered `(SSID, controller URL)` slots plus `_ainekio._tcp` DNS-SD discovery on plain-WS LAN profiles. A healthy `/robot` session is sticky; stop the active host (`./Master/stop.sh`) so the robot cleanly closes the old epoch and connects to the alternate host.
+- **Connection handoff**: P4 `gateway_switching_v1` stores up to four ordered `(SSID, controller URL)` slots, including discovery-first LAN profiles (`endpoint: ""`) that immediately resolve `_ainekio._tcp` via DNS-SD without pinning a single computer's IP, plus automatic Wi-Fi SSID slot rotation when a connected subnet has no reachable `/robot` gateway. A healthy `/robot` session is sticky; stop the active host (`./Master/stop.sh`) so the robot cleanly closes the old epoch and connects to the alternate host.
 - **Remote Ainekio OS bridge**: Ainekio OS's single Environment Bridge watches `/environment` across configured local and SSH/Cloudflare-forwarded loopback endpoints (`bridge.watch` → `bridge.availability`) and connects its active control stream where the selected robot is online (see [`STARTUP.md`](../../docs/STARTUP.md)).
 
 ## Continuous camera processing

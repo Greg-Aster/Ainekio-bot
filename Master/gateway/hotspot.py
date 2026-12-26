@@ -96,6 +96,16 @@ class RobotHotspot:
             self._network_cache_until = monotonic() + 5
             return dict(networks)
 
+    def _target_active(self) -> bool:
+        try:
+            result = subprocess.run(
+                ["systemctl", "is-active", "--quiet", TARGET],
+                capture_output=True, text=True, timeout=1, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0
+
     async def start(self) -> None:
         async with self._lock:
             if self.enabled:
@@ -105,6 +115,15 @@ class RobotHotspot:
                     # Keep Body Control reachable so its status can explain a
                     # broken network instead of taking its diagnostic UI down.
                     logging.getLogger(__name__).exception("Robot hotspot startup failed")
+
+    async def stop(self) -> None:
+        async with self._lock:
+            if not await asyncio.to_thread(self._target_active):
+                return
+            try:
+                await self._service(False)
+            except GatewayError:
+                logging.getLogger(__name__).exception("Robot hotspot shutdown failed")
 
     async def set_enabled(self, enabled: bool) -> dict[str, object]:
         async with self._lock:

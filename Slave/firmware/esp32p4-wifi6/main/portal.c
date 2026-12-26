@@ -71,7 +71,7 @@ static esp_err_t root(httpd_req_t *request)
     if (result == ESP_OK && !ainekio_p4_config()) result = httpd_resp_sendstr_chunk(request,
         "<label>Connection mode<select name=transport_mode><option value=local>Local gateway</option>"
         "<option value=remote>Secure remote gateway</option></select></label>"
-        "<label>Gateway address<input name=endpoint_url maxlength=255 placeholder='ws://computer:8790/robot' required></label>"
+        "<label>Gateway address<input name=endpoint_url maxlength=255 placeholder='Auto LAN discovery (leave blank) or ws://computer:8790/robot'></label>"
         "<label>Robot identity<input name=robot_id maxlength=64 autocomplete=off required></label>"
         "<label>Robot pairing token<input type=password name=robot_token maxlength=128 required></label>");
     else if (result == ESP_OK) result = httpd_resp_sendstr_chunk(request,

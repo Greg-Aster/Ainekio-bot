@@ -318,7 +318,7 @@ async def _run_production(args: argparse.Namespace) -> None:
     _seed_environment_token(token_store)
 
     audit_log = AuditLog(args.data_dir / "operations.jsonl")
-    service = adapter = dashboard = camera = server = None
+    service = adapter = dashboard = camera = server = hotspot = None
     dashboard_thread = None
     dashboard_started = False
     signal_installed = False
@@ -517,8 +517,12 @@ async def _run_production(args: argparse.Namespace) -> None:
                                 if camera is not None:
                                     await camera.aclose()
                             finally:
-                                if dashboard is not None:
-                                    await dashboard.host_audio.close()
+                                try:
+                                    if dashboard is not None:
+                                        await dashboard.host_audio.close()
+                                finally:
+                                    if hotspot is not None and hasattr(hotspot, "stop"):
+                                        await hotspot.stop()
 
 
 def _seed_environment_token(token_store: RobotTokenStore) -> None:

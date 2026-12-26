@@ -6,7 +6,6 @@ ainekio_connection_network_t ainekio_p4_network_display_status(void);
 
 int ainekio_p4_network_index(void);
 uint32_t ainekio_p4_network_generation(void);
-const char *ainekio_p4_network_endpoint(void);
 
 #include <stdbool.h>
 #include "esp_err.h"
@@ -17,6 +16,7 @@ esp_err_t ainekio_p4_network_prepare(void);
 bool ainekio_p4_network_online(void);
 bool ainekio_p4_network_setup_active(void);
 bool ainekio_p4_network_initialized(void);
+bool ainekio_p4_network_advance(uint32_t failed_generation);
 esp_err_t ainekio_p4_network_setup(void);
 esp_err_t ainekio_p4_network_retry(void);
 esp_err_t ainekio_p4_network_reset(void);

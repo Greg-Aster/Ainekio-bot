@@ -1322,6 +1322,19 @@
       }
     },
     {
+      "name": "robot_settings_network_auto_discovery",
+      "receiver": "body",
+      "message": {
+        "t": "robot_settings",
+        "seq": 71,
+        "op": "network",
+        "revision": 1,
+        "index": 1,
+        "ssid": "CenturyLink3059",
+        "endpoint": ""
+      }
+    },
+    {
       "name": "robot_settings_security_token",
       "receiver": "body",
       "message": {
@@ -1347,6 +1360,12 @@
             "index": 0,
             "ssid": "AinekioLab",
             "endpoint": "ws://192.168.1.10:8765/robot",
+            "open": false
+          },
+          {
+            "index": 1,
+            "ssid": "CenturyLink3059",
+            "endpoint": "",
             "open": false
           }
         ]

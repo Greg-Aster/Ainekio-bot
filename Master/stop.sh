@@ -166,8 +166,17 @@ stop_orphan_discovery() {
   done < <(pgrep -u "$(id -u)" -f "avahi-publish-service .* _ainekio\._tcp ${GATEWAY_PORT}( |$)" 2>/dev/null || true)
 }
 
+stop_orphan_hotspot() {
+  if command -v systemctl >/dev/null 2>&1 &&
+     systemctl is-active --quiet ainekio-hotspot.target 2>/dev/null &&
+     ! pgrep -f ' -m gateway\.server( |$)' >/dev/null 2>&1; then
+    systemctl --no-ask-password stop ainekio-hotspot.target >/dev/null 2>&1 || true
+  fi
+}
+
 if (( ${#gateway_pids[@]} == 0 )); then
   stop_orphan_discovery
+  stop_orphan_hotspot
   rm -f "$PID_FILE"
   if (( service_changed )); then
     echo "Physical Ainekio gateway stopped."
@@ -227,6 +236,7 @@ while :; do
 done
 
 rm -f "${matched_pid_files[@]}"
+stop_orphan_hotspot
 if (( force_killed )); then
   echo "Physical Ainekio gateway stopped (force-killed after ${STOP_TIMEOUT}s)."
 else

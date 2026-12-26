@@ -71,7 +71,9 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
             + 'exec ' + shlex.quote(sys.executable) + ' "$@"\n')
         for name, body in [("ss", "exit 0"), ("hostname", "echo 192.0.2.20"),
                            ("ip", "echo '1.1.1.1 via 192.0.2.1 dev test src 192.0.2.20'"),
-                           ("systemctl", 'if [ "$1" = "--user" ] && [ "$2" = "cat" ]; then exit 1; fi\ntouch ' + shlex.quote(str(self.marker)) + '\nexit 99')]:
+                           ("systemctl", 'if [ "$1" = "--user" ] && [ "$2" = "cat" ]; then exit 1; fi\n'
+                                         'if [ "$1" = "is-active" ]; then exit 3; fi\n'
+                                         'touch ' + shlex.quote(str(self.marker)) + '\nexit 99')]:
             exe = self.bin / name
             exe.write_text('#!/bin/sh\n' + body + '\n')
             exe.chmod(0o755)
@@ -116,6 +118,7 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         calls = self.root / "relay-calls"
         (self.bin / "systemctl").write_text(
             '#!/bin/sh\nif [ "$1" = "--user" ] && [ "$2" = "cat" ]; then exit 1; fi\n'
+            + 'if [ "$1" = "is-active" ]; then exit 3; fi\n'
             + 'printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '\n')
         (self.root / ".env").write_text(
             "AINEKIO_CLOUDFLARE_RELAY_SERVICE=ainekio-cloudflare-relay.service\n")
@@ -284,6 +287,23 @@ class PhysicalGatewayLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((data / "physical-gateway.pid").exists())
         self.assertFalse(self.marker.exists())
+
+    def test_stop_tears_down_orphaned_active_hotspot_while_preserving_dotenv(self):
+        (self.root / ".env").write_text("AINEKIO_HOTSPOT=1\n")
+        calls = self.root / "hotspot-calls"
+        (self.bin / "systemctl").write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--user" ]; then exit 1; fi\n'
+            'if [ "$1" = "is-active" ] && [ "$3" = "ainekio-hotspot.target" ]; then exit 0; fi\n'
+            'printf "%s\\n" "$*" >> ' + shlex.quote(str(calls)) + '\nexit 0\n'
+        )
+        (self.bin / "pgrep").write_text('#!/bin/sh\nexit 1\n')
+        (self.bin / "pgrep").chmod(0o755)
+        result = subprocess.run(["bash", str(self.root / "Master/stop.sh")],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), ["--no-ask-password stop ainekio-hotspot.target"])
+        self.assertEqual((self.root / ".env").read_text(), "AINEKIO_HOTSPOT=1\n")
 
     def test_stop_terminates_physical_gateway_from_sibling_git_worktree(self):
         (self.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")

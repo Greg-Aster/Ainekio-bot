@@ -794,29 +794,46 @@ static void discovery_task(void *arg)
     discovery.ready = true;
     discovery.active = false;
     portEXIT_CRITICAL(&discovery_lock);
+    wake_link();
     vTaskDelete(NULL);
 }
 
-static void request_discovery(uint32_t network_generation)
+static bool discovery_busy(uint32_t network_generation)
 {
-    bool start = false;
     portENTER_CRITICAL(&discovery_lock);
+    const bool busy = (discovery.active || discovery.ready) &&
+                      discovery.network_generation == network_generation;
+    portEXIT_CRITICAL(&discovery_lock);
+    return busy;
+}
+
+static bool request_discovery(uint32_t network_generation)
+{
+    bool start = false, already = false;
+    portENTER_CRITICAL(&discovery_lock);
+    if (discovery.ready && discovery.network_generation != network_generation) {
+        discovery.ready = false;
+    }
     if (!discovery.active && !discovery.ready) {
         discovery.active = true;
         discovery.network_generation = network_generation;
         start = true;
+    } else if (discovery.network_generation == network_generation) {
+        already = true;
     }
     portEXIT_CRITICAL(&discovery_lock);
-    if (!start) return;
+    if (!start) return already;
     if (xTaskCreate(discovery_task, "gateway_discovery", 12288, NULL, 4, NULL) != pdPASS) {
         portENTER_CRITICAL(&discovery_lock);
         discovery.active = false;
         portEXIT_CRITICAL(&discovery_lock);
         ESP_LOGW("controller", "Local gateway discovery task could not start");
+        return false;
     }
+    return true;
 }
 
-static void collect_discovery(ainekio_p4_gateway_selection_t *selection,
+static bool collect_discovery(ainekio_p4_gateway_selection_t *selection,
                               const ainekio_p4_robot_settings_t *settings,
                               uint32_t network_generation)
 {
@@ -833,10 +850,11 @@ static void collect_discovery(ainekio_p4_gateway_selection_t *selection,
         discovery.ready = false;
     }
     portEXIT_CRITICAL(&discovery_lock);
-    if (!ready || !current) return;
-    if (result != ESP_OK)
+    if (!ready || !current) return false;
+    if (result != ESP_OK && result != ESP_ERR_NOT_FOUND)
         ESP_LOGW("controller", "Local gateway discovery: %s", esp_err_to_name(result));
     ainekio_p4_gateway_discovered(selection, settings, result == ESP_OK ? count : 0);
+    return selection->count == 0 && !ainekio_p4_gateway_endpoint(selection, settings)[0];
 }
 
 static void link_task(void *arg)
@@ -845,8 +863,9 @@ static void link_task(void *arg)
     link_handle = xTaskGetCurrentTaskHandle();
     const ainekio_config_record_t *config = ainekio_p4_config();
     const ainekio_p4_robot_settings_t *settings = ainekio_p4_boot_settings();
-    ainekio_p4_gateway_selection_t selection = {.network=-1};
+    ainekio_p4_gateway_selection_t selection = {.network=-1, .profile=-1, .discovery_slot=-1};
     uint32_t selected_network_generation = UINT32_MAX;
+    uint64_t unauthenticated_since_us = 0;
     for (;;) {
         if (!config || atomic_load(&quiesced) || !ainekio_p4_network_online()) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
         const int network = ainekio_p4_network_index();
@@ -856,14 +875,39 @@ static void link_task(void *arg)
             atomic_store(&display_link_state, AINEKIO_SCREEN_GATEWAY_SEARCHING);
             ainekio_p4_gateway_select_network(&selection, settings, network);
             selected_network_generation = network_generation;
+            unauthenticated_since_us = now_us();
         }
-        collect_discovery(&selection, settings, network_generation);
+        const bool empty_discovery = collect_discovery(&selection, settings, network_generation);
+        if (selection.failed_cycles > 0 &&
+            now_us() - unauthenticated_since_us >= AINEKIO_NETWORK_ROTATE_TIMEOUT_US &&
+            !ainekio_p4_ota_busy() && !ainekio_p4_system_status().restart_pending &&
+            !ainekio_p4_network_setup_active()) {
+            if (ainekio_p4_network_advance(network_generation)) {
+                unauthenticated_since_us = now_us();
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
+        }
+        if (empty_discovery) {
+            atomic_store(&display_link_state, AINEKIO_SCREEN_GATEWAY_UNAVAILABLE);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         if (selection.needs_discovery) {
-            request_discovery(network_generation);
-            selection.needs_discovery = false;
+            if (request_discovery(network_generation)) {
+                selection.needs_discovery = false;
+            }
         }
         const char *endpoint = ainekio_p4_gateway_endpoint(&selection, settings);
         if (!endpoint[0]) {
+            if (discovery_busy(network_generation)) {
+                atomic_store(&display_link_state, AINEKIO_SCREEN_GATEWAY_SEARCHING);
+                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+                continue;
+            }
+            if (!selection.needs_discovery) {
+                ainekio_p4_gateway_discovered(&selection, settings, 0);
+            }
             atomic_store(&display_link_state, AINEKIO_SCREEN_GATEWAY_UNAVAILABLE);
             vTaskDelay(pdMS_TO_TICKS(1000)); continue;
         }
@@ -887,13 +931,17 @@ static void link_task(void *arg)
         if (error == ESP_OK) error = esp_websocket_client_start(client);
         uint64_t last_ping = now_us(), last_status = now_us(), last_imu = 0;
         ainekio_p4_body_event_t event = {0};
-        bool have_body_event = false;
+        bool have_body_event = false, session_authenticated = false;
         packet_t camera = {0};
         while (error == ESP_OK && !atomic_load(&reconnect) && !atomic_load(&quiesced) &&
                ainekio_p4_network_online() && network_generation == ainekio_p4_network_generation()) {
             enter();
             const bool authenticated = admission.authenticated;
             leave();
+            if (authenticated && !session_authenticated) {
+                session_authenticated = true;
+                ainekio_p4_gateway_authenticated(&selection);
+            }
             if (authenticated && atomic_exchange(&telemetry_requested, false)) {
                 telemetry(link_generation);
                 last_status = now_us();
@@ -1009,6 +1057,10 @@ static void link_task(void *arg)
         ainekio_p4_media_disconnect();
         esp_websocket_client_stop(client);
         esp_websocket_client_destroy(client);
+        if (session_authenticated) {
+            unauthenticated_since_us = now_us();
+            ainekio_p4_gateway_authenticated(&selection);
+        }
         ESP_LOGI("controller", "Gateway connection ended; trying the next candidate");
         ainekio_p4_gateway_failed(&selection, settings);
         vTaskDelay(pdMS_TO_TICKS(1000));

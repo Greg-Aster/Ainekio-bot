@@ -282,6 +282,13 @@ cleanup_services() {
       rm -f "$GATEWAY_PID_FILE"
     fi
   fi
+  if command -v systemctl >/dev/null 2>&1 &&
+     systemctl is-active --quiet ainekio-hotspot.target 2>/dev/null; then
+    if ! command -v pgrep >/dev/null 2>&1 ||
+       ! pgrep -f ' -m gateway\.server( |$)' >/dev/null 2>&1; then
+      systemctl --no-ask-password stop ainekio-hotspot.target >/dev/null 2>&1 || true
+    fi
+  fi
   return "$exit_status"
 }
 trap cleanup_services EXIT

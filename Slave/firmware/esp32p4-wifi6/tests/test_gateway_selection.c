@@ -42,16 +42,46 @@ int main(void)
     /* A new Wi-Fi association cannot reuse discoveries from the old subnet. */
     ainekio_p4_gateway_select_network(&selection,&settings,2);
     assert(!strcmp(ainekio_p4_gateway_endpoint(&selection,&settings),"ws://10.42.77.1:8790/robot"));
+    assert(selection.failed_cycles==0);
     ainekio_p4_gateway_failed(&selection,&settings);
-    assert(selection.needs_discovery);
+    assert(selection.needs_discovery && selection.failed_cycles==0);
     ainekio_p4_gateway_discovered(&selection,&settings,0);
-    assert(selection.profile==2 && !selection.needs_discovery);
+    assert(selection.profile==2 && !selection.needs_discovery && selection.failed_cycles==1);
     /* Explicit TLS-only networks never downgrade to discovered plain WS. */
     strcpy(settings.networks[0].endpoint,"wss://computer-a.example/robot");
     ainekio_p4_gateway_select_network(&selection,&settings,0);
     ainekio_p4_gateway_failed(&selection,&settings);
+    assert(selection.failed_cycles==0);
     ainekio_p4_gateway_failed(&selection,&settings);
-    assert(selection.profile==0 && !selection.needs_discovery);
+    assert(selection.profile==0 && !selection.needs_discovery && selection.failed_cycles==1);
+    /* Discovery-first empty endpoint triggers immediate mDNS without a pinned IP timeout,
+     * falls back to WSS on the same SSID if 0 LAN hosts respond, and tracks failed_cycles. */
+    settings.networks[0].endpoint[0] = '\0';
+    ainekio_p4_gateway_select_network(&selection,&settings,0);
+    assert(selection.profile==0 && selection.needs_discovery && selection.failed_cycles==0);
+    assert(!ainekio_p4_gateway_endpoint(&selection,&settings)[0]);
+    ainekio_p4_gateway_discovered(&selection,&settings,0);
+    assert(selection.profile==1 && !selection.needs_discovery && selection.failed_cycles==0);
+    assert(!strcmp(ainekio_p4_gateway_endpoint(&selection,&settings),"wss://computer-b.example/robot"));
+    ainekio_p4_gateway_failed(&selection,&settings);
+    assert(selection.profile==0 && selection.needs_discovery && selection.failed_cycles==1);
+    strcpy(selection.discovered[0],"ws://192.168.0.43:8790/robot");
+    ainekio_p4_gateway_discovered(&selection,&settings,1);
+    assert(selection.profile==-1 && !selection.needs_discovery);
+    assert(!strcmp(ainekio_p4_gateway_endpoint(&selection,&settings),"ws://192.168.0.43:8790/robot"));
+    ainekio_p4_gateway_authenticated(&selection);
+    assert(selection.failed_cycles==0);
+    /* Single discovery-only LAN profile increments failed_cycles on each empty or failed sweep. */
+    memset(&settings.networks[1], 0, sizeof(settings.networks[1]));
+    ainekio_p4_gateway_select_network(&selection,&settings,0);
+    assert(selection.needs_discovery && selection.failed_cycles==0);
+    ainekio_p4_gateway_discovered(&selection,&settings,0);
+    assert(selection.profile==0 && selection.needs_discovery && selection.failed_cycles==1);
+    /* Restore two-slot Home setup for credential-propagation checks below. */
+    strcpy(settings.networks[0].endpoint,"wss://computer-a.example/robot");
+    strcpy(settings.networks[1].ssid,"Home");
+    strcpy(settings.networks[1].password,"home-password");
+    strcpy(settings.networks[1].endpoint,"wss://computer-b.example/robot");
     /* Changing a shared Wi-Fi credential updates every computer's profile. */
     change=(ainekio_robot_settings_command_t){.operation=AINEKIO_SETTINGS_NETWORK,.revision=2,.index=1,.has_wifi_password=true};
     strcpy(change.ssid,"Home"); strcpy(change.endpoint,"wss://computer-b.example/robot");strcpy(change.wifi_password,"new-password");

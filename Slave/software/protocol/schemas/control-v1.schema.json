@@ -278,9 +278,9 @@
     },
     "settingsEndpoint": {
       "type": "string",
-      "minLength": 1,
+      "minLength": 0,
       "maxLength": 255,
-      "pattern": "^wss?://[^/@?#\\s]+/robot$"
+      "pattern": "^(|wss?://[^/@?#\\s]+/robot)$"
     },
     "robot_settings": {
       "x-ainekio-message-type": "robot_settings",

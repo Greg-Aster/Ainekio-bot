@@ -59,5 +59,18 @@ int main(void)
     assert(ainekio_control_decode(json,strlen(json),&m)!=AINEKIO_DECODE_OK);
     json="{\"t\":\"robot_settings\",\"seq\":1,\"op\":\"apply\"}";
     assert(ainekio_control_decode_for_body(json,strlen(json),&m)!=AINEKIO_DECODE_OK);
+    /* Discovery-first LAN profile with empty endpoint decodes and validates cleanly. */
+    json="{\"t\":\"robot_settings\",\"seq\":3,\"epoch\":1,\"deadline_ms\":1000,\"op\":\"network\",\"revision\":7,\"index\":0,\"ssid\":\"CenturyLink3059\",\"endpoint\":\"\",\"wifi_password\":\"home-password\"}";
+    assert(ainekio_control_decode_for_body(json,strlen(json),&m)==AINEKIO_DECODE_OK);
+    assert(!m.command.data.robot_settings.endpoint[0]);
+    assert(ainekio_p4_robot_settings_update(&s, &m.command.data.robot_settings));
+    assert(ainekio_p4_gateway_discovery_allowed(&s, 0));
+    /* Duplicate empty-endpoint slot on the same SSID rejects, while a WSS fallback slot is allowed. */
+    c=(ainekio_robot_settings_command_t){.operation=AINEKIO_SETTINGS_NETWORK, .revision=8, .index=1};
+    strcpy(c.ssid, "CenturyLink3059"); c.endpoint[0] = '\0';
+    assert(!ainekio_p4_robot_settings_update(&s, &c));
+    strcpy(c.endpoint, "wss://tunnel.example/robot");
+    assert(ainekio_p4_robot_settings_update(&s, &c));
+    assert(ainekio_p4_gateway_discovery_allowed(&s, 0));
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "board.h"
 #include "config.h"
 #include "controller.h"
+#include "ota.h"
 #include "portal.h"
 #include "storage.h"
 #include "system.h"
@@ -88,13 +89,11 @@ static void update_coprocessor(void)
 static char ap_name[33], ap_key[64];
 static atomic_int network_index = -1;
 static atomic_uint network_generation;
+static portMUX_TYPE advance_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool advance_requested;
+static uint32_t advance_generation;
 int ainekio_p4_network_index(void) { return atomic_load(&network_index); }
 uint32_t ainekio_p4_network_generation(void) { return atomic_load(&network_generation); }
-const char *ainekio_p4_network_endpoint(void)
-{
-    int index = ainekio_p4_network_index();
-    return index < 0 ? "" : ainekio_p4_boot_settings()->networks[index].endpoint;
-}
 static esp_err_t select_network(int index)
 {
     const ainekio_p4_network_profile_t *p = &ainekio_p4_boot_settings()->networks[index];
@@ -290,8 +289,37 @@ static void network_task(void *arg)
         const ainekio_provision_actions_t actions = ainekio_provisioning_take_actions(&provision);
         if (actions & AINEKIO_PROVISION_ACTION_START_SETUP_AP) setup_ap(true);
         if (actions & AINEKIO_PROVISION_ACTION_STOP_SETUP_AP) setup_ap(false);
+        bool do_advance = false;
+        uint32_t req_generation = 0;
+        portENTER_CRITICAL(&advance_lock);
+        if (advance_requested) {
+            do_advance = true;
+            req_generation = advance_generation;
+            advance_requested = false;
+        }
+        portEXIT_CRITICAL(&advance_lock);
+        if (do_advance && has_wifi && !atomic_load(&maintenance) &&
+            !atomic_load(&ap_running) && !provision.setup_ap_running &&
+            !ainekio_p4_ota_busy() && req_generation == atomic_load(&network_generation)) {
+            const int current = ainekio_p4_network_index();
+            const int next = ainekio_p4_network_next(settings, current);
+            if (next >= 0 && next != current) {
+                ESP_LOGI("network", "No reachable gateway on slot %d (%s); switching to slot %d (%s)",
+                         current, settings->networks[current].ssid, next, settings->networks[next].ssid);
+                atomic_store(&online, false);
+                atomic_fetch_add(&network_generation, 1);
+                ainekio_provisioning_on_wifi_lost(&provision, now_ms);
+                (void)esp_wifi_disconnect();
+                result = select_network(next);
+                if (result != ESP_OK) ESP_LOGW("network", "Profile switch failed: %s", esp_err_to_name(result));
+                profile_started_ms = now_ms;
+                last_connect_ms = 0;
+            }
+        }
         if (atomic_load(&online)) profile_started_ms = now_ms;
-        if (has_wifi && !atomic_load(&online) && now_ms - profile_started_ms >= 15000U) {
+        if (has_wifi && !atomic_load(&online) &&
+            !atomic_load(&ap_running) && !provision.setup_ap_running &&
+            now_ms - profile_started_ms >= 15000U) {
             const int next = ainekio_p4_network_next(settings, ainekio_p4_network_index());
             if (next != ainekio_p4_network_index()) {
                 (void)esp_wifi_disconnect();
@@ -358,6 +386,23 @@ esp_err_t ainekio_p4_network_retry(void)
     if (!atomic_load(&initialized) || atomic_load(&maintenance)) return ESP_ERR_INVALID_STATE;
     atomic_store(&retry, true);
     return ESP_OK;
+}
+
+bool ainekio_p4_network_advance(uint32_t failed_generation)
+{
+    if (!atomic_load(&initialized) || atomic_load(&maintenance) ||
+        atomic_load(&ap_running) || ainekio_p4_ota_busy())
+        return false;
+    const ainekio_p4_robot_settings_t *settings = ainekio_p4_boot_settings();
+    const int current = ainekio_p4_network_index();
+    const int next = ainekio_p4_network_next(settings, current);
+    if (next < 0 || next == current || failed_generation != atomic_load(&network_generation))
+        return false;
+    portENTER_CRITICAL(&advance_lock);
+    advance_requested = true;
+    advance_generation = failed_generation;
+    portEXIT_CRITICAL(&advance_lock);
+    return true;
 }
 
 esp_err_t ainekio_p4_network_reset(void)

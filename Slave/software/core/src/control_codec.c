@@ -1951,7 +1951,7 @@ static ainekio_decode_result_t decode_control(
         }
         if (selected == AINEKIO_SETTINGS_NETWORK) {
             result = required_string(&parser, root, "ssid", s->ssid, sizeof(s->ssid), 1, 32);
-            if (result == AINEKIO_DECODE_OK) result = required_string(&parser, root, "endpoint", s->endpoint, sizeof(s->endpoint), 1, 255);
+            if (result == AINEKIO_DECODE_OK) result = required_string(&parser, root, "endpoint", s->endpoint, sizeof(s->endpoint), 0, 255);
             if (result != AINEKIO_DECODE_OK) return result;
             s->has_wifi_password = object_get(&parser, root, "wifi_password") >= 0;
             if (s->has_wifi_password) result = required_string(&parser, root, "wifi_password", s->wifi_password, sizeof(s->wifi_password), 0, 64);

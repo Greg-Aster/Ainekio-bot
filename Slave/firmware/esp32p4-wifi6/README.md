@@ -69,7 +69,7 @@ Connect a 115200-baud serial monitor to the Type-C `CH343P` debug port (`ainekio
 | `gait walk <cycles> <ms> [speed \| stride rate]` / `gait <clip> <ms>` | Dry-run V2 gait or finite clip kinematics without driving PWM |
 | `disable` / `home` / `config home [ch pulse\|off]` | Immediate `OE` latch disable, staggered Home resume, or NVS Home pulse inspection/update |
 | `net` / `net ap` / `net retry` / `net key` / `net reset` | C6 Wi-Fi status, WPA2 setup AP (`http://192.168.4.1/`), setup key readout, or Wi-Fi slot reset |
-| `config <ssid> <psk> <url> <robot-id> <token>` / `config controller <url>` | Provision Wi-Fi + `/robot` WebSocket endpoint (`ws://HOST:8790/robot` or `wss://...`) |
+| `config <ssid> <psk> <auto\|url> <robot-id> <token>` / `config controller <auto\|url>` | Provision Wi-Fi + `/robot` WebSocket endpoint (`auto` for `_ainekio._tcp` LAN discovery, `ws://HOST:8790/robot`, or `wss://...`) |
 | `system storage retry` / `system storage clear` / `system restart` | Remount SD card, clear bounded Ainekio logs/captures, or drain services and reboot |
 
 ## Build and flash

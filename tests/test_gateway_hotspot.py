@@ -29,6 +29,7 @@ class RobotHotspotTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
         self.radio_up = True
         self.services_active = True
+        self.target_active = False
         network_patcher = patch("gateway.hotspot.subprocess.run", side_effect=self.inspect_network)
         network_patcher.start()
         self.addCleanup(network_patcher.stop)
@@ -44,26 +45,39 @@ class RobotHotspotTests(unittest.IsolatedAsyncioTestCase):
                 output += "\t\tssid Fixture robot\n"
         else:
             self.assertEqual(command[:2], ["systemctl", "is-active"])
+            if command[2:] == ["--quiet", "ainekio-hotspot.target"]:
+                return subprocess.CompletedProcess(command, 0 if self.target_active else 3, "")
             output = "active\nactive\n" + ("active\n" if self.services_active else "failed\n")
         return subprocess.CompletedProcess(command, 0, output)
 
     def operations(self):
         return [call.args for call in self.execute.await_args_list]
 
-    async def test_live_switch_persists_without_stopping_hotspot_on_shutdown(self):
+    async def test_live_switch_persists_setting_and_stops_active_hotspot_on_shutdown(self):
         await self.hotspot.start()
         self.execute.assert_not_awaited()
         self.assertEqual(await self.hotspot.set_enabled(True), {"hotspot": True, "available": True, "error": None})
+        self.target_active = True
         self.assertEqual(self.env_file.read_text(), "# Keep operator settings\nSECRET='unchanged'\nexport AINEKIO_HOTSPOT=1 # robot network\n")
         self.assertEqual(self.env_file.stat().st_mode & 0o777, 0o640)
+        await self.hotspot.stop()
+        # Shutdown stops the systemd target without overwriting the saved .env setting.
+        self.assertTrue(self.hotspot.enabled)
+        self.assertEqual(self.env_file.read_text(), "# Keep operator settings\nSECRET='unchanged'\nexport AINEKIO_HOTSPOT=1 # robot network\n")
         self.assertEqual(self.operations(), [
             ("systemctl", "--no-ask-password", "start", "ainekio-hotspot.target", "ainekio-hotspot-dhcp.service"),
+            ("systemctl", "--no-ask-password", "stop", "ainekio-hotspot.target"),
         ])
 
-    async def test_startup_and_switch_to_wifi_leave_no_second_shutdown_stop(self):
+    async def test_startup_and_switch_to_wifi_or_non_hotspot_host_skip_shutdown_stop(self):
+        await self.hotspot.stop()
+        self.execute.assert_not_awaited()
         self.hotspot = RobotHotspot(self.env_file, enabled=True)
         await self.hotspot.start()
+        self.target_active = True
         self.assertEqual(await self.hotspot.set_enabled(False), {"hotspot": False, "available": False, "error": None})
+        self.target_active = False
+        await self.hotspot.stop()
         self.assertEqual(len(self.operations()), 2)
         self.assertIn("AINEKIO_HOTSPOT=0 # robot network", self.env_file.read_text())
 
