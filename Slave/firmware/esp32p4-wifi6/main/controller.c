@@ -461,8 +461,9 @@ static void websocket_event(void *arg, esp_event_base_t base, int32_t id, void *
         hello(link_generation);
     } else if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR) {
         enter();
-        if (link_generation == admission.generation) close_link_locked();
+        if (!admission.connected || link_generation == admission.generation) close_link_locked();
         leave();
+        wake_link();
     } else if (id == WEBSOCKET_EVENT_DATA) {
         const esp_websocket_event_data_t *data = event_data;
         if (data->op_code >= 8) {
@@ -878,17 +879,16 @@ static void link_task(void *arg)
             unauthenticated_since_us = now_us();
         }
         const bool empty_discovery = collect_discovery(&selection, settings, network_generation);
-        if (selection.failed_cycles > 0 &&
-            now_us() - unauthenticated_since_us >= AINEKIO_NETWORK_ROTATE_TIMEOUT_US &&
-            !ainekio_p4_ota_busy() && !ainekio_p4_system_status().restart_pending &&
-            !ainekio_p4_network_setup_active()) {
-            if (ainekio_p4_network_advance(network_generation)) {
+        if (empty_discovery) {
+            if (selection.failed_cycles >= 2 &&
+                now_us() - unauthenticated_since_us >= AINEKIO_NETWORK_ROTATE_TIMEOUT_US &&
+                !ainekio_p4_ota_busy() && !ainekio_p4_system_status().restart_pending &&
+                !ainekio_p4_network_setup_active() &&
+                ainekio_p4_network_advance(network_generation)) {
                 unauthenticated_since_us = now_us();
                 vTaskDelay(pdMS_TO_TICKS(100));
                 continue;
             }
-        }
-        if (empty_discovery) {
             atomic_store(&display_link_state, AINEKIO_SCREEN_GATEWAY_UNAVAILABLE);
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -917,7 +917,7 @@ static void link_task(void *arg)
         const esp_websocket_client_config_t options = {
             .uri=endpoint, .disable_auto_reconnect=true,
             .task_prio=5, .task_stack=16384, .buffer_size=MEDIA_SEND_BYTES,
-            .network_timeout_ms=1000, .crt_bundle_attach=esp_crt_bundle_attach,
+            .network_timeout_ms=LINK_SEND_TIMEOUT_MS, .crt_bundle_attach=esp_crt_bundle_attach,
         };
         const uint64_t started = now_us();
         esp_websocket_client_handle_t client = esp_websocket_client_init(&options);
@@ -1063,6 +1063,15 @@ static void link_task(void *arg)
         }
         ESP_LOGI("controller", "Gateway connection ended; trying the next candidate");
         ainekio_p4_gateway_failed(&selection, settings);
+        if (selection.failed_cycles >= 2 &&
+            now_us() - unauthenticated_since_us >= AINEKIO_NETWORK_ROTATE_TIMEOUT_US &&
+            !ainekio_p4_ota_busy() && !ainekio_p4_system_status().restart_pending &&
+            !ainekio_p4_network_setup_active() &&
+            ainekio_p4_network_advance(network_generation)) {
+            unauthenticated_since_us = now_us();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
